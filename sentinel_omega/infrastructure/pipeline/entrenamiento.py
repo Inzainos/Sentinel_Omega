@@ -153,8 +153,17 @@ BOT_FEATURES: Dict[str, Optional[List[str]]] = {
     # geofísico, sí lo tenía, y padre lo tenía en 6.959. Sin esto, el
     # vector de delta no puede incorporarlo: entrenaría con la columna en
     # cero y en vivo recibiría 14,87.
+    # H20 (2026-11-26, C-M13): `delta_cross_coupling` — el cruce
+    # geo↔financiero ya lo produce el extractor (signature_engine.py:620,
+    # desde tbl_delta_cross) y FEATURE_KEYS lo incluye, pero sin declararlo
+    # aquí el filtro lo descartaba y el vector ONNX nunca lo veía. La
+    # cobertura en backcast es ~0 (tbl_delta_cross NULL hasta que el cruce
+    # compute en vivo), como `trends_mean` al principio (22 %): el vector
+    # pone 0.0 («no lo sé») donde falta, igual en entrenamiento y en vivo.
+    # No depende de la opción A/B/C de la sutura (H06): es el camino al
+    # ENTRENAMIENTO, no al voto.
     "delta": ["btc_volatilidad", "btc_vol_max", "btc_ret_win", "btc_vol_72h",
-              "vix", "trends_mean"],
+              "vix", "trends_mean", "delta_cross_coupling"],
     # alfa2 entrena desde la tabla tbl_cobertura_satelital, que se acumula en
     # ciclos en vivo (no hay backcast de 14 años de cobertura ESA Sentinel).
     # Las firmas de alfa2 empiezan en 0 y crecen con el tiempo operativo.
@@ -802,9 +811,11 @@ def ultimo_bloque_aprendido(db_path: str) -> Optional[str]:
 def entrenar_incremental(db_path: str, max_eventos: Optional[int] = None) -> Dict:
     """Aprende SOLO los eventos posteriores al último que ya dejó firma.
 
-    Existe porque la corrida completa tarda 36 h (186.806 eventos a 1,5/s,
-    medido el 2026-09-25) y por eso nunca se programó: el sistema dejaba de
-    aprender entre reconstrucciones manuales. Esto sí cabe en un temporizador.
+    Existe porque la corrida completa tarda 3.35 h (186.806 eventos;
+    12,064 s de entrenamiento, 205 min en total, medido el 2026-10-29 en
+    SERIE — estado/REPORTE_REBUILD.md) y por eso nunca se programó: el
+    sistema dejaba de aprender entre reconstrucciones manuales. Esto sí
+    cabe en un temporizador.
 
     No toca las fases 2, lags ni correlaciones: esas repasan todo el histórico
     y son el grueso del coste. Aquí solo se registran las firmas nuevas.
@@ -1657,14 +1668,14 @@ def calcular_correlaciones_evento(db_path: str) -> Dict:
 
 
 # ── Disciplina de trasfondo — "castigo desde abajo" ──────────────────────────
-# Las firmas permanentes se guardan desde la prediccion (M4.5). La alerta sale desde M6.
+# Las firmas permanentes se guardan desde la prediccion (M5.5). La alerta sale desde M6.
 # Pero para que no se duerman con los precursores chiquitos, se les disciplina
-# cada cierto tiempo contra sismos MENORES (M3.3–4.49) de un bloque reciente de
+# cada cierto tiempo contra sismos MENORES (M3.3–5.49) de un bloque reciente de
 # años. Esas firmas viven en una tabla TEMPORAL que se poda por edad — solo
 # sobreviven los PESOS neuronales. El ajuste de peso por corrida está ACOTADO
 # para no cráterizar la credibilidad de un bot de un golpe.
 MAG_MENOR_MIN = 3.3   # este fetch no baja a 2.5: esa bajada no entra en este diff
-MAG_MENOR_MAX = MIN_MAGNITUD_FIRMA          # 4.5, por debajo de la prediccion
+MAG_MENOR_MAX = MIN_MAGNITUD_FIRMA          # 5.5, por debajo de la prediccion (D2)
 DISCIPLINA_MAX_EVENTOS = 300                # muestreo acotado por corrida
 DISCIPLINA_RETENCION_DIAS = 90             # poda rolling de la tabla temporal
 DISCIPLINA_MAX_AJUSTES = 3                  # pasos de peso por bot por corrida
@@ -1700,6 +1711,71 @@ def _fetch_sismos_menores(anio: int, mag_min: float, mag_max: float,
     except Exception as e:
         logger.warning(f"Disciplina de trasfondo: fetch USGS falló: {sin_credenciales(e)}")
         return []
+
+
+# F1-2 P4 (2026-11-25): reintento fail-soft para el INSERT de disciplina.
+# Un lock transitorio (el otro escritor retiene el lock minutos) no debe
+# matar toda la corrida ni cancelar el barrido que va despues
+# (launcher.py:442). Mismo patron non-blocking que la disciplina post-Juez
+# (verificacion.py:219). El busy_timeout de conexion_de_lote ya espera 120 s
+# por intento; el reintento cubre el caso en que ni asi se libera.
+_F1_2_REINTENTOS_INSERT = 3
+_F1_2_ESPERA_REINTENTO_S = 5.0
+
+
+def _insert_firma_menor_con_reintento(conn, bot, clase, nodo, mag, sub, ts):
+    """INSERT en tbl_firmas_menores con reintento fail-soft ante lock.
+
+    Devuelve True si la fila quedo, False si se salto el evento tras agotar
+    los reintentos (se registra WARNING, no se levanta excepcion: la corrida
+    y el barrido siguen). Solo reintenta OperationalError por lock; cualquier
+    otro error se propaga como antes.
+    """
+    for intento in range(1, _F1_2_REINTENTOS_INSERT + 1):
+        try:
+            conn.execute(
+                "INSERT INTO tbl_firmas_menores "
+                "(bot_name, event_class, id_nodo, mag, features_json, ts_evento) "
+                "VALUES (?,?,?,?,?,?)",
+                (bot, clase, nodo, mag, json.dumps(sub), ts),
+            )
+            return True
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc).lower():
+                raise  # no es lock: se propaga como antes, no se traga
+            if intento == _F1_2_REINTENTOS_INSERT:
+                logger.warning(
+                    "DISCIPLINA: INSERT tbl_firmas_menores fallo "
+                    "(intento %d/%d, non-blocking, se salta el evento): %s",
+                    intento, _F1_2_REINTENTOS_INSERT, exc,
+                )
+                return False
+            _time.sleep(_F1_2_ESPERA_REINTENTO_S * intento)
+    return False
+
+
+def _commit_con_reintento(conn):
+    """Commit final con el mismo reintento fail-soft (F1-2 P4).
+
+    Devuelve True si el commit quedo, False si se agotaron los reintentos
+    (WARNING, no excepcion: lo ya commiteado por el Juez en el bucle queda).
+    """
+    for intento in range(1, _F1_2_REINTENTOS_INSERT + 1):
+        try:
+            conn.commit()
+            return True
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc).lower():
+                raise  # no es lock: se propaga como antes, no se traga
+            if intento == _F1_2_REINTENTOS_INSERT:
+                logger.warning(
+                    "DISCIPLINA: commit final fallo "
+                    "(intento %d/%d, non-blocking): %s",
+                    intento, _F1_2_REINTENTOS_INSERT, exc,
+                )
+                return False
+            _time.sleep(_F1_2_ESPERA_REINTENTO_S * intento)
+    return False
 
 
 def disciplina_trasfondo(db_path: str, anio: Optional[int] = None,
@@ -1764,7 +1840,10 @@ def disciplina_trasfondo(db_path: str, anio: Optional[int] = None,
         feats = extraer_features_ventana(conn, ts, nodo)
         if feats is None:
             continue
-        clase = f"SISMO_M{int(mag)}"               # M2 / M3 / M4 (menores)
+        clase = _event_class(mag)   # D2: etiqueta honesta; M5.0-5.49 es SISMO_M5_low
+        # (observado, no exigible) y ya no colisiona con el SISMO_M5 exigible (5.5+).
+        # Borde: un M5.5 exacto en el fetch queda SISMO_M5, pero solo en la tabla
+        # TEMPORAL tbl_firmas_menores (fase="trasfondo"), nunca en TBL_FIRMAS.
         evento_ref = f"{ts}|nodo{nodo}|M{mag:.1f}"
         bots_acierto: List[str] = []
         bots_fallo: List[str] = []
@@ -1792,11 +1871,9 @@ def disciplina_trasfondo(db_path: str, anio: Optional[int] = None,
             else:
                 bots_fallo.append(bot)
             if not dry_run:
-                conn.execute(
-                    "INSERT INTO tbl_firmas_menores "
-                    "(bot_name, event_class, id_nodo, mag, features_json, ts_evento) "
-                    "VALUES (?,?,?,?,?,?)",
-                    (bot, clase, nodo, mag, json.dumps(sub), ts),
+                # F1-2 P4: reintento fail-soft ante lock (no mata la corrida).
+                _insert_firma_menor_con_reintento(
+                    conn, bot, clase, nodo, mag, sub, ts
                 )
 
         # Juez: log per-bot verdict for this minor event.
@@ -1845,7 +1922,8 @@ def disciplina_trasfondo(db_path: str, anio: Optional[int] = None,
         ajustes[bot] = {"reconocimiento": round(tasa, 3),
                         "castigos": n_castigos, "refuerzos": n_refuerzos}
     if not dry_run:
-        conn.commit()
+        # F1-2 P4: commit final con reintento fail-soft.
+        _commit_con_reintento(conn)
     conn.close()
     logger.info(
         f"Disciplina de trasfondo ({anio}, M{MAG_MENOR_MIN}-{MAG_MENOR_MAX}, "

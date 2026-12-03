@@ -24,37 +24,51 @@ from sentinel_omega.infrastructure.pipeline.entrenamiento import _event_class
 
 
 def test_por_debajo_de_la_prediccion_no_hay_blanco():
+    # D2 (2026-11-12, decision B de Elan): el piso de prediccion es 5.5.
+    # M5.0-5.4 es SISMO_M5_low (observado, no exigible): no es blanco.
     assert clase_blanco_muro(2.5) is None
     assert clase_blanco_muro(4.49) is None
-    assert clase_blanco_muro(4.5) == "SISMO_M4"
+    assert clase_blanco_muro(4.5) is None
+    assert clase_blanco_muro(5.0) is None
+    assert clase_blanco_muro(5.49) is None
+    assert clase_blanco_muro(5.5) == "SISMO_M5"
     assert clase_blanco_muro(6.0) == "SISMO_M6"
-    for mag in (2.5, 4.5, 5.0, 6.0, 7.0):
+    assert clase_blanco_muro(7.0) == "SISMO_M7"
+    for mag in (2.5, 4.5, 5.0, 5.5, 6.0, 7.0):
         blanco = clase_blanco_muro(mag)
         if blanco is None:
-            assert _event_class(mag).endswith("_obs")
+            # Observado, no exigible: _obs, _low o SISMO_M4 (4.5-4.99).
+            assert _event_class(mag) in (
+                "SISMO_M2_obs", "SISMO_M3_obs", "SISMO_M4_obs",
+                "SISMO_M4", "SISMO_M5_low",
+            )
         else:
             assert blanco == _event_class(mag)
 
 
-def test_un_4_5_no_le_ensena_al_muro_de_un_6():
+def test_un_5_6_no_le_ensena_al_muro_de_un_6():
+    # D2: con el piso en 5.5, el par que separa clases es 5.6 vs 6.2
+    # (antes 4.6 vs 6.2 con el piso en 4.5). El 5.6 no le ensena al muro
+    # de un 6, igual que el 4.6 no lo hacia antes.
     filas = [((), None)] * 100
-    filas += [((WALL_OCEANICO,), 4.6)] * 40
+    filas += [((WALL_OCEANICO,), 5.6)] * 40
     filas += [((WALL_ATMOSFERICO,), 6.2)] * 40
     muro = entrenar_umbral_por_magnitud(filas)
-    assert muro["SISMO_M4"]["senales"] == (WALL_OCEANICO,)
+    assert muro["SISMO_M5"]["senales"] == (WALL_OCEANICO,)
     assert muro["SISMO_M6"]["senales"] == (WALL_ATMOSFERICO,)
     assert WALL_OCEANICO not in muro["SISMO_M6"]["senales"]
     assert set(muro) == set(CLASES_BLANCO_MURO)
 
 
 def test_encendida_para_todas_no_cuenta_y_puede_servir_a_otra():
+    # D2: fixtures subidos al piso 5.5 (5.6/5.7 en vez de 4.6/5.2). La
+    # clase SISMO_M4 ya no existe en el muro: se afirma su ausencia.
     filas = [((), None)] * 100
-    filas += [((WALL_GEOFISICO,), 4.6)] * 30
+    filas += [((WALL_GEOFISICO,), 5.6)] * 30
     filas += [((WALL_GEOFISICO,), 6.1)] * 30
-    filas += [((WALL_GEOFISICO, WALL_SOLAR), 5.2)] * 30
+    filas += [((WALL_GEOFISICO, WALL_SOLAR), 5.7)] * 30
     muro = entrenar_umbral_por_magnitud(filas)
-    assert muro["SISMO_M4"]["senales"] == ()
-    assert muro["SISMO_M4"]["umbral"] is None
+    assert "SISMO_M4" not in muro
     assert muro["SISMO_M6"]["senales"] == ()
     assert muro["SISMO_M5"]["senales"] == (WALL_SOLAR,)
     assert WALL_GEOFISICO in WALL_MEMBERS
@@ -65,10 +79,10 @@ def test_encendida_para_todas_no_cuenta_y_puede_servir_a_otra():
 def test_geofisico_entra_si_separa_y_no_entra_si_no():
     filas = [((), None)] * 100
     filas += [((WALL_GEOFISICO,), 6.4)] * 30
-    filas += [((WALL_OCEANICO,), 4.7)] * 30
+    filas += [((WALL_OCEANICO,), 5.6)] * 30  # D2: antes 4.7 (ya no es blanco)
     muro = entrenar_umbral_por_magnitud(filas)
     assert muro["SISMO_M6"]["senales"] == (WALL_GEOFISICO,)
-    assert WALL_GEOFISICO not in muro["SISMO_M4"]["senales"]
+    assert WALL_GEOFISICO not in muro["SISMO_M5"]["senales"]
     assert muro["SISMO_M6"]["umbral"] == 1
     assert muro["SISMO_M6"]["umbral"] != 3
 
@@ -143,10 +157,14 @@ def test_guarda_null_y_no_copia_el_3(tmp_path):
             (texto, mag, event_type),
         )
 
+    # D2: el bloque que ensena al muro es M5.6 (antes M4.6 con WALL_OCEANICO);
+    # con el piso en 5.5, un M4.6 ya no es blanco. Se dejan 5 M4.6 al final
+    # para afirmar que el filtro mag >= 5.5 de calcular_umbral_muro los
+    # excluye: sus ciclos quedan sin blanco y no aparece fila SISMO_M4.
     for i in range(30):
         ts = base + i * 100
         marca(ts, 0, 0, 1, 0, 0)
-        sismo(ts + 10, 4.6)
+        sismo(ts + 10, 5.6)
     for i in range(30):
         ts = base + 10000 + i * 100
         marca(ts, 0, 1, 0, 0, 0)
@@ -158,12 +176,17 @@ def test_guarda_null_y_no_copia_el_3(tmp_path):
     ts = base + 30000
     marca(ts, 0, 0, 0, 1, 0)
     sismo(ts + 10, 6.4, "landslide")
+    for i in range(5):
+        ts = base + 40000 + i * 100
+        marca(ts, 0, 0, 1, 0, 0)
+        sismo(ts + 10, 4.6)
     conn.commit()
     conn.close()
 
     umbral = calcular_umbral_muro(str(db))
-    assert umbral["SISMO_M4"]["senales"] == (WALL_OCEANICO,)
-    assert umbral["SISMO_M4"]["umbral"] == 1
+    assert "SISMO_M4" not in umbral
+    assert umbral["SISMO_M5"]["senales"] == (WALL_OCEANICO,)
+    assert umbral["SISMO_M5"]["umbral"] == 1
     assert umbral["SISMO_M6"]["senales"] == (WALL_ATMOSFERICO,)
     assert umbral["SISMO_M6"]["senales"] == (WALL_ATMOSFERICO,)
     assert WALL_SOLAR not in umbral["SISMO_M6"]["senales"]
@@ -173,11 +196,12 @@ def test_guarda_null_y_no_copia_el_3(tmp_path):
         "SELECT clase, umbral, n_filas FROM tbl_muro_umbral_magnitud"
     ).fetchall()
     por_clase = {c: (u, n) for c, u, n in guardado}
+    assert "SISMO_M4" not in por_clase
     assert por_clase["SISMO_M7"] == (None, 5)
     assert por_clase["SISMO_M6"][1] == 30
-    assert por_clase["SISMO_M4"][1] == 30
+    assert por_clase["SISMO_M5"][1] == 30
     assert json.loads(sqlite3.connect(db).execute(
-        "SELECT senales FROM tbl_muro_umbral_magnitud WHERE clase = 'SISMO_M4'"
+        "SELECT senales FROM tbl_muro_umbral_magnitud WHERE clase = 'SISMO_M5'"
     ).fetchone()[0]) == [WALL_OCEANICO]
 
 

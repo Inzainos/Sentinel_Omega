@@ -54,6 +54,9 @@ export function SintesisTab() {
   const nivel = nivelDe(ciclo.nivel_riesgo);
   const muroActivas = ciclo.muro_walls_active != null ? Number(ciclo.muro_walls_active) : null;
   const muroBreach = Number(ciclo.muro_breach ?? 0) > 0;
+  // M7/D11: el snapshot estado-vivo aun no expone total_walls (ese campo
+  // vive en /api/overview); se lee si aparece y si no, 4 (D11).
+  const muroTotal = Number((d as any).muro?.total_walls ?? 4);
   let tiposPrecursor: string[] = [];
   try {
     tiposPrecursor = ciclo.precursor_types ? JSON.parse(ciclo.precursor_types) : [];
@@ -138,10 +141,10 @@ export function SintesisTab() {
             <div className="flex items-center gap-2">
               <span className="etiqueta">Muro</span>
               <div className="w-40">
-                <SegmentosMuro activos={muroActivas} total={5} breach={muroBreach} />
+                <SegmentosMuro activos={muroActivas} total={muroTotal} breach={muroBreach} />
               </div>
               <span className="mono texto-micro texto-desvanecido">
-                {muroActivas ?? "—"} de 5{muroBreach ? " · BREACH" : ""}{lagTxt ? ` · convergencia en ${lagTxt}` : ""}
+                {muroActivas ?? "—"} de {muroTotal}{muroBreach ? " · BREACH" : ""}{lagTxt ? ` · convergencia en ${lagTxt}` : ""}
               </span>
             </div>
           </div>

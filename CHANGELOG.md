@@ -1,5 +1,370 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-02 — Plan P0–P6: E2E reproducible, archivo 2026-10-28 y NASA
+
+### P0 — Resguardo e inventario
+
+- Respaldo SQLite Online Backup en
+  `/home/deamon/backups/Sentinel_Omega/2026-12-02/SENTINEL_OMEGA_PRO.pre_plan_2026-12-02.db`:
+  2.461.032.448 bytes, SHA-256
+  `133aab6b164aa4844ba1c6f0a7d1f945146a46b4fa4529342c83cb1411495c19`,
+  `integrity_check=ok`.
+- El inventario encontró 122 archivos modificados y numerosos archivos nuevos
+  ajenos a esta tarea. No se hizo un commit indiscriminado: no hay una base
+  limpia para separar trabajo ajeno con evidencia.
+
+### P1 — Entrypoint E2E
+
+- Añadido `scripts/e2e_sandbox.py`: copia código/DB, reutiliza sandbox sin
+  sobrescribir backups, redirige estado y bloquea SQLite/escrituras de producción.
+  Ejecuta launcher, Juez, snapshots Concilio y NASA opcional; informe JSON por
+  dominio y códigos 0/2/1 para verified/degraded/failed.
+- Cinco contratos unitarios, incluida prueba de fuego anti-producción. Dos
+  corridas reales reutilizando el mismo árbol: **verified** (29462 y 29463),
+  NASA idempotente en 2.982 claves y cero efectos externos.
+
+### P2 — Recuperación histórica real 2026-10-28
+
+- Cuatro espectrogramas públicos 00:00/06:00/12:00/18:00 descargados y medidos
+  con el analizador WPC real: 2.08, 2.20, 2.20 y 2.11. Se importó únicamente el
+  corte 00:00 UTC: **2.08 `wpc_tomsk_pct`**, frecuencia `NULL`.
+- `dry_run_importer.py` ahora separa `archivo_sha256` (JSON/CSV) de
+  `evidencia_sha256` (imagen); 12/12 tests. `apply_schumann_archive.py` aplica
+  solo huecos, con doble chequeo transaccional y sin reabrir cuarentena.
+- Aplicación primero en copia y después en producción; segunda importación
+  rechazada, `quick_check=ok`. Las demás fechas faltantes permanecen NULL.
+
+### P3 — NASA sin descarte silencioso
+
+- 2.986 observaciones fuente = 2.982 claves únicas + 4 duplicados: uno exacto
+  y tres con SO₂ distinto (Kliuchevskoi 2/1, Nyamuragira 8/10, Kilauea 11/43).
+- `backcast.py` agrupa por PK y conserva todas las observaciones conflictivas en
+  `tbl_desgasificacion_conflictos`; la primera medición principal no se pisa.
+- Dos backfills en copia y uno en producción: 2.982 claves, 3 conflictos,
+  4 ceros legacy conservados, `quick_check=ok`, máxima fecha 2026-11-06.
+
+### P4/P5 — Cobertura y defaults residuales
+
+- Los 12 skips previos se eliminaron: controles ONNX habilitados solo en
+  memoria de test; artifact alfa1 negado medido (WATCH 0.608/0.599) sin
+  presentarlo como habilidad; parametrización vacía convertida en aserción.
+- TEC 70/2/350 retirado. Huracanes conserva `None` para viento/presión/movimiento
+  ausentes, distingue fuente caída de cero tormentas y expone `status`.
+- YAML alineado: satélite activo, Júpiter retirado, ONNX apagado y sin mocks.
+
+### P6 — Certificación
+
+- Regresión completa en sandbox con producción bloqueada: **1.639 passed,
+  0 skipped, 0 failed**. Sintaxis de los entrypoints y `git diff --check` limpios.
+- E2E limpia con `scripts/e2e_sandbox.py`: **verified**, ciclo sandbox 29472,
+  cuatro dominios + consenso + Juez/snapshots + NASA. Reporte:
+  `/tmp/opencode/sentinel-final-e2e/state/e2e_report_1796214942881.json`.
+
+---
+
+## [Unreleased] - 2026-12-02 — Integridad Schumann, GOES y defaults medidos
+
+### Schumann: escala, procedencia y cuarentena
+
+- `schumann_fallback.py` conserva `schumann_index` como `resonanceone_index`;
+  retira la conversión 0.07 a WPC sin calibración de solape. `frecuencia_hz`
+  sigue `NULL`. `corte_diario` y ambos backfills guardan `escala`,
+  `fuente_timestamp` y `atraso_segundos`; un cero devuelto por el fetcher ya no
+  se confunde con ausencia para disparar fallback.
+- `tbl_schumann_vivo`, `tbl_schumann_diario` y `tbl_eventos_schumann` reciben
+  migración forward-only de escala/procedencia/cuarentena. El enriquecimiento
+  limita `actividad_h` y el arrastre a las **24 h del evento**; el histórico
+  también guarda timestamp/atraso. WPC deja de consumir otras escalas o filas
+  cuarentenadas en pipeline y delta_enriched.
+- `backfill_schumann_missing.py` rechaza cualquier fecha distinta de hoy antes
+  de abrir BD o red; `backfill_schumann_diario.py` mantiene el mismo bloqueo.
+  Ninguna lectura viva puede reetiquetarse como historia.
+- Añadido `scripts/cuarentena_schumann.py`, dry-run por defecto. Ensayo en copia
+  y aplicación posterior en producción: **487 eventos** (`n_lecturas=0`) y el
+  corte **2025-11-08** marcados; **29 escalas legacy** etiquetadas; **0 filas
+  borradas o reescritas**. Totales conservados: 655 eventos y 39 cortes;
+  segunda corrida 0 cambios; `PRAGMA integrity_check=ok`.
+- Verificación específica: 52 pruebas de backfill/corte/LOCF/frescura y 2 de
+  contrato de cuarentena, todas verdes. 2026-10-28 sigue sin recuperarse por
+  falta de archivo histórico real.
+
+### Instrumentos y ausencias honestas
+
+- GOES filtra `energy == "0.1-0.8nm"` en el conector y defensa de alfa2; la
+  banda 0.05–0.4 nm se excluye también en firmas, Juez, launcher, alertas,
+  reportes y dashboard. `trends_mean` solo consume Google Trends 0–100, no
+  pageviews Wikipedia. 61 pruebas relacionadas pasan.
+- Retirado el proxy OWM μg/m³ → `so2_kt_*`/erupciones y su duplicado `90d`:
+  no equivalen a NASA MSVOLSO2L4. `backcast.py` y `topologia_cascada.py`
+  conservan SO₂ ausente como `NULL` (2 pruebas de regresión).
+- Alfa1 devuelve `NO_SIGNAL` con Bz completamente NaN. Sin `ephem`, Luna es
+  `NULL`/NaN; beta1/launcher no fabrican sicigia o LOD nominal, y beta2 no
+  compara SO₂ contra baseline cero ausente.
+- Contrato Delta ONNX corregido sin fabricar modelos: artifact presente debe
+  cuadrar con el vector; ausente exige `enabled=false`, `path=null` y compuerta
+  negada. El fósil de 16 entradas queda archivado, el vector vigente tiene 18.
+  Los dos tests que fallaban por `delta_financial_lstm.onnx` ausente pasan.
+- Aislamiento de suite: `test_item6_api.py` y `test_fase2_api_cierre_d8.py`
+  restauran el valor previo de `SENTINEL_DB` en lugar de borrarlo. La fuga
+  hacía que `TestOrchestrator` terminara leyendo producción; la secuencia de
+  los tres módulos quedó verificada en sandbox.
+- Documentación corregida: Omega sí ejecuta en vivo; cwd real
+  `/home/deamon/Sentinel_Omega`; añadida la sección de scripts auditados.
+
+### Verificación E2E en copia desechable
+
+- Regresión completa en sandbox, con sockets y escrituras de producción
+  bloqueados: **1.610 passed, 12 skipped, 0 failed** (1.622 recolectados).
+  Los skips son 7 ONNX apagados por contrato, 4 pruebas legacy condicionadas
+  a habilitar el modelo y una parametrización vacía conocida.
+- Ciclo real con red y Telegram atrapado: `TBL_CICLOS` **29449**, consenso
+  `neutral`, ocho bots en fase viva del Juez. Sin escrituras fuera del sandbox.
+- Cobertura medida: clima espacial 09:00; ESA 10:00/rotación 10:43; GOES 10:00
+  en banda 0.1–0.8 nm; USGS actualizado; OWM 10:41; finanzas 10:00 con BTC,
+  dominancia, FGI, VIX y spread medidos. Las bandas GOES legacy se conservan
+  pero no alimentan decisiones.
+- Schumann: 21 eventos sin lectura en 24 h quedaron sin dato, no rellenados.
+  Tomsk devuelve `Last-Modified` opcional para persistir timestamp/atraso;
+  ausencia de header queda `NULL` (55 pruebas Schumann/backfill relacionadas).
+- NASA separada del ciclo: 2.986 eventos MSVOLSO2L4 hasta 2026-11-06;
+  backfill solo en copia, 2.982 filas por deduplicación PK, cuatro ceros legacy
+  preservados sin reinterpretarlos. Juez y snapshots Concilio ejecutados;
+  `goes_clase=C` y contratos `ts`/`auditoria` presentes.
+- Despliegue: `sentinel-omega` y `sentinel-omega-dashboard-api` reiniciados y
+  activos. Producción persistió el ciclo **29455** (2026-12-02 11:05:44 UTC),
+  GOES 11:00 en 0.1–0.8 nm, heartbeat `cycle_end`, API `/api/health` OK y
+  `PRAGMA quick_check=ok`; sin Traceback/OperationalError/timeout en el journal.
+
+---
+
+## [Unreleased] - 2026-12-02 — Importador histórico Schumann en dry-run
+
+- Añadido `scripts/dry_run_importer.py`: lectura local JSON/CSV, verificación
+  obligatoria de SHA-256, URL HTTP(S) y timestamp ISO 8601 con zona horaria.
+  La URL se guarda como evidencia y nunca se descarga; no hay conexión ni opción
+  de escritura en BD (`escrituras_bd=0`).
+- Cada registro conserva `actividad` y `escala` sin calibración, queda etiquetado
+  `fuente="archive"` y lleva procedencia propia. Faltantes no se convierten en
+  cero, frecuencia queda `NULL`, y campos desconocidos o fechas duplicadas abortan
+  en lugar de descartarse/sobrescribirse en silencio.
+- Añadidos 10 tests de contrato en `test_dry_run_importer.py`: **10/10 passed**.
+  CLI verificada punta a punta con un fixture temporal fuera de producción.
+  **No se recuperó 2026-10-28**: todavía no se ha aportado un archivo histórico
+  real y verificable; los días faltantes permanecen como estaban.
+
+---
+
+## [Unreleased] - 2026-11-28 — Auditoría total del pipeline (§7) + cola de despliegues
+
+### Lo que se hizo (2026-11-14 → 2026-11-28, verificado contra código/servicios/BD)
+
+**1. Auditoría total del pipeline (26–27 nov, orden de Elán 06:21).**
+Ocho bloques (A–H) con 7 dueños, cobertura sin huecos. Reportes finales
+verificados en disco: A (launcher/ciclo/pesos/Juez, 211 l. / `ddc94fe8…`,
+9 hallazgos, 0 GRAVE); B (bots/Padre/consenso, 519 l. / `b35a8b5b…`,
+75 hallazgos: 3G/13M/33B/26I); C (motor Delta/SNT, 614 l. / `bb9ced96…`);
+D (entrenamiento/ONNX/retrain/DB, 484 l. / `add6d86b…`); E (API/dashboard/D8,
+187 l. / `da73c527…` + consolidado 560 l. / `d0ca207f…`, 96 hallazgos:
+3G/33M/36B/24I); F (deploy/ops, 492 l. / `ac5186f2…`); G (Concilio, M2 Capa A ENTREGADO 28 nov ~14:57, 475 l. / `f7d5adc7…`, 148
+hallazgos: 2G/42M/56B/48I — GRAVE G-01: literales con formato de token
+Telegram en `bench/vivo_ab_referencia.py:38-45`, relayado al Vigía; GRAVE
+G-02: la rama de turnos devuelve el blackboard SIN `final_synthesis`; M3
+Capa B despachado ~15:00, ETA ~29–30 nov); H (Telegram, 348 l. / `32fc7d38…` + adenda §6 41 l. / `a49cd0c2…`, §6 cerrado 9/9).
+Hallazgos GRAVE de seguridad: C-SEC-1 (`fetchers.py` SSL sin verificar),
+E-G1 (default retirado `DASH_PASS` en `dash/.env.example`), E-G2 (path
+traversal `spa_server.py` + variante D8), E-G3 (`signal.alarm` en worker:
+GOES X-ray sin dato). Todos con paquete → PASA del Vigía → despliegue con
+GO de Elán → verificación en vivo (ver §4).
+
+**2. Secuencia §7 (26 nov, GO Elán 10:50, "todo se tiene que aplicar").**
+1º H07 CERRADO (clon sincronizado al vivo, commit `0e2ca87`); 2º H09 CERRADO
+(latente PASA: `peso_voto` == mérito exacto en los 8); 3º motor+ONNX CERRADO
+— el gate NO APRUEBA (AUC 0,4604 vs barra 0,8673; delta sigue OFF; fósil
+archivado); 4º H20 CERRADO (3 defectos; composite 0,5221, completitud 1,0);
+5º seguridad del reentrenamiento CERRADO (gate de respaldo C-M15, 3,35 h
+medidas; ventana 01:00–05:00 CST, no domingo); 6º API CERRADO (10/10 tests);
+O-ITEM5-8 harness CERRADO (12/12); 7º D8 CERRADO (desplegado 03:52, 14/14,
+timer corregido `5748e00b…`); 8º H06 sutura — ESTUDIO COMPLETO (M4 PASA,
+ver §5; construcción sin tocar por orden de Elán); 9º 2º pase COMPLETO
+(H20-F4 + O-ITEM5-6, PASA; despliegue en la cola, ver §4); 10º proceso.
+Retraining completo, ÚLTIMO, con su propio GO.
+
+**3. Seguridad y datos (26–27 nov).**
+H-D-7 (GRAVE): `deploy/.env.bak` retirado del árbol vivo. H-1: 17 copias
+vivas de `.env` en stagings eliminadas (GO Elán; 8/8 vivas intactas, PASA
+en vivo). Unificación pasos 2/3: 7 paquetes → `/home/deamon/paquetes-sentinel/`,
+189 únicos rescatados 189/189 (PASA). Total_walls: migración completa
+(`TBL_MURO_EVENTOS` 19,459 filas, todas `total_walls=4`). F-B-12: UPDATE
+dirigido en `tbl_clima_espacial_raw` (181 derivadas computables aplicadas;
+232 quedan NULL honestamente — la derivada gap-aware sería fórmula nueva).
+D-FB12-1: 4 filas con derivada 0,0 errónea corregidas (−1,4 / 2,6 / −0,6 /
+2,6; 0 ceros erróneos restantes). F1-1 + F1-2 y Opción B Delta (mérito por
+episodio) desplegados y verificados PASA. P6: documento de correspondencia
+Delta completo (157 l. / `6ee758ea…`, PASA).
+
+**4. Cola de despliegues GO GENERAL (28 nov, GO Elán 11:52, voz).**
+Orden: C-SEC-1 → E-G2 → E-G3 → E-G1 → A-02 → D-01 → F P1 → F P2 → F P3 →
+2º pase. Desplegados 28 nov con PASA en vivo del Vigía (7/10): C-SEC-1
+(11:56, launcher 424301), E-G2 (12:01, SPA 426024 + D8 426023; bind
+`0.0.0.0:5173` sin cambio por CAVEATS de Elán), E-G3 (12:04, launcher
+426400; GOES X-ray de vuelta: 169 filas nuevas en `tbl_xray_vivo`),
+E-G1 (12:06, solo `dash/.env.example` → placeholder; Dash sin cambio),
+A-02/A-07 (12:08, launcher 427487; alfa2 térmico + `clear_passes` vivos),
+D-01 (12:12, launcher 428484; fail-soft en `layer_runners.py:985`),
+F P1 (12:14, sin reinicio; shutdown/reboot según R-SHUTDOWN-1).
+**F P2 DIFERIDO por Elán (28 nov ~14:45, "Lo dejamos para después")** —
+preflight 19/19 vivos == orig, bloqueado en sudo (la contraseña se pide 2
+veces: copia de `journald.conf` + reinicio de `systemd-journald`;
+`deamon` no tiene NOPASSWD para `cp`/`systemctl`); nada corrido, nada
+tocado; la cola queda pausada en F P2. F P3 y 2º pase pendientes.
+Secuencia watchdog-primero en cada reinicio de launcher; Datos re-mide.
+**PASO 2 (archivos sueltos en el home de la Kali) CERRADO 28 nov ~14:49:**
+manifiesto 182 archivos (127 SIRVE / 55 ELIMINAR) + veredicto del Consejero
+(7 archivos: 6 en raíz sin acción + `payload.json` → `datos/general/`):
+**189/189** — movidos 126 + borrados 55 (respaldo
+`respaldo-eliminar-paso2.tar`, 58 entradas, md5 `6d9bfef7…`) +
+`payload.json` movido (md5 `ebf9790b…` antes y después) + 6 en raíz sin
+acción; `.env.deamon` y `requirements_unified.txt` intactos; launcher
+intacto (428484, NRestarts 0). `tmp-comprimido/` NO se tocó (únicas copias
+comprimidas de 14 .kmb + als_search; tratamiento M3).
+
+**5. H06 — estudio de saturación (M4, 280 l. / `dfbd0561…`, PASA del Vigía).**
+Ninguna opción discrimina los ciclos hoy (A satura por nivel; B cambio de
+régimen sin τ* calibrable; C-i = 0 por construcción; C-ii dispara inverso).
+Composite INVERSO al miedo Delta (Spearman −0,7200). El salto de las 11:00
+fue CÓDIGO (despliegue motor+ONNX), no mercado. Separador real: segundo
+WATCH 372/372 — segundo votante identificado: **beta2** (389/391 ciclos,
+99,5%, WATCH @ 0,40; loki se suma desde el 28 nov, 17/19 ciclos).
+Seguimientos: (1) τ_C interino entregado 28 nov (≤0,45 → 100%, 0,50 →
+97,1%, ≥0,55 → 0%; CONFIRMA M2; completa ~3 dic); (2) re-medición
+interina ~29 nov, completa ~3 dic; (3) persistencia SPY/trends_stress
+(spec 45 l. / `446b504a…`; paquete H06-3 ENTREGADO al Vigía 28 nov ~15:00,
+antes de la ETA — reporte `e092bc07…`, 3 parches, test 7/7, aplicador T1–T3
+verde; PASA pendiente; despliegue con GO de Elán tras el PASA);
+(4) fuentes del hueco psique investigadas (4 de 5 en las fuentes vivas;
+backfill 11 filas diarias ~30 nov); (5) segundo votante (ver arriba).
+La sutura NO se construye todavía (el patrón cambió con el código); la
+opción sale de la medición, no de una elección previa (dirección de Elán
+28 nov 11:52).
+
+**6. Eskdalemuir — decisión de Elán (28 nov 09:22): SE QUEDA COMO ESTÁ.**
+No se retiran las 3 units, no se borra nada, no se re-habilita el timer.
+No hace falta hoy (regla Schumann DESHABILITADA en `scanner.py`;
+beta1 va por el espectro Kp; entrenamiento/ONNX lleva Schumann en 0,0
+constante; la DB principal tiene 0 filas Eskdalemuir). Las DBs existen y
+están íntegras (`eskdalemuir.db` 7,4 MB, 52,490 filas / 220 días,
+`integrity_check` OK; reproceso 7,42 MB, mismos 220 días; 145 días
+faltantes = hueco BGS). El servicio de descarga sigue ENABLED y re-baja el
+zip de 21 GB en cada arranque (pendiente aparte).
+
+**7. Hueco de bitácora (H-CL-09).**
+No existe `BITACORA_2026-11-12.md` en `estado/` (19 bitácoras,
+2026-09-20 → 2026-11-13). El trabajo del 10–12 nov (P0–P3/D1–D11/H1–H3/J-3,
+rama `local/drift-2026-11-12`) solo está en la entrada del 13 nov de este
+CHANGELOG ("Recuperado de commits (nov 10-12)… se listan por commit como
+referencia") y en la bitácora 11-13 §9. Hueco de registro, no de trabajo.
+La reconstrucción de la bitácora desde los commits es decisión de Elán
+(pendiente; no entra en este cambio).
+
+**8. Entorno (27 nov).**
+Windows reinició 13× (MoUsoCoreWorker, service-pack planeado). Fix
+`.wslconfig` con GO de Elán (memory=6GB + `autoMemoryReclaim=gradual`,
+respaldo `.wslconfig.bak-2026-11-27`): el reinicio de WSL mató la Kali
+~1h39m (de vuelta 14:06:14, boot `385be4c6`); RAM libre de Windows
+196 MB → ~1,96 GB; vmmemWSL ~5,97 GiB bajo el tope de 6 GB. La Kali ya no
+auto-arranca al pararse (solo `wsl -d kali-linux` manual). Túnel
+Tailscale con flaps (falla del snapshot P2 07:00 UTC del 28 nov: hueco
+NULL por diseño, DB viva intacta).
+
+## [Unreleased] - 2026-11-30 — H06: saturación de las opciones A/B/C (estudio M4 + sutura)
+
+### H06 — el estudio mide A, B y C; ninguna discrimina ciclos hoy
+
+**Pregunta (Elán, 2026-11-26 13:55):** medir las opciones A, B y C de la
+sutura enriquecido→voto y encontrar cuál se satura; la opción de despliegue
+sale de la medición. **Estudio completo:** `docs/ESTUDIO_SATURA_H06_2026-11-26.md`
+(280 l. / md5 `dfbd0561…`, M4 2026-11-26 ~16:47, revisión final del Vigía
+PASA, 72 l. / md5 `d918dc93…`). Base: M1 (definiciones + fórmulas del vivo),
+M2 (6,028 ciclos, 23 días, inversión exacta de la anomalía), M3 (6,033
+ciclos + panel diario 24 días).
+
+**Veredicto (M4): NINGUNA opción discrimina ciclos hoy.**
+
+- **A** (composite modula la confianza del WATCH, voto y techo intactos):
+  satura POR NIVEL — SAT-A1 = 100% (6,028/6,028), media |Δ| = 0.4051; en el
+  régimen actual 0.48 → ~0.25 cada ciclo. SAT-A2 = 0 y SAT-A3 = 0 por
+  construcción (la fuerza depende solo de `combined`; la rama depende de
+  conteos, no de confianzas). MW AUC 0.552 (dw) y **0.406 INVERTIDA**
+  (consenso WATCH vs NEUTRAL, p=1.9e-11): no hay umbral (Youden ≤ 0 en
+  todos los τ).
+- **B** (enriquecido como 4ª fuente de fear_score): satura POR ARRIBA con
+  el código actual — la anomalía es ~0.96–1.00 en el régimen nuevo (τ ≤ 0.9
+  dispara 100%) y fue ~0.008 durante 7 días con el código viejo; **τ* NO
+  es identificable** (bimodal por versión de código, no por mercado). El
+  parámetro que discrimina es w, no τ: w = 0.1 → nada; w ≥ 0.2 →
+  WATCH-fuerte permanente (100%).
+- **C-i** (composite como señal del Padre, misma familia): **0 por
+  construcción** (active_families no cambia).
+- **C-ii** (composite como señal propia del Padre, familia nueva):
+  dispara AL REVÉS — 100% en el régimen actual (τ_C ≤ 0.40) y ~1.4–1.7%
+  en 23 días (τ_C ≤ 0.40 → 1.73%; 0.45 → 1.41%; 0.50 → 1.38%;
+  ≥ 0.55 → 0%). Ningún τ_C separa WATCH de NEUTRAL en la dirección útil
+  (relación invertida, AUC 0.406).
+
+**El composite y el miedo de Delta se mueven al revés:** comp↔comb
+Spearman −0.7200 (Pearson −0.2035); lead/lag ±12 ciclos plano
+(−0.720 → −0.724): la relación es de NIVEL/régimen, no temporal.
+**El composite alto ⟺ NEUTRAL, no WATCH:** consenso WATCH vs NEUTRAL,
+composite medio 0.0436 vs 0.0684; después del 3 nov, CERO ciclos con
+consenso WATCH tienen composite ≥ 0.05 (0/452) frente a 987 neutrales
+(post-3 nov; 1,155 en la ventana completa). El consenso NUNCA llegó a
+ALERT en 23 días (neutral 79.0%, no_signal 13.2%, watch 7.8%, alert 0%).
+**El salto de las 11:00 fue CÓDIGO, no mercado:** despliegue motor+ONNX
+(2026-11-26 05:28–05:29 CST, cambio H01); último ciclo viejo 05:25:17 CST
+composite 0.0347, primer ciclo nuevo 05:29:55 CST composite 0.423.
+Régimen (c): media 0.4965, mediana 0.5129 (12 valores; la fila 22:00 UTC
+es 0.5127, no 0.5128).
+
+**El separador real es el segundo WATCH, no el composite:** con Delta en
+WATCH, consenso WATCH ⟺ exactamente 1 otro WATCH de otro bot: 372/372
+ciclos (media de otros = 1.000 exacta). **Segundo votante identificado
+(seguimiento 5, 2026-11-28): beta2 en 389/391 ciclos (99.5%), WATCH @
+0.40; loki se suma desde el 28 nov (17 ciclos, siempre junto a beta2).**
+La sutura NO se construye todavía: el patrón cambió con el código nuevo
+— en los 19 ciclos nuevos del 28 nov el "exactamente 1 otro votante" ya
+no se cumple (loki acompaña a beta2).
+
+**Dirección (Elán, 2026-11-28 11:52): la opción NO se elige — sale de la
+medición.** El widget A/B/C quedó anulado; no se pregunta por A, B o C.
+La sutura se construye cuando la medición diga qué opción discrimina
+(ver seguimientos abajo). El composite no puede apoyarla sin
+recalibración previa con código estable y más historia del régimen nuevo.
+
+**Seguimientos H06 (estado 2026-11-30):** (1) τ_C interino entregado
+2026-11-28 (51 l. / md5 `41d6fb82…`): τ_C ≤ 0.45 → 100% (34/34),
+0.50 → 97.1% (33/34), ≥ 0.55 → 0%; CONFIRMA M2; completo ~3 dic.
+(2) Re-medición interina y completa: en espera de la Kali (regla del
+Capitán 2026-11-30: trabajos pesados uno por uno; primero el fine-tune
+CASMI). (3) Persistencia SPY/trends_stress: spec entregada 2026-11-28
+(45 l. / md5 `446b504a…`); construcción en Programación; Datos re-mide
+tras el despliegue. (4) Fuentes del hueco psique: investigación
+entregada 2026-11-28 (30 l. / md5 `1b0ccbfd…`); backfill de 11 filas
+diarias (3–13 nov, btc_dominance NULL) en espera de la Kali. (5)
+Segundo votante: entregado 2026-11-28 (52 l. / md5 `f4beedb7…`);
+beta2 389/391 (99.5%); 19 ciclos nuevos del 28 nov incluidos.
+
+**P4 (cadena solar→pánico→composite→WATCH): NO se sostiene en 23 días**
+(48 tests, Bonferroni 0.00104, p mínima 0.029, ninguna sobrevive; el
+pánico NO mueve el composite, todos los lags p>0.44; SPY y trends_stress
+p95 NO MEDIBLES; psique solo cubre 14–26 nov).
+
+**Precisiones del Vigía aplicadas en esta entrada (revisión final M4):**
+(a) media del régimen (c) 0.4965, no 0.4966; (b) la descomposición de la
+firma Delta es 758, no 753 (723 fuerte + 30 moderados sin señal en
+ventana + 5 ciclos sin líneas Signal); (c) "1,155 neutrales" es la
+ventana completa — post-3 nov son 987; (d) dw sin consenso, otros = 0
+en 2,967 ciclos (recuento del Vigía) frente a 2,966 del reporte.
+
 ## [Unreleased] - 2026-11-13 — Auditoría doc↔código + cierre de deuda de documentación
 
 ### Lo que se hizo hoy (auditoría, todo verificado contra código/servicios/BD)
@@ -65,6 +430,56 @@ tenían entrada de CHANGELOG; se listan por commit como referencia:
 provisionamiento desde repo; se quitó el `.gitignore.2026-11-12-d5` suelto y la
 variable muerta `SENTINEL_CYCLE_SECONDS` de `.env.deamon` (nadie la lee; la
 real es `SENTINEL_CYCLE_TIMEOUT_S`).
+
+### Despliegues en vivo 2026-11-13 (sin commit; rama `local/drift-2026-11-12`, HEAD `1a48fe3`)
+
+**Mantenimiento experto MNT (~00:11).** 13 scripts + 26 units, 13 timers,
+dry-run previo. Retención 30 días (MNT-03); MNT-05 dom 02:00; espejo Drive
+verificado byte-idéntico. Log: `logs/DESPLIEGUE_MNT_2026-11-13.md`.
+
+**Paquete de fixes 27/28 (~01:40; launcher reiniciado 01:44:20, PID 4033874).**
+27 parches aplicados en vivo en el orden del README; 06 en HOLD (Eskdalemuir).
+Reportes: `REPORTE_FINAL_DESPLIEGUE_FIXES_2026-11-13.md`.
+
+**Cimática V1 por Telegram (~02:23).** Lógica de `_generar_imagen_cimatica`
+extraída a la versión nueva (orden de Elán ~02:01). `charts.py` md5
+`40d7500c…`; 14 tests nuevos; repro sha256 `b12a9146…`.
+
+**Reinicio API (~02:48, PID 4049227).** H-API-AUTH activa: POST sin header →
+503; GET /api/overview → 200 con `total_walls: 4`.
+
+**Reboot de la máquina (~03:15:33, causa externa, no el despliegue).**
+Servicios reiniciados 03:15:39, NRestarts=0. H-STREAMLIT en vivo desde
+entonces; URLs de túnel rotadas.
+
+**MNT-07 falso positivo + generar_reporte "Muro de los 5" (~04:11).**
+MNT-07: patrón grep sin esquema (parche `02278f17…`).
+generar_reporte: el dict `muro_walls` tenía 5 entradas incl. FINANCIERO;
+se retiró la entrada (parche `7ae77bdf…`); en vivo (generación 04:00)
+"Muro de los 4" ×5 / "Muro de los 5" ×0; pytest 32 passed.
+
+**F-DELTA + P-CV-1 (~21:29; launcher reiniciado 21:40:05, PID 2667317).**
+5 parches: F-DELTA-1 (`_persist_delta` escribe `tbl_psique_financiera` +
+`btc_precio_usd`/`btc_vol_24h` en el fetch), F-DELTA-3 (market_signal fuera
+del conteo ≥2; confianza máx 0.9→0.8), F-DELTA-4 (FGI>80 +0.4; WATCH fuerte
+`>= 0.6`), P-CV-1 (glosario "Muro de los 4"). 15 tests nuevos 15/15 en vivo
+(1.81 s); regresión 233 puntos, 0 F/E. Incidente: la corrida de tests en vivo
+escribió 1 fila fixture en psique (bloque 03:00 UTC, FGI 50.0 / VIX 18.0).
+Log: `logs/DESPLIEGUE_FIXES_F_DELTA_2026-11-13.log` (92 l. / `b53122f7…`).
+
+**H-DBA1 opción A (~22:29; launcher reiniciado 22:33:01, PID 2807593).**
+Causa: el propio launcher retenía el lock (transacción diferida Turno 2);
+`_persist_delta` abría una segunda conexión de 120 s. Fix: el persist escribe
+por la misma conexión del ciclo (sin commit ni close a mitad; fallback a lote
+sin repo). 6 tests nuevos 6/6 en vivo (2.04 s); post-aplicación
+`28b29599…` / `8a9e79cf…` / `fa618f97…`. **Primera fila psique genuina
+2026-11-14 04:00 UTC** (FGI 13.0 real, VIX 19.3, fetch 5/5) + delta_cross 7
+del mismo bloque; cero "Delta persist failed" desde el reinicio; **el reloj
+de 30 días de F-DELTA-2 arranca en el bloque 04:00 UTC**. La fila fixture
+03:00 NO se autocura (la hora ya rodó): queda marcada como fixture; borrarla
+es decisión de Elán. Log: `logs/DESPLIEGUE_FIXES_H_DBA1_2026-11-13.log`
+(139 l. / `c92860d0…`); verificación en vivo:
+`VERIFICACION_VIVO_F_DELTA_1_POST_H_DBA1_2026-11-13.md` (51 l. / `b9851e1d…`).
 
 ---
 

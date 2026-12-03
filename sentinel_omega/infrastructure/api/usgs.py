@@ -72,6 +72,12 @@ def fetch_earthquakes(
 
         df = pd.DataFrame(records)
         logger.info(f"USGS: {len(df)} earthquakes (M>={min_magnitude}, {days}d)")
+        # P4 2026-11-13: una ventana legítimamente vacía (0 eventos) daba
+        # DataFrame sin columna "time" y `sort_values("time")` reventaba
+        # con KeyError -> el except lo reportaba como "USGS fetch failed"
+        # y devolvía None. Vacío es un dato válido, no un fallo.
+        if df.empty:
+            return df
         return df.sort_values("time")
     except Exception as e:
         logger.error(f"USGS fetch failed: {sin_credenciales(e)}")

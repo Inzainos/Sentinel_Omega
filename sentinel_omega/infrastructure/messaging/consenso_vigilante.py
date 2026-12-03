@@ -743,7 +743,8 @@ class ConsensoVigilante:
         try:
             row = conn.execute(
                 "SELECT MAX(flux_max) FROM tbl_xray_vivo "
-                "WHERE timestamp_blk >= datetime('now', ?)",
+                "WHERE banda='0.1-0.8nm' "
+                "AND timestamp_blk >= datetime('now', ?)",
                 (f"-24 hours",),
             ).fetchone()
         except sqlite3.Error as exc:
@@ -1026,7 +1027,15 @@ class ConsensoVigilante:
         tormenta = tormenta if tormenta is not None else snap.get("tormenta")
         nivel = snap.get("nivel") or snap.get("nivel_riesgo") or _nivel_from_fantasma(fantasma)
         muro_n = snap.get("muro_n")
-        muro_den = snap.get("muro_den") or 5
+        # H-MURO 2026-11-13 (D11): son 4 muros, no 5. El financiero se
+        # retiró el 2026-11-12 (MURO_VERSION = "2.0" en
+        # core/precursor/muro_cinco_eventos.py; total_walls = 4). El
+        # snapshot nunca trae `muro_den` (_load_snapshot solo fija
+        # muro_n/muro_breach), así que el default era el valor que
+        # salía en el digesto. El front (total=5) y la exposición
+        # total_walls en api.py son del grupo M7 / trabajo de front,
+        # no de este parche.
+        muro_den = snap.get("muro_den") or 4
         muro_breach = bool(snap.get("muro_breach"))
         loop_alive = snap.get("loop_alive")
         if loop_alive is None:
@@ -1084,7 +1093,7 @@ class ConsensoVigilante:
             )
 
         if muro_n is None:
-            muro_line = "🧱 <b>Muro:</b> <code>n/d</code>/5 — cinco muros de precursores (geofísico, solar, volcánico, sísmico, cósmico)."
+            muro_line = "🧱 <b>Muro:</b> <code>n/d</code>/4 — cuatro muros de precursores (geofísico, atmosférico, oceánico, solar/geomagnético)."
         else:
             try:
                 mn = int(muro_n)
@@ -1094,7 +1103,7 @@ class ConsensoVigilante:
                 f"rotos {mn}/{muro_den}" if muro_breach or mn > 0 else f"{mn}/{muro_den} activos"
             )
             muro_line = (
-                f"🧱 <b>Muro:</b> <code>{muro_txt}</code> — cuántas de las 5 barreras "
+                f"🧱 <b>Muro:</b> <code>{muro_txt}</code> — cuántas de las 4 barreras "
                 f"de precursores están encendidas. No significa que 'va a temblar'."
             )
 

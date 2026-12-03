@@ -22,6 +22,7 @@ __pycache__/
 .venv/
 estado/historial/
 estado/graficas/
+estado/snapshots/  # D8 (2026-11-26): snapshots del publicador, nunca al repo
 # Reportes generados: el de cada corte se archiva en estado/historial/ (ignorado).
 # Volvieron a entrar en a0b82e1 y ensuciaban el diff de cada ciclo; los archivos
 # se quedan en disco, solo salen del índice (2026-09-28).

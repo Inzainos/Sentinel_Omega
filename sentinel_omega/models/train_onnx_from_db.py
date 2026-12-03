@@ -17,8 +17,10 @@ Uso:
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 import logging
+import shutil
 import sqlite3
 import sys
 from pathlib import Path
@@ -859,6 +861,31 @@ def medir_habilidad(
             "corte": corte_tipo, "motivo": None}
 
 
+def _respaldar_onnx_existente(out: Path) -> Path:
+    """Copia con timestamp del `.onnx` existente ANTES de sobrescribirlo.
+
+    C-B11: `train_export` sobrescribía el modelo in-place sin respaldo ni
+    versionado; un retrain que aprueba destruía el fósil sin copia. El
+    respaldo va a `models/_archive/` (donde ya vive el fósil manual) con
+    marca UTC al segundo. Si el respaldo falla, levanta y la escritura NO
+    ocurre: no se destruye un modelo sin haberlo copiado antes.
+    """
+    archivo = MODELS_DIR / "_archive"
+    archivo.mkdir(parents=True, exist_ok=True)
+    marca = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    destino = archivo / f"{out.stem}.{marca}.onnx"
+    if destino.exists():
+        raise RuntimeError(f"respaldo imposible: ya existe {destino}")
+    shutil.copy2(out, destino)
+    if destino.stat().st_size != out.stat().st_size:
+        raise RuntimeError(
+            f"respaldo con tamaño distinto: origen "
+            f"{out.stat().st_size} B, copia {destino.stat().st_size} B")
+    logger.info("  respaldo del modelo anterior: %s (%d bytes)",
+                destino.name, destino.stat().st_size)
+    return destino
+
+
 def train_export(
     bot: str,
     X: np.ndarray,
@@ -990,6 +1017,10 @@ def train_export(
         "loki": "loki_unificado_rf.onnx",
     }
     out = MODELS_DIR / names[bot]
+    if out.exists():
+        _respaldar_onnx_existente(out)
+    else:
+        logger.info("  sin modelo anterior: nada que respaldar")
     with open(out, "wb") as f:
         f.write(onnx_model.SerializeToString())
     logger.info(f"  wrote {out.name} ({out.stat().st_size} bytes)")

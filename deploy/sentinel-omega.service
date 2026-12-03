@@ -7,9 +7,9 @@
 Description=Sentinel Omega - Precursor Detection Platform (Fractal Core)
 # Wants= (2026-09-28): levantar Sentinel levanta los dashboards. El orden lo
 # ponen las units mismas (api: After=sentinel-omega; web: Wants+After=api).
-# Si dashboard-web no existe en esta instalación, systemd solo avisa en el
-# journal — Sentinel arranca igual, y el watchdog re-levantará lo que exista.
-Wants=sentinel-omega-dashboard-api.service sentinel-omega-dashboard-web.service
+# F-D-4 (2026-11-27): sincronizado con la unit viva, que solo trae la API en
+# Wants — el dashboard web NO lo levanta el launcher (tiene su propia unit).
+Wants=sentinel-omega-dashboard-api.service
 StartLimitIntervalSec=300
 StartLimitBurst=5
 

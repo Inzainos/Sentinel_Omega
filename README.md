@@ -20,7 +20,43 @@ detalle.
 - **NO mide frecuencia Schumann en vivo**: retirada 2026-10-09; solo ACTIVIDAD (intensidad WPC Tomsk).
 - **Arquitectura**: 8 bots votantes (alfa1, alfa2, beta1, beta2, delta, omega, loki, padre) + Juez. **jupiter RETIRADO 2026-10-18**.
 - **Firmas**: 23.274 consolidadas, 11.377 exigibles (49%) — lift relativo ≥2.0 + suelo aciertos.
-- **Familias**: space_weather (alfa1/alfa2), schumann_cymatics (beta1/beta2), financial_sentiment (delta). Consenso: ≥2 familias + ≥2 alertas + corroboración schumann_cymatics > 0.3.
+- **Familias**: space_weather (alfa1/alfa2), schumann_cymatics (beta1/beta2), financial_sentiment (delta). Consenso: ≥2 familias + ≥2 alertas + corroboración schumann_cymatics > 0.3. (3 familias SNT en el cómputo; omega/loki son 2 familias de referencia — `cosmic_correlation` y `unified_field` — fuera del conteo familiar pero con efecto en techo y confianza; B-13.)
+
+## Estado 2026-12-02 — integridad de datos e instrumentos
+
+- Schumann separa WPC Tomsk de `resonanceone_index`, guarda timestamp/atraso y
+  limita el enriquecimiento de eventos a lecturas de 24 h. 487 eventos sin
+  lecturas reales y una fila 2025 escrita con fuente viva están en cuarentena;
+  655 eventos y 39 cortes se conservan íntegros (`integrity_check=ok`).
+- Los backfills Schumann rechazan fechas pasadas con fuente viva. **2026-10-28
+  quedó recuperado como 2.08 WPC** desde el espectrograma público 00:00 UTC,
+  con hashes de JSON/PNG, URL y timestamp; frecuencia `NULL`. Las demás fechas
+  faltantes permanecen `NULL` salvo evidencia equivalente.
+- `scripts/e2e_sandbox.py` ejecuta la certificación reproducible en copia;
+  `scripts/apply_schumann_archive.py` aplica archivos solo sobre huecos.
+  NASA conserva conflictos de duplicados en `tbl_desgasificacion_conflictos`.
+- GOES solo usa 0.1–0.8 nm para clases M/X; Wikipedia ya no se mezcla con
+  Google Trends; OWM ya no fabrica kilotones NASA/erupciones.
+- Delta conserva su ONNX fósil archivado: vector 18, `enabled=false`, `path=null`
+  y compuerta negada. No se genera un modelo de relleno.
+- E2E real en copia desechable validado en los cuatro dominios + NASA + Juez +
+  snapshots Concilio: ciclo 29449, ocho bots registrados, Telegram bloqueado.
+- Detalle de scripts y contratos en `sentinel_omega/README.md`; cambios y
+  verificación en `CHANGELOG.md`.
+
+## Estado 2026-11-13 (medido en vivo)
+
+- **Rama viva:** `local/drift-2026-11-12`, HEAD `1a48fe3`. Launcher
+  `sentinel-omega.service` activo desde 22:33:01 CST, MainPID 2807593.
+- **Muro:** 4 frentes (geofísico, atmosférico, oceánico, solar/geomagnético),
+  breach ≥3. El muro financiero se retiró el 2026-11-12 (medido muerto);
+  el dominio financiero sigue vivo como contexto delta (techo WATCH).
+- **Delta financiero:** `_persist_delta` escribe `tbl_psique_financiera`
+  cada ciclo desde el bloque 2026-11-14 04:00 UTC (F-DELTA-1 + H-DBA1);
+  el reloj de 30 días de F-DELTA-2 (recalibración de umbrales por percentil)
+  corre hacia ~14 dic 2026.
+- **Despliegues del día:** ver `CHANGELOG.md` → [Unreleased] 2026-11-13,
+  "Despliegues en vivo 2026-11-13".
 
 ## Estado reciente (2026-10-08) — el modelo nulo
 
@@ -63,7 +99,7 @@ Sesión de cableado para llevar el pipeline a operación completa:
 | **LOCF** | Último valor real en DB si falla la API (cero sintéticos) |
 | **ONNX** | Modelos + mixin para alfa1/2, beta1/2, delta, omega; train desde DB + Juez |
 | **Juez 2h** | Ritmo cada 2 h; castigo/refuerzo a **todos** los bots (`juez_cycle_register`) |
-| **Launcher** | Self-expanding desde `launcher_hex/`; `ventana_h` adaptativa (no 72 h fijas) |
+| **Launcher** | `launcher.py` (1.902 l.); `ventana_h` adaptativa (no 72 h fijas) |
 | **Omega** | Dual-ask + puerta de referencia por asertividad |
 | **Telegram** | Centinela V2 con gate 30 min y credenciales solo por env |
 | **Volcado 24h** | Telemetría viva → histórico en cascada |
@@ -72,12 +108,6 @@ Sesión de cableado para llevar el pipeline a operación completa:
 | **Agente** | consensus-expert-agent umbral 85/100, contexto inyectado, modo --audit |
 
 Detalle en [`CHANGELOG.md`](CHANGELOG.md) → **[Unreleased] — 2026-08-19**.
-
-```bash
-git pull origin main
-# verificar expansión del launcher
-python -c "import pathlib,zlib; p=pathlib.Path('sentinel_omega/launcher_hex'); h=''.join(x.read_text().strip() for x in sorted(p.glob('h*.hex'))); s=zlib.decompress(bytes.fromhex(h)).decode(); assert 'register_cycle_predictions' in s; print('launcher OK', len(s))"
-```
 
 ## Reglas operativas (AGENTS.md)
 
@@ -90,6 +120,14 @@ colaboradores. Puntos clave:
 - Reportes versionados en `estado/historial/` (no sobrescribir historial).
 - Migraciones de esquema solo forward-only.
 - Antes de commitear cambios de código, los tests deben pasar.
+
+## Recuperación histórica Schumann (dry-run)
+
+`scripts/dry_run_importer.py` inspecciona archivos JSON/CSV de actividad Schumann
+sin red ni escrituras en BD. Exige SHA-256, URL pública de procedencia y timestamp
+con zona horaria; conserva la escala original y etiqueta las filas como
+`fuente="archive"`. El contrato y el comando están en `scripts/README.md`.
+Esto no recupera todavía 2026-10-28: falta aportar su archivo histórico real.
 
 ## Estructura actual del repositorio
 

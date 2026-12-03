@@ -13,6 +13,7 @@ ambas funciones para verificar el comportamiento correcto.
 """
 import sqlite3
 import time
+from datetime import datetime, timezone
 from unittest.mock import patch, MagicMock
 
 from sentinel_omega.core import schumann_vivo as sv
@@ -38,6 +39,32 @@ def _conn_con_vivo(ahora: float = None):
 def _mock_fallback_none():
     """Mock the fallback to return None (no fallback available)."""
     return patch("sentinel_omega.infrastructure.api.schumann_fallback.fetch_schumann_fallback", return_value=None)
+
+
+class TestResonanceOneScale:
+    def test_conserva_indice_original_sin_convertirlo_a_wpc(self):
+        from sentinel_omega.infrastructure.api import schumann_fallback as sf
+
+        respuesta = MagicMock()
+        respuesta.json.return_value = {
+            "schumann_unavailable": False,
+            "schumann_index": 43,
+            "backup_station": True,
+            "data_quality": "backup",
+            "confidence_score": 45,
+            "data_source": "etna",
+            "last_schumann_at": "2026-11-07T00:00:00Z",
+        }
+        respuesta.raise_for_status.return_value = None
+        with patch.object(sf.httpx, "get", return_value=respuesta):
+            hz, actividad, fuente, meta = sf.fetch_resonanceone()
+        assert hz is None
+        assert actividad == 43.0
+        assert fuente == "resonanceone_backup"
+        assert meta["schumann_index_raw"] == 43.0
+        assert meta["escala"] == "resonanceone_index"
+        assert meta["calibration_factor"] is None
+        assert meta["fuente_timestamp"] == "2026-11-07T00:00:00Z"
 
 
 class TestCorteDiario:
@@ -106,6 +133,88 @@ class TestCorteDiario:
         assert act == 2.68
 
 
+class TestCorteDiarioProcedencia:
+    @patch("sentinel_omega.infrastructure.api.schumann.fetch_schumann_resonance", return_value=None)
+    def test_fallback_guarda_escala_timestamp_y_atraso(self, _mock_tomsk):
+        t0 = datetime(2026, 11, 7, 1, 3, 27, tzinfo=timezone.utc).timestamp()
+        conn = _conn_con_vivo(ahora=t0)
+        meta = {
+            "schumann_index_raw": 43.0,
+            "calidad": "backup",
+            "confidence_score": 45,
+            "calibration_factor": None,
+            "escala": "resonanceone_index",
+            "fuente_timestamp": "2026-11-07T00:00:00Z",
+        }
+        with patch(
+            "sentinel_omega.infrastructure.api.schumann_fallback.fetch_schumann_fallback",
+            return_value=(None, 43.0, "resonanceone_backup", meta),
+        ):
+            resultado = sv.corte_diario(conn, ahora=t0)
+        assert resultado["estado"] == "en_vivo"
+        fila = conn.execute(
+            "SELECT actividad, actividad_raw, escala, fuente_timestamp, "
+            "atraso_segundos, sesgo_aplicado FROM tbl_schumann_diario "
+            "WHERE fecha='2026-11-07'"
+        ).fetchone()
+        assert fila == (
+            43.0, 43.0, "resonanceone_index", "2026-11-07T00:00:00Z",
+            3807.0, None,
+        )
+
+    def test_actividad_wpc_del_dia_rechaza_otra_escala_y_cuarentena(self):
+        hoy = time.strftime("%Y-%m-%d", time.gmtime())
+        for valores in (
+            (43.0, "resonanceone_index", None),
+            (2.5, "wpc_tomsk_pct", "lectura_dudosa"),
+        ):
+            conn = _conn_con_vivo()
+            conn.execute(
+                "INSERT INTO tbl_schumann_diario "
+                "(fecha, actividad, fuente, escala, cuarentena_motivo) "
+                "VALUES (?,?,?,?,?)",
+                (hoy, valores[0], "resonanceone_live", valores[1], valores[2]),
+            )
+            assert sv.actividad_del_dia(conn) is None
+            conn.close()
+
+    @patch("sentinel_omega.infrastructure.api.schumann.fetch_schumann_resonance")
+    def test_tomsk_guarda_last_modified_y_atraso(self, mock_tomsk):
+        t0 = datetime(2026, 12, 2, 1, 30, tzinfo=timezone.utc).timestamp()
+        conn = _conn_con_vivo(ahora=t0)
+        mock_tomsk.return_value = (
+            None, 2.68, {"fuente_timestamp": "2026-12-02T00:00:00Z"}
+        )
+        resultado = sv.corte_diario(conn, ahora=t0)
+        assert resultado["estado"] == "en_vivo"
+        assert conn.execute(
+            "SELECT escala, fuente_timestamp, atraso_segundos "
+            "FROM tbl_schumann_diario WHERE fecha='2026-12-02'"
+        ).fetchone() == (
+            "wpc_tomsk_pct", "2026-12-02T00:00:00Z", 5400.0,
+        )
+
+    @patch("sentinel_omega.infrastructure.api.schumann.fetch_schumann_resonance")
+    def test_cero_devuelto_por_tomsk_no_dispara_fallback(self, mock_tomsk):
+        """El fetcher ya rechaza su placeholder; un cero que sí devuelve es dato."""
+        t0 = 1_793_000_000
+        conn = _conn_con_vivo(ahora=t0)
+        mock_tomsk.return_value = (None, 0.0)
+        with patch(
+            "sentinel_omega.infrastructure.api.schumann_fallback.fetch_schumann_fallback"
+        ) as mock_fallback:
+            resultado = sv.corte_diario(conn, ahora=t0)
+        mock_fallback.assert_not_called()
+        assert resultado["actividad"] == 0.0
+        fecha = time.strftime("%Y-%m-%d", time.gmtime(t0))
+        assert conn.execute(
+            "SELECT actividad FROM tbl_schumann_diario WHERE fecha=?", (fecha,)
+        ).fetchone()[0] == 0.0
+        assert conn.execute(
+            "SELECT en_vivo, schumann_activity FROM tbl_schumann_vivo"
+        ).fetchone() == (1, 0.0)
+
+
 class TestEnriquecerEventos:
 
     def test_evento_lleva_su_schumann_y_comportamiento(self):
@@ -125,7 +234,8 @@ class TestEnriquecerEventos:
         stats = sv.enriquecer_eventos(conn, ev)
         assert stats["con_dato"] == 1
         fila = conn.execute(
-            "SELECT event_class, actividad_h, media_24h, n_lecturas, fuente "
+            "SELECT event_class, actividad_h, media_24h, n_lecturas, fuente, "
+            "fuente_timestamp, atraso_segundos, escala "
             "FROM tbl_eventos_schumann"
         ).fetchone()
         assert fila[0] == "SISMO_M5"
@@ -133,6 +243,32 @@ class TestEnriquecerEventos:
         assert abs(fila[2] - 4.0) < 1e-6  # media de {5, 4, 3}
         assert fila[3] == 3           # la de -48 h NO entra al comportamiento
         assert fila[4] == "tbl_schumann_vivo"
+        esperado = datetime.fromtimestamp(
+            1_793_000_000, timezone.utc
+        ).replace(minute=0, second=0, microsecond=0)
+        assert fila[5] == esperado.isoformat().replace("+00:00", "Z")
+        assert fila[6] == float(1_793_000_000 % 3600)
+        assert fila[7] == "wpc_tomsk_pct"
+
+    def test_lectura_mayor_que_24h_no_se_usa_como_actividad_del_evento(self):
+        conn = _conn_con_vivo()
+        evento_epoch = 1_793_000_000.0
+        viejo = sv.time.strftime(
+            sv.FMT_BLK, sv.time.gmtime(evento_epoch - 48 * 3600)
+        )
+        conn.execute(
+            "INSERT INTO tbl_schumann_vivo "
+            "(timestamp_blk, schumann_hz, schumann_activity, en_vivo) "
+            "VALUES (?, NULL, 9.0, 1)", (viejo,),
+        )
+        conn.commit()
+        stats = sv.enriquecer_eventos(
+            conn, [{"epoch": evento_epoch, "magnitude": 5.2}]
+        )
+        assert stats["sin_dato"] == 1
+        assert conn.execute(
+            "SELECT COUNT(*) FROM tbl_eventos_schumann"
+        ).fetchone()[0] == 0
 
     def test_idempotente_y_sin_dato_honesto(self):
         conn = _conn_con_vivo()  # sin lecturas: el evento queda SIN fila
@@ -174,8 +310,12 @@ class TestEnriquecerHistorico:
         stats = sv.enriquecer_historico(conn)
         assert stats["sismicos"] == 1
         fila = conn.execute(
-            "SELECT event_class, actividad_h, n_lecturas FROM tbl_eventos_schumann"
+            "SELECT event_class, actividad_h, n_lecturas, fuente_timestamp, "
+            "atraso_segundos, escala FROM tbl_eventos_schumann"
         ).fetchone()
         assert fila[0] == "SISMO_M5"
         assert abs(fila[1] - 3.2) < 1e-6   # la lectura de la hora 12
         assert fila[2] == 13               # 24 h previas: horas 0..12
+        assert fila[3] == "2015-05-05T12:00:00Z"
+        assert fila[4] == 0.0
+        assert fila[5] == "wpc_tomsk_pct"

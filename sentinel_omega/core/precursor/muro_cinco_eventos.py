@@ -342,8 +342,10 @@ def format_muro_report(result: MuroResult) -> str:
 
 
 # Entrenamiento aparte por magnitud (2026-10-04).
-# El 2.5 es gatillo, no blanco. El blanco empieza en la prediccion, 4.5.
-# Lo que precede a un 4.5 no entra como acierto del muro de un 6.
+# El 2.5 es gatillo, no blanco. El blanco empieza en la prediccion, 5.5.
+# Lo que precede a un 5.5 no entra como acierto del muro de un 6.
+# D2 (2026-11-12, decision B de Elan): piso 5.5 — M5.0-5.4 es
+# SISMO_M5_low (observado, no exigible) y deja de contar como blanco.
 # Cada senal se juzga sola. Entra al muro de una magnitud solo si esta
 # encendida mas a menudo antes de esa magnitud que antes de las otras.
 # Si esta encendida para todas, no cuenta para esa clase. No se borra:
@@ -351,7 +353,7 @@ def format_muro_report(result: MuroResult) -> str:
 # Geofisico y solar pasan por el mismo corte. No hay excepcion por nombre.
 # Si una clase no tiene con que aprender, el umbral queda None: no se copia el 3.
 
-CLASES_BLANCO_MURO = ("SISMO_M4", "SISMO_M5", "SISMO_M6", "SISMO_M7")
+CLASES_BLANCO_MURO = ("SISMO_M5", "SISMO_M6", "SISMO_M7")
 SENALES_MURO = tuple(WALL_MEMBERS)
 
 
@@ -405,16 +407,19 @@ def cargar_umbral_vivo(
 
 
 def clase_blanco_muro(mag: float) -> Optional[str]:
-    """Clase que el muro puede aprender. Por debajo de 4.5 no hay blanco."""
-    if mag is None or mag < 4.5:
+    """Clase que el muro puede aprender. Por debajo de 5.5 no hay blanco.
+
+    D2 (2026-11-12, decision B de Elan): el target de Alfa es M5+ en 72 h
+    y el piso de prediccion es 5.5. M5.0-5.4 es SISMO_M5_low (observado,
+    no exigible) y M4.5-4.99 es SISMO_M4: ninguno es blanco del muro.
+    """
+    if mag is None or mag < 5.5:
         return None
     if mag >= 7.0:
         return "SISMO_M7"
     if mag >= 6.0:
         return "SISMO_M6"
-    if mag >= 5.0:
-        return "SISMO_M5"
-    return "SISMO_M4"
+    return "SISMO_M5"
 
 
 def entrenar_umbral_por_magnitud(

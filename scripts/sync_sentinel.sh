@@ -3,11 +3,10 @@
 
 set -e
 
-# repo, ruta, rama
+# repo, ruta, rama — SOLO PROD existe (F-B-7): DEV y TEST no existen
+# (solo PROD corre); sacarlos del mapa evita sincronizar rutas fantasmas.
 declare -A ENTORNOS=(
   ["PROD"]="/home/deamon/Sentinel_Omega:main"
-  ["DEV"]="/home/deamon/Sentinel_Omega-dev:dev"
-  ["TEST"]="/home/deamon/Sentinel_Omega-test:test"
 )
 
 for NOMBRE in "${!ENTORNOS[@]}"; do
@@ -26,6 +25,14 @@ for NOMBRE in "${!ENTORNOS[@]}"; do
   cd "$DIR"
   find . -name "*:Zone.Identifier" -delete 2>/dev/null || true
 
+  # F-B-7: confirmación antes de tocar PROD vivo (stash + pull sobre
+  # main sin avisar es lo que el hallazgo señala). Sin "s", no se toca nada.
+  read -r -p "[$NOMBRE] ¿Sincronizar $DIR (rama $RAMA) con origin? [s/N] " _conf
+  case "$_conf" in
+    s|S) ;;
+    *) echo "[$NOMBRE] cancelado por el operador. Saltando."; continue ;;
+  esac
+
   if [ -n "$(git status --porcelain)" ]; then
     echo "Guardando cambios locales en stash..."
     git stash push -m "auto-stash $NOMBRE $(date +%F_%T)"
@@ -33,15 +40,9 @@ for NOMBRE in "${!ENTORNOS[@]}"; do
 
   git fetch origin
 
-  if [ "$RAMA" == "main" ]; then
-    # PROD: pull directo sobre main
-    git checkout main
-    git pull origin main
-  else
-    # DEV/TEST: mantener su rama propia, traer cambios de main por merge
-    git checkout "$RAMA"
-    git merge origin/main -m "sync: merge origin/main into $RAMA ($(date +%F))"
-  fi
+  # PROD: pull directo sobre main
+  git checkout main
+  git pull origin main
 
   if [ -d ".venv" ]; then
     echo "Actualizando dependencias..."
@@ -54,4 +55,4 @@ done
 echo ""
 echo "Sync completo."
 echo "⚠️  Si PROD tuvo cambios, reinicia el servicio manualmente:"
-echo "   sudo systemctl restart sentinel-omega.service"
+echo "   systemctl --user restart sentinel-omega.service"

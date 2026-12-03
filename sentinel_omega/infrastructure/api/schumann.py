@@ -334,9 +334,11 @@ def fetch_schumann_resonance(
     ahora: Optional[float] = None,
     db_path: Optional[Path] = None,
     novedad_requerida: bool = True,
-) -> Optional[Tuple[float, float]]:
+    con_procedencia: bool = False,
+) -> Optional[tuple]:
     """
     Full pipeline: download spectrogram → WPC analysis → (hz, activity_pct).
+    Con `con_procedencia=True` añade un tercer elemento con timestamp/hash.
 
     Returns None on any failure (network, missing cv2, bad image), and also
     when the value is not a live reading. With Last-Modified: the age and
@@ -425,4 +427,9 @@ def fetch_schumann_resonance(
         )
         return None
 
+    if con_procedencia:
+        return hz, pct, {
+            "fuente_timestamp": last_modified,
+            "archivo_sha256": sha_img,
+        }
     return hz, pct

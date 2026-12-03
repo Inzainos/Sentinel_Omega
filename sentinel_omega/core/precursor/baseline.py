@@ -110,7 +110,7 @@ class AlwaysAlertBaseline:
         locations: Sequence[Tuple[float, float]],
         events: List[Dict[str, Any]],
         window_days: int,
-        min_magnitude: float = 4.5,
+        min_magnitude: float = 5.5,  # D2 (2026-11-12): piso de evento 5.5
         now: Optional[float] = None,
     ) -> Tuple[float, int, int]:
         """(tasa_base, celdas_con_evento, celdas_totales)."""
@@ -153,7 +153,7 @@ class AlwaysAlertBaseline:
         events: List[Dict[str, Any]],
         system_hit_rate: float,
         window_days: int,
-        min_magnitude: float = 4.5,
+        min_magnitude: float = 5.5,  # D2 (2026-11-12): piso de evento 5.5
         now: Optional[float] = None,
     ) -> BaselineResult:
         rate, cells_hit, cells = self.base_rate(
@@ -390,3 +390,56 @@ def evaluar_episodios(
         "minimo_eventos": minimo_eventos,
     }
     return fuera
+
+
+# ─── El coste también es por EPISODIO (opción B, 2026-11-26) ────────────────
+#
+# El fix 2026-09-25 ("la unidad es el EPISODIO, no el ciclo") solo llegó al
+# freno de evidencia (`evaluar_episodios`) y a la precisión: el coste del
+# mérito (`merito_relativo` en pesos.py) seguía por ventana, así que una
+# alarma sostenida contaba como decenas de falsas alarmas y un evento como
+# hasta 24 fallos. Medido 2026-11-26 sobre la fase viva (579 ventanas):
+# las «169 falsas alarmas» de Delta eran 5 episodios (1 con evento), y su
+# mérito 0.5324 era un artefacto de conteo, no una medición.
+#
+# Esta función es el coste que Datos computó en
+# ANALISIS_DATOS_DELTA_MERITO_2026-11-26.md §3 con `agrupar_episodios` +
+# `_contar_eventos` (código vivo): una racha de alarma sin hueco mayor que
+# `hueco_s` (3 h) es 1 falsa alarma (coste `sev_falso_positivo`), y un
+# evento distinto perdido es 1 fallo (coste `sev_fallo`). El mudo paga un
+# fallo por cada evento distinto. `evaluar_veredictos` NO se toca: sigue
+# por ventana para Molchan y los descriptivos, donde la ventana es la
+# unidad correcta.
+
+
+def coste_por_episodio(
+    filas: Sequence[Tuple[float, str, str]],
+    sev_fallo: float = 10.0,
+    sev_falso_positivo: float = 1.0,
+    hueco_s: float = HUECO_EPISODIO_S,
+) -> Optional[Dict[str, Any]]:
+    """Coste del mérito por episodio: lo que paga alarmar y lo que paga callarse.
+
+    `filas` son `(timestamp, verdad, resultado)` ya resueltos por el Juez.
+    Devuelve None sin filas. `eventos_perdidos` es
+    `eventos_distintos - episodios_con_evento`, con suelo 0: dos episodios
+    de alarma no pueden tocar el mismo evento distinto (sus ventanas son
+    contiguas dentro de ~2 h y el hueco es de 3 h), pero el suelo deja el
+    coste definido aunque el dato venga raro.
+    """
+    if not filas:
+        return None
+    episodios = agrupar_episodios(filas, hueco_s)
+    eventos_distintos = _contar_eventos(filas, hueco_s)
+    con_evento = sum(1 for e in episodios if e["con_evento"])
+    falsas = len(episodios) - con_evento
+    perdidos = max(0, eventos_distintos - con_evento)
+    return {
+        "episodios_alarma": len(episodios),
+        "episodios_con_evento": con_evento,
+        "episodios_falsa_alarma": falsas,
+        "eventos_distintos": eventos_distintos,
+        "eventos_perdidos": perdidos,
+        "coste_sistema": falsas * sev_falso_positivo + perdidos * sev_fallo,
+        "coste_mudo": eventos_distintos * sev_fallo,
+    }

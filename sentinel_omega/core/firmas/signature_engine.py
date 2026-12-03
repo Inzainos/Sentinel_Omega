@@ -585,7 +585,8 @@ def extraer_features_ventana(
     try:
         xr = conn.execute(
             "SELECT flux_max, flux_avg FROM tbl_xray_vivo "
-            "WHERE timestamp_blk < ? AND timestamp_blk >= datetime(?, ?)",
+            "WHERE banda='0.1-0.8nm' "
+            "AND timestamp_blk < ? AND timestamp_blk >= datetime(?, ?)",
             (ts_evento, ts_evento, f"-{VENTANA_HORAS} hours"),
         ).fetchall()
         picos = [r[0] for r in xr if r[0] is not None]
@@ -598,9 +599,14 @@ def extraer_features_ventana(
         pass  # sin tabla aún → alfa2 arranca con el vector incompleto
 
     try:
+        cols_trends = {
+            r[1] for r in conn.execute("PRAGMA table_info(tbl_trends_vivo)")
+        }
+        filtro_trends = "AND fuente='trends'" if "fuente" in cols_trends else ""
         tr = conn.execute(
             "SELECT solar_interest FROM tbl_trends_vivo "
-            "WHERE fecha < date(?) AND fecha >= date(?, ?)",
+            "WHERE fecha < date(?) AND fecha >= date(?, ?) "
+            f"{filtro_trends}",
             (ts_evento, ts_evento, f"-{VENTANA_HORAS // 24} days"),
         ).fetchall()
         vals = [r[0] for r in tr if r[0] is not None]

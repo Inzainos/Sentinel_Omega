@@ -27,21 +27,26 @@ from sentinel_omega.infrastructure.api.circuit_breaker import circuit
 RESONANCEONE_API = "https://resonanceone.app/api/now"
 
 @circuit("resonanceone")
-def fetch_resonanceone() -> Optional[Tuple[float, float, str, dict]]:
+def fetch_resonanceone() -> Optional[Tuple[Optional[float], float, str, dict]]:
     """
     Obtiene datos de Schumann desde ResonanceOne API.
-    
+
     ResonanceOne proporciona:
     - schumann_index: 0-100 (componente Schumann del Activity Index)
-    - schumann_frequency_hz: frecuencia nominal 7.83 Hz
+    - schumann_frequency_hz: frecuencia NOMINAL 7.83 Hz (constante del
+      servicio, NO una medición — P1 2026-11-13: nunca se devuelve como
+      dato; la frecuencia Schumann no se mide desde el retiro del
+      2026-10-09 y `corte_diario` persiste NULL en `frecuencia_hz` en
+      fallback)
     - schumann_unavailable: bool
     - backup_station: bool (Etna, Sicilia cuando Tomsk offline)
     - data_quality: "backup" o "live"
     - confidence_score: 0-100
     - data_source: "etna" o "tomsk"
-    
-    Mapea schumann_index (0-100) a actividad_pct comparable con Tomsk WPC.
-    Retorna: (freq_hz, actividad_pct_calibrada, fuente, metadata_dict)
+
+    Conserva schumann_index en su escala original (0–100). No es WPC Tomsk:
+    convertirlo con un factor sin solape medido mezclaba instrumentos.
+    Retorna: (hz=None siempre, schumann_index, fuente, metadata_dict).
     """
     if httpx is None:
         logger.warning("httpx no disponible, no se puede usar ResonanceOne fallback")
@@ -65,17 +70,19 @@ def fetch_resonanceone() -> Optional[Tuple[float, float, str, dict]]:
         logger.info("ResonanceOne: sin schumann_index")
         return None
     
-    # Calibración: schumann_index 0-100 -> actividad_pct estilo Tomsk WPC
-    # Tomsk WPC típico: 1-3% (píxeles blancos en ROI)
-    # ResonanceOne schumann_index típico backup (Etna): ~39
-    # Factor empírico conservador: 0.07 para mapear a rango Tomsk
-    # 39 * 0.07 = 2.73% (en rango Tomsk típico 1-3%)
-    # Esto es conservador y ajustable cuando haya datos de solape
-    CALIBRATION_FACTOR = 0.07
-    actividad_pct = float(schumann_index) * CALIBRATION_FACTOR
-    actividad_pct = max(0.0, min(actividad_pct, 10.0))  # clamp razonable
-    
-    freq = data.get("schumann_frequency_hz", 7.83)
+    # Sin calibración de solape no existe conversión defensible a WPC Tomsk.
+    # La actividad conserva el índice original y `escala` viaja con el dato;
+    # ningún consumidor debe interpretarlo como porcentaje de píxeles blancos.
+    actividad = float(schumann_index)
+
+    # P1 2026-11-13: la frecuencia NO se devuelve. El valor
+    # `schumann_frequency_hz` de ResonanceOne es el nominal 7.83, no una
+    # medición; devolverlo hacía que `corte_diario` lo persistiera en
+    # `tbl_schumann_diario.frecuencia_hz` como si fuera medido (la
+    # fabricación retirada el 2026-10-09, reintroducida por el fallback).
+    # hz=None -> `corte_diario` persiste NULL sin tocar core: el INSERT
+    # ya bindea `hz_fb` tal cual.
+    freq = None
     backup = data.get("backup_station", False)
     calidad = data.get("data_quality", "unknown")
     confidence = data.get("confidence_score", 0)
@@ -98,12 +105,17 @@ def fetch_resonanceone() -> Optional[Tuple[float, float, str, dict]]:
         "data_source": data_source,
         "last_schumann_at": data.get("last_schumann_at"),
         "observation_window": data.get("observation_window"),
-        "calibration_factor": CALIBRATION_FACTOR,
+        "fuente_timestamp": data.get("last_schumann_at"),
+        "escala": "resonanceone_index",
+        "calibration_factor": None,
     }
-    
-    logger.info("ResonanceOne fallback: schumann_index=%.1f -> actividad=%.2f%%, freq=%.2f Hz, fuente=%s, calidad=%s, confidence=%s", 
-                float(schumann_index), actividad_pct, freq, fuente, calidad, confidence)
-    return (freq, actividad_pct, fuente, metadata)
+
+    logger.info(
+        "ResonanceOne fallback: schumann_index=%.1f (escala original), "
+        "hz=None (sin medir), fuente=%s, calidad=%s, confidence=%s",
+        actividad, fuente, calidad, confidence,
+    )
+    return (freq, actividad, fuente, metadata)
 
 
 def fetch_schumannresonance_today_reference() -> Optional[dict]:
@@ -115,10 +127,11 @@ def fetch_schumannresonance_today_reference() -> Optional[dict]:
     return None
 
 
-def fetch_schumann_fallback() -> Optional[Tuple[float, float, str, dict]]:
+def fetch_schumann_fallback() -> Optional[Tuple[Optional[float], float, str, dict]]:
     """
     Intenta fuentes de fallback en orden.
-    Retorna (hz, actividad_pct, fuente, metadata) o None.
+    Retorna (hz=None siempre — P1, la frecuencia no se mide —,
+    actividad_pct, fuente, metadata) o None.
     """
     # 1. ResonanceOne (backup station Etna cuando Tomsk offline)
     res = fetch_resonanceone()

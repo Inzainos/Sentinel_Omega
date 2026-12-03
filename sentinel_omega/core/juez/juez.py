@@ -154,7 +154,7 @@ class Juez:
         predicción (y, si hay `zonas`, a <= radio_deg de alguna zona
         monitoreada). Cada dict: {"epoch": s, "lat": .., "lon": ..,
         "magnitude": ..}. Sin esto, un solo booleano global resuelve todas
-        las filas con la misma verdad — el criterio "hubo M4.5+ en la Tierra
+        las filas con la misma verdad — el criterio "hubo M5.5+ en la Tierra
         en 4 días" es cierto casi siempre y convierte la asertividad en el
         modelo nulo de Molchan (alertar-siempre gana). Con `eventos`, la
         vara es honesta: ventana propia + geografía monitoreada.
@@ -214,7 +214,9 @@ class Juez:
                 )
                 if matches:
                     mag_max = max(m.get("magnitude", 0.0) or 0.0 for m in matches)
-                    gravedad = 1.0 + max(0.0, mag_max - 4.5)
+                    # D2 (2026-11-12): la gravedad se mide desde el piso
+                    # exigible 5.5 — perder un M5.6 pesa 1.1, no 2.1.
+                    gravedad = 1.0 + max(0.0, mag_max - 5.5)
                     verdad = (
                         f"{len(matches)} eventos en ventana de {ventana_h}h "
                         f"(máx M{mag_max:.1f}, {ambito})"

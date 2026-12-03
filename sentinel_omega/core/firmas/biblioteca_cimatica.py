@@ -480,7 +480,7 @@ def integrar_evento_biblioteca(
     """Integra a la biblioteca la figura cimática de cada evento REAL vivo.
 
     «Por evento se integraría de igual forma su figura»: cuando el Juez
-    verifica un evento M4.5+, las figuras que estuvieron vivas en su
+    verifica un evento M5.5+, las figuras que estuvieron vivas en su
     víspera ya quedaron etiquetadas en tbl_cimatica_patrones
     (retroetiquetar_patrones); aquí cruzan a la biblioteca con el conteo
     honesto — n_eventos+1 POR EVENTO Y POR FIGURA, deduplicadas dentro
@@ -492,6 +492,15 @@ def integrar_evento_biblioteca(
     corridas superpuestas sin inflar el conteo.
     """
     from datetime import datetime, timezone
+
+    # D2 (2026-11-12): piso MIN_MAGNITUD_FIRMA (5.5) y clase de _event_class
+    # (mismo motivo que retroetiquetar_patrones: int(mag) colisionaba M5.2
+    # con el SISMO_M5 exigible). Import local: mismo patron que
+    # construir_biblioteca.
+    from sentinel_omega.infrastructure.pipeline.entrenamiento import (
+        MIN_MAGNITUD_FIRMA,
+        _event_class,
+    )
 
     stats = {"eventos": 0, "integrados": 0, "figuras": 0, "sin_patron": 0,
              "ya_integrados": 0}
@@ -506,10 +515,10 @@ def integrar_evento_biblioteca(
     for ev in eventos:
         epoch = ev.get("epoch")
         mag = ev.get("magnitude") or 0.0
-        if epoch is None or mag < 4.5:
+        if epoch is None or mag < MIN_MAGNITUD_FIRMA:
             continue
         stats["eventos"] += 1
-        clase = f"SISMO_M{int(mag)}" if mag < 7 else "SISMO_M7"
+        clase = _event_class(mag)
         cur = conn.execute(
             "INSERT OR IGNORE INTO tbl_cimatica_bib_eventos "
             "(event_epoch, event_class) VALUES (?, ?)",
@@ -555,6 +564,13 @@ def integrar_evento_biblioteca(
                 break
         stats["figuras"] += nuevas
         stats["integrados"] += 1
+        # F1-2 P3 (2026-11-25): commit POR EVENTO, no un solo commit al final
+        # del bucle de 49. La transaccion de minutos retenia el lock de
+        # escritura y tumbaba al otro escritor (mantenimiento, 00:26:27).
+        # Idempotente por evento (INSERT OR IGNORE + tbl_cimatica_bib_eventos),
+        # asi que un commit por evento no cambia el resultado, solo acorta
+        # la transaccion. El commit final de abajo queda como red de seguridad.
+        conn.commit()
     conn.commit()
     if stats["integrados"] or stats["ya_integrados"]:
         logger.info(

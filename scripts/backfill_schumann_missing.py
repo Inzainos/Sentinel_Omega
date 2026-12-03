@@ -11,11 +11,10 @@ Uso:
 El script:
   1. Lee la lista de días faltantes.
   2. Guarda el acumulado en estado/missing_schumann_days.txt
-  3. Para cada día, intenta un corte diario con `ahora` apuntando al mediodía del día
-     objetivo. El corte diario mantiene la regla de 1 descarga/día: si el día ya está
-     marcado como fallido, no reintenta hasta el siguiente día real.
-  4. Si Tomsk está caído, deja el día como pendiente y continúa con el siguiente
-     ciclo; no genera 288 intentos/día.
+  3. Con `--procesar`, solo intenta el corte de HOY. Nunca apunta el reloj a una
+     fecha pasada: eso reetiquetaría la lectura viva como dato histórico.
+  4. Los días anteriores permanecen pendientes hasta aportar un archivo real al
+     importador dry-run; no se rellenan con ResonanceOne ni con el Tomsk actual.
 
 Nota: el fetcher de Tomsk solo sirve imagen en vivo. Para recuperar histórico real
 se requiere un archivo externo (p.ej. schumannresonance.today/archive). Este
@@ -58,19 +57,37 @@ def accumulate_missing(start, end):
         log.info("Últimos: %s", missing[-5:])
     return missing
 
-def try_backfill_one_day(day_str):
-    """Intenta corte diario para un día específico usando ahora apuntado al día."""
+def try_backfill_one_day(day_str, ahora=None):
+    """Solo procesa HOY: Tomsk/ResonanceOne no son fuentes históricas.
+
+    La validación va antes de importar el fetcher o abrir la BD para que una
+    fecha pasada no pueda terminar escribiendo la lectura viva como historia.
+    """
+    referencia = (
+        datetime.now(timezone.utc) if ahora is None
+        else datetime.fromtimestamp(ahora, timezone.utc)
+    )
+    fecha_viva = referencia.strftime("%Y-%m-%d")
+    if day_str != fecha_viva:
+        log.warning(
+            "Backfill %s rechazado: la fuente viva solo puede escribir %s; "
+            "use dry_run_importer.py con un archivo histórico verificable",
+            day_str, fecha_viva,
+        )
+        return False
+
     from sentinel_omega.core.schumann_vivo import corte_diario
     conn = sqlite3.connect(str(DB_PATH), timeout=30)
-    # Mediodía UTC del día objetivo
-    dt = datetime.strptime(day_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-    dt = dt.replace(hour=12, minute=0, second=0)
-    ahora = dt.timestamp()
+    dt = datetime.strptime(day_str, "%Y-%m-%d").replace(
+        tzinfo=timezone.utc, hour=12, minute=0, second=0,
+    )
     try:
-        res = corte_diario(conn, ahora=ahora)
-        log.info("Backfill %s -> %s", day_str, res.get("estado"))
+        res = corte_diario(conn, ahora=dt.timestamp())
+        log.info("Corte actual %s -> %s", day_str, res.get("estado"))
+        return res.get("estado") == "en_vivo"
     except Exception as e:
-        log.warning("Backfill %s falló: %s", day_str, e)
+        log.warning("Corte actual %s falló: %s", day_str, e)
+        return False
     finally:
         conn.close()
 
@@ -87,11 +104,17 @@ def main():
     missing = accumulate_missing(start, end)
 
     if args.procesar:
-        # Procesa solo el primer día pendiente para no romper la regla de 1 descarga/día
-        # en vivo. Para backfill histórico real se necesita fuente externa.
-        if missing:
-            log.info("Procesando primer día pendiente: %s", missing[0])
-            try_backfill_one_day(missing[0])
+        # Solo el corte de HOY puede usar la fuente viva. Las fechas pasadas
+        # permanecen acumuladas para un archivo histórico verificable.
+        hoy = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if hoy in missing:
+            log.info("Procesando corte actual: %s", hoy)
+            try_backfill_one_day(hoy)
+        elif missing:
+            log.warning(
+                "Los %d pendientes son históricos: no se usa la lectura viva; "
+                "aporte archivos a dry_run_importer.py", len(missing),
+            )
         else:
             log.info("No hay días pendientes")
 

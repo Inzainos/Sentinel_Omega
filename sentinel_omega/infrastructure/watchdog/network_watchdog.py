@@ -5,7 +5,15 @@ Levanta el sistema si ve desconexiones o fallos de red/servicio.
 
 - Chequea conectividad cada 60s (ping 8.8.8.8 + 1.1.1.1 + http google)
 - Chequea health del agente (ollama + DB) via agent_bridge si existe
-- Si falla N veces seguidas => intenta `systemctl --user restart sentinel-omega` + watchdog alert
+- Reinicio por umbral (FAIL_THRESHOLD fallos seguidos), en TRES ramas
+  (F-C-7; el texto anterior —"si falla N veces seguidas => reinicia"—
+  era falso: sin red NUNCA reinicia):
+  (1) SIN RED: no reinicia, espera; avisa una vez al llegar al umbral y
+      deja `fails` en umbral-1 para re-evaluar rápido.
+  (2) red OK + agente mal: reinicia `sentinel-omega` + notifica.
+  (3) red OK + agente OK + heartbeat stale: reinicia `sentinel-omega` +
+      notifica UNA SOLA VEZ por episodio (flag `heartbeat_stale_notified`,
+      que se resetea al sanar el ciclo).
 - CADA ciclo sano asegura que sentinel-omega y los dashboards de usuario
   (API FastAPI 8787 + **Dash/Plotly principal 8128**) sigan activos: unidad inactiva =>
   `systemctl --user restart` + aviso por Telegram en la primera detección

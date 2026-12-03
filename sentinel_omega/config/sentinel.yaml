@@ -37,12 +37,14 @@ pipeline:
   locf_enabled: true
   max_lookback_days: 90
   min_data_points: 10
-  enable_satellite: false
-  enable_jupiter: true
+  # El runner ejecuta satélite por defecto; Júpiter está retirado desde 2026-10-18.
+  enable_satellite: true
+  enable_jupiter: false
 models:
-  enabled: true
+  # Todos los ONNX están deshabilitados por compuerta de habilidad. Sin mocks.
+  enabled: false
   models_dir: "models"
-  fallback_to_mock: true
+  fallback_to_mock: false
   use_gpu: true
 precursor:
   # D1 2026-11-12: valores del MOTOR (risk_calculator.py: 11.5/28.6/

@@ -298,7 +298,8 @@ def _schumann(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
 def _xray(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
     fila = conn.execute(
         "SELECT flux_avg, flux_max, timestamp_blk FROM tbl_xray_vivo "
-        "WHERE timestamp_blk <= ? ORDER BY timestamp_blk DESC LIMIT 1",
+        "WHERE banda='0.1-0.8nm' AND timestamp_blk <= ? "
+        "ORDER BY timestamp_blk DESC LIMIT 1",
         (fin,),
     ).fetchone()
     if not fila or fila[0] is None:
@@ -309,9 +310,11 @@ def _xray(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
 
 
 def _trends(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(tbl_trends_vivo)")}
+    filtro_fuente = "AND fuente='trends'" if "fuente" in cols else ""
     fila = conn.execute(
         "SELECT solar_interest, fecha FROM tbl_trends_vivo "
-        "WHERE fecha <= ? ORDER BY fecha DESC LIMIT 1",
+        f"WHERE fecha <= ? {filtro_fuente} ORDER BY fecha DESC LIMIT 1",
         (fin[:10],),
     ).fetchone()
     if not fila or fila[0] is None:

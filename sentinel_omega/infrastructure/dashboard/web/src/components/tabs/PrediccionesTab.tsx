@@ -12,7 +12,8 @@ const MUROS: { nombre: string; tipos: string[] }[] = [
   { nombre: "Atmosférico", tipos: ["Blue Jet", "Sprite Rojo", "Niebla Tule"] },
   { nombre: "Oceánico", tipos: ["Tsunami", "Huracán"] },
   { nombre: "Solar / Geomag.", tipos: ["Silent Trigger", "Tormenta Solar", "Schumann", "GRB"] },
-  { nombre: "Financiero", tipos: ["Correlación fin."] },
+  // D11 (2026-11-12): el muro financiero se retiro del backend
+  // (WALL_MEMBERS ya no lo contiene); el front no lo dibuja.
 ]
 const SCANNER = [
   "Seismic Cluster", "Silent Trigger", "Volcánico", "Tormenta Solar", "Perturbación geomag.",
@@ -73,6 +74,10 @@ export function PrediccionesTab() {
   const d = u.data || {}
   const fant = (d.fantasma || {}) as Record<string, unknown>
   const muro = (d.muro || {}) as Record<string, unknown>
+  // M7/D11: el denominador lo da la API (total_walls); 4 es el fallback
+  // si el endpoint aun no lo expone. /api/unificado reutiliza el muro
+  // de /api/overview, asi que llega por las dos vias.
+  const muroTotal = Number(ov.data?.muro?.total_walls ?? (muro as any)?.total_walls ?? 4)
   const tlax = (d.tlaxcala || {}) as Record<string, unknown>
   const row = (tlax.row || {}) as Record<string, unknown>
 
@@ -85,7 +90,7 @@ export function PrediccionesTab() {
         <p>
           El corazón del sistema. Sentinel <b>no anuncia epicentros</b>: reconoce cuando el estado físico se parece a los
           días previos a un evento fuerte y estima <b>cuándo</b> podría ocurrir. Se leen juntas tres capas — el{" "}
-          <b>Scanner</b> (¿qué precursores hay?), el <b>Muro de los 5</b> (¿coinciden dominios?) y la{" "}
+          <b>Scanner</b> (¿qué precursores hay?), el <b>Muro de los {muroTotal}</b> (¿coinciden dominios?) y la{" "}
           <b>Ventana temporal</b> (¿cuánto falta?).
         </p>
       </TabIntro>
@@ -137,16 +142,16 @@ export function PrediccionesTab() {
         )}
       </div>
 
-      {/* Muro de los 5 */}
+      {/* Muro de los 4 (D11) */}
       <section className="space-y-2">
         <div className="flex items-baseline justify-between">
-          <h4 className="text-sm font-medium">Muro de los 5 Eventos</h4>
+          <h4 className="text-sm font-medium">Muro de los {muroTotal} Eventos</h4>
           <span className="text-[12.5px] font-semibold" style={{ color: muroActivos >= 3 ? "#ff1744" : "#ff9100" }}>
-            {muroActivos} / 5 activos {muroActivos >= 3 ? "· BREACH" : "· sin rotura"}
+            {muroActivos} / {muroTotal} activos {muroActivos >= 3 ? "· BREACH" : "· sin rotura"}
           </span>
         </div>
-        <Caption>Cinco frentes de dominios físicos distintos. Rotura cuando 3 o más se activan a la vez.</Caption>
-        <div className="grid gap-3 md:grid-cols-5">
+        <Caption>{muroTotal} frentes de dominios físicos distintos. Rotura cuando 3 o más se activan a la vez.</Caption>
+        <div className="grid gap-3 md:grid-cols-4">
           {MUROS.map((m, i) => {
             const active = i < muroActivos
             return (
@@ -242,8 +247,8 @@ export function PrediccionesTab() {
           </div>
           <div className="mt-3 rounded-lg border border-accent-violet/40 bg-accent-violet/10 px-4 py-3 text-sm">
             {(muro as any).muro_breach
-              ? `El Muro está roto (${(muro as any).walls_active}/5). Fantasma ${fmtNum((fant as any).value)} (${String((fant as any).nivel_riesgo)}). Esto pide revisión humana.`
-              : `Consenso: Fantasma ${fmtNum((fant as any).value)} (${String((fant as any).nivel_riesgo)}), Muro ${(muro as any).walls_active ?? "—"}/5. Loki aporta resonancia de Carrington (ganancia 3.4× medida).`}
+              ? `El Muro está roto (${(muro as any).walls_active}/${muroTotal}). Fantasma ${fmtNum((fant as any).value)} (${String((fant as any).nivel_riesgo)}). Esto pide revisión humana.`
+              : `Consenso: Fantasma ${fmtNum((fant as any).value)} (${String((fant as any).nivel_riesgo)}), Muro ${(muro as any).walls_active ?? "—"}/${muroTotal}. Loki aporta resonancia de Carrington (ganancia 3.4× medida).`}
           </div>
         </div>
       </section>

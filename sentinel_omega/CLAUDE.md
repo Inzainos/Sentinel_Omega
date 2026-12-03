@@ -46,18 +46,18 @@ Orchestrator → GeodynamicLayerRunner → 8 Agents (SNT×5 + Omega + Loki) → 
 ├── Beta-2 (The Analyst — réplica histórica + gas/presión OWM con NULLs
 │           honestos + forecast 5d/3h observacional, sin regla aún) — 14yr training
 │
-├── Delta  (Fin stress — WATCH si combined>0.6; NUNCA ALERT; atención pública
+├── Delta  (Fin stress — WATCH moderado si combined>0.35, fuerte si combined≥0.6; NUNCA ALERT; atención pública
 │           trends_mean: Trends→Wikipedia fallback con `fuente` marcada) — 10yr training
 │
 ├── Loki  (Resonancia de rotación solar: tormenta Kp≥5 hace 26–29 d,
 │           ganancia 3,4× medida; el Gauss-Jordan→φ murió por ~1e-112)
 ├── Omega  (Memoria/correlación: ritmo cósmico — luna, Schumann, envolvente
-│           solar, acoplamiento Schumann↔mercado) — 30yr, NO es agente en vivo
+│           solar, acoplamiento Schumann↔mercado) — 30yr, ejecuta en cada ciclo
 │
 └── Padre  (Hierarchical cross-family validator)
         ├── TITAN V32 Fantasma Risk Index
         ├── Precursor Scanner (15 types)
-        └── Muro de los 5 Eventos
+        └── Muro de los 4 Frentes
 ```
 
 **Hierarchy**: #2 agents → report to #1 → Padre cross-validates across families.
@@ -74,13 +74,33 @@ WPC de Tomsk).
 - `space_weather`: Alfa-1, Alfa-2
 - `schumann_cymatics`: Beta-1, Beta-2
 - `financial_sentiment`: Delta
-- ` Correlation Alpha's Telemetry, Schumann Resonance, Delta and Beta's Patterns':Omega
+- `cosmic_correlation`: Omega
+- `unified_field`: Loki
+
+En el cómputo, 3 familias SNT (`space_weather`, `schumann_cymatics`, `financial_sentiment`); omega y loki son 2 familias de referencia (`cosmic_correlation`, `unified_field`), fuera del conteo familiar pero con efecto en techo y confianza (B-13, MEDIDO: pop omega/loki antes de `_cross_family_check`, `padre/agent.py:248-252`; `active_families` máx 3).
 
 **Consensus requires**: >= 2 families active + >= 2 alerts + corroboration
 de la familia schumann_cymatics > 0.3 (beta1 O beta2 activos; renombrada el
 2026-10-10 — la vieja «correlación Schumann» exigía beta1 específicamente
 sin leer un dato de Schumann, y con su ruta viva al 0,02 % el sistema dio
 0 ALERTs en 4.566 ciclos)
+
+## H06 — saturación de las opciones A/B/C (2026-11-26, estudio M4 PASA)
+
+**Pregunta (Elán, 2026-11-26 13:55):** medir A, B y C y encontrar cuál se
+satura; la opción sale de la medición. **Veredicto: NINGUNA discrimina
+ciclos hoy** — A satura por nivel (SAT-A1 = 100%, 6,028/6,028, media |Δ| =
+0.4051); B es un interruptor de régimen (anomalía ~0.008 viejo → ~0.96
+nuevo; τ* no identificable); C-i = 0 por construcción; C-ii dispara al
+revés (100% en el régimen actual, ~1.4–1.7% en 23 días). El composite y el
+miedo de Delta se mueven al revés (Spearman −0.7200); el composite alto ⟺
+NEUTRAL, no WATCH (AUC 0.406 invertida). **El separador real es el segundo
+WATCH:** con Delta en WATCH, consenso WATCH ⟺ exactamente 1 otro WATCH de
+otro bot (372/372); segundo votante: beta2 (389/391, 99.5%). **Dirección
+(Elán, 2026-11-28): la opción NO se elige — sale de la medición; el widget
+A/B/C quedó anulado.** La sutura NO se construye todavía (el patrón cambió
+con el código nuevo). Estudio completo: `docs/ESTUDIO_SATURA_H06_2026-11-26.md`
+(280 l. / md5 `dfbd0561…`); entrada en el CHANGELOG 2026-11-30.
 
 ## Key formulas
 
@@ -190,10 +210,17 @@ debe hacer esa contradicción imposible de ignorar.
 - **`/api/modelos` + panel «Compuerta de habilidad» en MODELOS.** Los ocho ONNX
   con su AUC y su ganancia sobre el modelo nulo POR NODO. Tres estados, y
   `medido: false` se pinta distinto de aprobado y de negado (regla de diseño 3).
-  Estado real tras el primer reentrenamiento con compuerta: **aprueban ninguno,
-  niega los siete**; el caso de `beta1` es el que hay que entender --- AUC
-  0,800 negado porque la tasa base del nodo sola da 0,899, así que el modelo
-  dice QUÉ nodo y no CUÁNDO.
+  Estado real tras el primer reentrenamiento con compuerta (8-oct-2026):
+  **aprueban ninguno, niega los siete**; el caso de `beta1` es el que hay
+  que entender --- AUC 0,800 negado porque la tasa base del nodo sola da
+  0,899, así que el modelo dice QUÉ nodo y no CUÁNDO.
+  **Las cifras son de la corrida del 8-oct** (repo CHANGELOG `2026-10-08`,
+  «El modelo nulo, en todas las capas»): el reentrenamiento del 7-nov midió
+  otras (beta1 AUC 0,758 / nulo 0,867 — repo CHANGELOG `2026-11-07`, tabla
+  de re-entrenamiento) y el del 22-nov otras (beta1 AUC 0,758 / nulo 0,869
+  — `models_meta.json`, `retrained_at 2026-11-22T09:06:03Z`). Son corridas
+  distintas, no un error: cada reentrenamiento mide sobre ventanas nuevas
+  y el nulo por nodo se mueve con los datos.
 - **El nulo del lag en PADRE+JUEZ y PREDICCIONES.** Cuatro KPI (anticipan /
   solo persisten / sin nulo medido / medidas sin lag) puestos ANTES de la tabla
   de horas, porque deciden si esas horas significan algo.
@@ -221,7 +248,7 @@ cd /home/deamon/Sentinel_Omega && .venv/bin/python -m pytest sentinel_omega/test
 python -m pytest sentinel_omega/tests/test_precursor.py -v
 ```
 
-**Important**: Always run from `/home/user/workspaces/`, not from inside `sentinel_omega/`.
+**Important**: Always run from `/home/deamon/Sentinel_Omega`, not from inside `sentinel_omega/`.
 
 ## Launcher / Shutdown / Reboot
 
@@ -312,7 +339,7 @@ sentinel_omega/
 │   ├── precursor/
 │   │   ├── risk_calculator.py   # TITAN V32 fantasma formula
 │   │   ├── scanner.py           # 15-type precursor scanner
-│   │   ├── muro_cinco_eventos.py # 5-wall cross-correlation engine
+│   │   ├── muro_cinco_eventos.py # 4-front cross-correlation engine (antes 5-wall; el 5.º muro se retiró el 2026-11-12)
 │   │   ├── precursor_types.py   # Type registry + detection functions
 │   │   └── assertivity.py       # V46 prediction tracking
 │   ├── firmas/                  # Signature engine: per-bot pattern memory
@@ -321,7 +348,7 @@ sentinel_omega/
 │   │   └── juez.py              # ACIERTO/FALLO/FALSO_POSITIVO, recidivism severity
 │   └── snt_engine/              # SNT math framework (satellization, friction, ASI, N-Body)
 ├── layers/
-│   └── geodynamic/              # All 6 agents: alfa1, alfa2, beta1, beta2, delta,Omega, padre
+│   └── geodynamic/              # 7 emitters + Padre arbiter: alfa1, alfa2, beta1, beta2, delta, omega, loki
 ├── infrastructure/
 │   ├── api/                     # NOAA, USGS, Schumann, ESA, OWM, Crypto, Bolsa, Telegram
 │   ├── pipeline/                # GeodynamicPipeline + runners + backcast + entrenamiento + mantenimiento + reportes
@@ -548,6 +575,8 @@ Learning/audit tables:
 - `TBL_JUEZ_AUDITORIA` — Juez discipline ledger: ACIERTO / FALLO / FALSO_POSITIVO, asymmetric severity (miss of known firma = 20 base, miss = 10, false alarm = 1), recidivism-scaled. Columna `fase` ESTRICTA; fase viva append-only.
 - `viva_real` (vista) — vara canónica de asertividad: solo fase='viva'.
 - `TBL_PESOS_BOTS` — pesos de credibilidad [0.3, 1.5]; Padre paga doble.
+
+> **Evolución de los pesos (25-sep → 13-nov → 26-nov-2026, valores almacenados en `TBL_PESOS_BOTS`):** 25-sep — 9 bots, 8 en exactamente 1,0 y solo alfa1 en 0,525 (BITACORA_2026-09-25). 13-nov — 8 bots (júpiter retirado 18-oct), 5 en el suelo exacto 0,300 (alfa2, beta2, delta, omega, padre), alfa1 y loki en 0,306 (= 0,3 × 1,02, un refuerzo) y solo beta1 arriba (0,717). 26-nov — méritos por episodio Σ 8,5655 (alfa1 1,3552; alfa2 1,1621; loki 1,0552; omega 1,0345; beta1 1,0241; delta 1,0172; padre 0,9966; beta2 0,9207) con los almacenados todavía en 0,3/0,306 (el paseo). No hay contradicción: el techo 1,000 era el default pre-mérito y el suelo 0,300 es el piso del clamp (`PESO_MIN = 0.3`, `pesos.py`); entre ambos el mérito maduró — conteo por episodio desde el 25-sep (las «544 falsas alarmas» de alfa1 eran 8 episodios) y coste por episodio opción B (GO Elán 2026-11-26 00:28) — y el fix H09 (2026-11-26) hizo que el voto use el mérito, no el paseo almacenado.
 - `tbl_firmas_menores` — disciplina de trasfondo (M3.3-4.49, temporal 90d).
 - `tbl_correlaciones_padre` / `tbl_correlaciones_omega` — conteo patrón→evento (+1).
 - `tbl_orden_precursores` / `tbl_orden_veredictos` — ¿el orden importa o es indiferente?
@@ -575,15 +604,16 @@ Live-feed tables (escritas por el ciclo, leídas por digesto/reports/dashboard):
 
 Triggers: `trg_nodo_saturacion` + `trg_procesar_saturacion` cap saturation at 1.0
 
-## Muro de los 5 Eventos
+## Muro de los 4 Frentes
 
-Five walls of cross-correlation. Breach when >= 3 walls active:
+Four fronts of cross-correlation (antes «Muro de los 5 Eventos»; el quinto frente, financiero/social, se retiró el 2026-11-12 y no vota). Breach when >= 3 fronts active (umbral absoluto 3, denominador 4):
 
 1. **GEOFISICO**: Seismic Cluster, Volcanico, Fantasma
 2. **ATMOSFERICO**: Blue Jet, Sprite Rojo, Niebla Tule
 3. **OCEANICO**: Tsunami, Huracan
 4. **SOLAR/GEOMAGNETICO**: Tormenta Solar, Perturbacion, Schumann, Silent Trigger, GRB
-5. **FINANCIERO/SOCIAL**: Correlacion Financiera
+
+Retirado el 2026-11-12: **FINANCIERO/SOCIAL** (Correlacion Financiera) — 0 activaciones en 13,135 evaluaciones del muro desde 2026-10-04 (`TBL_MURO_EVENTOS`, medido 2026-11-29); la columna `wall_financiero` se conserva en el esquema, pero el frente ya no cuenta para el breach.
 
 ## Orchestrator cycle order
 
@@ -591,7 +621,7 @@ Five walls of cross-correlation. Breach when >= 3 walls active:
 2. Precursor risk computed (TITAN V32 fantasma)
 3. Hurricane data fetched (non-blocking)
 4. Scanner evaluates 15 precursor types
-5. Muro evaluates 5-wall correlation
+5. Muro evaluates 4-front correlation
 6. All agents ingest + analyze → signals
 7. Padre evaluates consensus (hierarchical + Schumann correlation)
 8. Alerts dispatched via Telegram
@@ -599,7 +629,7 @@ Five walls of cross-correlation. Breach when >= 3 walls active:
 ## Dashboard tabs
 
 1. Precursor Risk — Fantasma gauge + waterfall + risk distribution
-2. Muro 5 Eventos — Wall status cards + radar + activation timeline
+2. Muro 4 Frentes — Wall status cards + radar + activation timeline
 3. Scanner — Detection table + type frequency + confidence stats
 4. Topologia — World map 125 nodes + saturation ranking
 5. Sismico — Seismic map + depth vs magnitude + region charts
@@ -621,7 +651,7 @@ Nunca push a `main`.
 
 Canal Telegram ya no dispara cada ciclo. El Padre (`consenso_vigilante.py`):
 
-1. **Reporte horario siempre** (`TG_DIGEST_MINUTES=60`) — Fantasma+nivel, muro n/5, telemetría, top precursores, loop, botón Mini App (`TELEGRAM_WEBAPP_URL` HTTPS público a `/mini`). No se omite la hora en calma. No es un pile de "precursores revisar".
+1. **Reporte horario siempre** (`TG_DIGEST_MINUTES=60`) — Fantasma+nivel, muro n/4, telemetría, top precursores, loop, botón Mini App (`TELEGRAM_WEBAPP_URL` HTTPS público a `/mini`). No se omite la hora en calma. No es un pile de "precursores revisar".
    **La cadencia se cumple entre procesos** desde el 2026-10-07: la marca del
    último envío vive en `data/estado_digesto.json`, no en memoria. Hasta
    entonces el oneshot de rutinas (`enviar_correos.py`, cada 15 min) mandaba

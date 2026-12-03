@@ -23,7 +23,6 @@ import numpy as np
 import pandas as pd
 
 from sentinel_omega.infrastructure.api.noaa import (
-    fetch_kp_index,
     fetch_goes_xray,
     fetch_solar_wind,
     fetch_mag_field,
@@ -117,6 +116,12 @@ def profundidad_del_sismo_mayor(eq_df: Optional[pd.DataFrame]) -> Optional[float
     return depth_km_o_null(eq_df["depth_km"].iloc[i])
 
 
+# Ítem 22 (2026-11-12): beta1 vota con GFZ a 3 h. La serie que se entrega
+# es de 64 muestras = 8 días: la FFT de beta1 toma las últimas 56 (7 días,
+# FFT_WINDOW_H, ítem 18) y quedan 8 bloques de holgura ante huecos del fetch.
+KP_SERIES_MUESTRAS = 64
+
+
 class GeodynamicPipeline:
     """Single pipeline for all 6 agents in the Sentinel Omega system.
 
@@ -207,12 +212,16 @@ class GeodynamicPipeline:
 
         # Filas horarias para tbl_clima_espacial_raw (el runner las inserta).
         try:
-            # `fetch_kp_index` ya no finge aceptar una ventana: el endpoint es
-            # de 1 min y sirve ~6 h, así que las horas del omni window más
-            # viejas que eso salen con Kp NULL. Las repara el UPSERT de
-            # `_persistir_clima` en el ciclo siguiente, no un relleno.
+            # Ítem 22 (2026-11-12, Elán: GFZ para entrenamiento, calibración
+            # e inferencia, SIN SPLIT): las filas horarias también salen de
+            # GFZ 3 h. Cada hora de un bloque repite el valor 3 h — la misma
+            # codificación del backcast OMNI (la tabla es la fuente del Juez
+            # y del entrenamiento; con NOAA 1 min las horas más viejas que
+            # ~6 h salían con Kp NULL). Si GFZ aún no publicó el bloque en
+            # curso, esas horas quedan en NULL y las repara el UPSERT del
+            # ciclo siguiente, no un relleno.
             filas = self._filas_clima_horarias(
-                result["omni_dataframe"], prot_df, fetch_kp_index()
+                result["omni_dataframe"], prot_df, fetch_kp_history()
             )
             if filas:
                 result["clima_horas"] = filas
@@ -275,6 +284,20 @@ class GeodynamicPipeline:
             _merge(kp_df, "kp_index", "kp_max", "max")
             _merge(prot_df, "flux", "proton_flux_10mev", "max")
 
+            # Ítem 22, corrección 2026-11-13 (hallado en verificación
+            # post-despliegue, fila 05:00 UTC con Kp NULL): GFZ es 3 h, no
+            # 1 min. El resample a 1 h solo pone valor en la hora del bloque
+            # (03:00) y deja NULL las otras dos (04:00, 05:00). El bloque
+            # cubre sus 3 horas, así que cada hora repite el valor del
+            # bloque — la codificación del diseño. ffill(limit=2): como
+            # mucho las 2 horas que siguen al bloque; si falta un bloque,
+            # el hueco queda NULL (cero sintético), no se arrastra un valor
+            # viejo. Solo Kp: Bz/viento/protones son 1 min reales por hora
+            # y no se tocan.
+            for _col in ("kp_promedio", "kp_max"):
+                if _col in h.columns:
+                    h[_col] = h[_col].ffill(limit=2)
+
             h = h.dropna(how="all")
             if "bz_promedio" in h.columns:
                 h["bz_derivada"] = h["bz_promedio"].diff()
@@ -300,9 +323,16 @@ class GeodynamicPipeline:
         """Fetch Kp series, seismic, Schumann, LOD, lunar for Beta-1."""
         result: Dict[str, Any] = {}
 
-        kp_df = fetch_kp_index()
+        # Ítem 22 (2026-11-12, Elán: GFZ para entrenamiento, calibración e
+        # inferencia, SIN SPLIT): beta1 vota con GFZ 3 h, no con el entero
+        # NOAA de 1 min (serie binaria 0/1, ventana FFT de 48 min en vez de
+        # 144 h). `fetch_kp_history` devuelve ~722 bloques (90 d); se
+        # recorta a los últimos KP_SERIES_MUESTRAS. Sin respaldo NOAA: si
+        # GFZ falla, el LOCF repone la última ventana GFZ (código T2-3
+        # abajo); una serie sin kp_series es "sin dato", no NOAA.
+        kp_df = fetch_kp_history()
         if kp_df is not None and len(kp_df) > 0:
-            result["kp_series"] = kp_df["kp_index"].values.astype(float)
+            result["kp_series"] = kp_df["kp_index"].values.astype(float)[-KP_SERIES_MUESTRAS:]
 
         eq_df = fetch_earthquakes(min_magnitude=2.5, days=30)
         if eq_df is not None and "magnitude" in eq_df.columns:
@@ -355,19 +385,15 @@ class GeodynamicPipeline:
             _c_sd = abrir_readonly()
             if _c_sd is not None:
                 try:
-                    fila_sd = _c_sd.execute(
-                        "SELECT actividad FROM tbl_schumann_diario "
-                        "WHERE actividad IS NOT NULL "
-                        "AND fecha = date('now') "
-                        "ORDER BY fecha DESC LIMIT 1"
-                    ).fetchone()
+                    from sentinel_omega.core.schumann_vivo import actividad_del_dia
+                    actividad_sd = actividad_del_dia(_c_sd)
                 finally:
                     _c_sd.close()
             else:
-                fila_sd = None
-            if fila_sd is not None:
+                actividad_sd = None
+            if actividad_sd is not None:
                 result["schumann_frequency"] = None
-                result["schumann_activity"] = float(fila_sd[0])
+                result["schumann_activity"] = float(actividad_sd)
             else:
                 logger.warning(
                     "Schumann: sin corte diario disponible — rasgo sin "
@@ -403,30 +429,9 @@ class GeodynamicPipeline:
             if neo.get("closest_hazardous_ld") is not None:
                 result["neo_closest_ld"] = neo["closest_hazardous_ld"]
 
-        # TEC sintético — derived index, NOT sensor data. With no public TEC
-        # sensor feed, the ionospheric charge state is estimated from real
-        # inputs (X-ray flux proxy, Kp, solar wind), V31 cortex lineage.
-        try:
-            xray_df = fetch_goes_xray()
-            flux_proxy = 70.0
-            if xray_df is not None and len(xray_df) > 0:
-                f = float(xray_df["flux"].iloc[-1]) * 100000
-                if f > 0:
-                    flux_proxy = 70.0 + f
-            kp_now = float(result["kp_series"][-1]) if "kp_series" in result else 2.0
-            wind_now = 350.0
-            cached_alfa1 = self._cache.get("alfa1")
-            if cached_alfa1:
-                omni = cached_alfa1.get("omni_dataframe")
-                if omni is not None and "plasma_speed" in omni.columns:
-                    last_wind = omni["plasma_speed"].dropna()
-                    if len(last_wind) > 0:
-                        wind_now = float(last_wind.iloc[-1])
-            result["tec_estimated"] = round(
-                flux_proxy * 0.5 + kp_now * 2.0 + wind_now * 0.01, 2
-            )
-        except Exception as e:
-            logger.warning(f"Synthetic TEC computation failed: {sin_credenciales(e)}")
+        # TEC retirado: sin sensor público ni calibración no se deriva un
+        # índice ionosférico desde 70.0, Kp=2.0 o viento=350.0. GOES se lee
+        # una sola vez en `fetch_space_weather_attention` para alfa2.
 
         if not result:
             logger.warning("No Kp/seismic data for Beta-1 — activating LOCF")
@@ -487,6 +492,22 @@ class GeodynamicPipeline:
         if frp is not None:
             result["thermal_anomaly_count"] = frp["conteo"]
             result["frp_detections"] = frp["detecciones"]
+            # A-02 (bloque B): el agente leía `thermal_anomalies` por zona
+            # en `zone_coverages` y la clave nunca venía: `compute_temporal_
+            # coverage` no la produce y el conteo FRP vivía solo top-level
+            # (`thermal_anomaly_count`), así que la rama térmica por
+            # precedente nunca podía disparar. Cada detección trae su
+            # `zona` (esa_frp.leer_detecciones); se cuentan por zona y se
+            # ponen en el dict que ve el agente. Con FRP medido, las zonas
+            # sin detecciones llevan 0 explícito (medido, no ausente); sin
+            # FRP (frp is None) no se pone nada, como antes.
+            por_zona: Dict[str, int] = {}
+            for det in frp["detecciones"]:
+                z = det.get("zona")
+                if z is not None:
+                    por_zona[z] = por_zona.get(z, 0) + 1
+            for z in zone_coverages:
+                zone_coverages[z]["thermal_anomalies"] = por_zona.get(z, 0)
         self._locf_set("alfa2", result)
         return result
 
@@ -630,6 +651,13 @@ class GeodynamicPipeline:
                     (closes.iloc[-1] - closes.iloc[0]) / closes.iloc[0] * 100
                 )
                 result["btc_vol_72h"] = float(vol.tail(3).mean())
+                # F-DELTA-1 (2026-11-13): precio y volatilidad 24h para
+                # tbl_psique_financiera. volatilidad_24h = |cambio % diario|
+                # mas reciente — la MISMA definicion del backfill historico
+                # (backcast.py:404: pct_change().abs() * 100). Sin esto,
+                # _persist_delta no tendria con que llenar esas dos columnas.
+                result["btc_precio_usd"] = float(closes.iloc[-1])
+                result["btc_vol_24h"] = float(vol.iloc[-1])
 
         spread = fetch_yield_spread()
         if spread is not None:
@@ -703,6 +731,20 @@ class GeodynamicPipeline:
                         geo.schumann_freq_deviation
                     )
 
+            # H06 (3): persistir trends_stress y spy_close (mismos valores del ciclo).
+            # trends_stress: el mismo numero que entro al composite (composite.py:458-459);
+            # None si no hubo Trends. spy_close: ultimo cierre de SPY en data.prices;
+            # None si SPY no vino en el ciclo. NULL en tabla = sin dato, nunca 0.0.
+            result["trends_stress"] = _finito_o_none(getattr(enriched, "trends_stress", None))
+            _spy_close = None
+            _prices = getattr(enriched_data, "prices", None)
+            if _prices is not None:
+                _closes = getattr(_prices, "closes", None) or {}
+                _spy_arr = _closes.get("SPY")
+                if _spy_arr is not None and len(_spy_arr) > 0:
+                    _spy_close = _finito_o_none(float(_spy_arr[-1]))
+            result["spy_close"] = _spy_close
+
             logger.info(
                 "Delta enriquecido: composite=%s, cross_coupling=%s, regime=%s, completeness=%s",
                 result.get("delta_composite_score"),
@@ -720,8 +762,9 @@ class GeodynamicPipeline:
         # (FINANCIERO) quedaba el doble de restrictiva de lo diseñado.
         if result.get("btc_ret_win") is not None:
             result["btc_change_pct"] = result["btc_ret_win"]
-        # market_signal según la regla documentada del proyecto:
-        # "Delta (Fin stress — ALERT si combined>0.6)".
+        # market_signal es una etiqueta de trazabilidad para el scanner, NO un
+        # voto de DeltaAgent (cuyo techo es WATCH y nunca emite ALERT). El
+        # scanner registra la etiqueta pero no la cuenta como señal independiente.
         _comb = result.get("delta_composite_score")
         if _comb is not None:
             result["market_signal"] = "alert" if float(_comb) > 0.6 else "neutral"
@@ -742,27 +785,172 @@ class GeodynamicPipeline:
     # Google Trends is rate-limited (HTTP 429): refresh it at most every 6 h.
     _TRENDS_TTL_S = 6 * 3600
 
+    def _conexion_persist_delta(self, db, repo):
+        """Conexión para _persist_delta (H-DBA1, opción A).
+
+        En el ciclo, el pipeline tiene el repo enlazado (`_bind_locf`) y
+        su conexión YA tiene el lock (la transacción diferida de Turno 2
+        la abrió el primer write LOCF): usar esa misma conexión elimina
+        el segundo escritor y con él la contención. Fuera del ciclo (o
+        sin repo) se abre la conexión de lote como antes.
+        Devuelve (conn, es_propia): es_propia False => no commitear ni
+        cerrar aquí (el ciclo commitea al salir de defer_commit; fuera
+        del bloque, repo._commit() hace el commit).
+        La conexión del repo solo se usa si apunta al mismo archivo que
+        `db` (PRAGMA database_list); si no, se cae a la de lote.
+        """
+        from pathlib import Path as _P
+
+        from sentinel_omega.infrastructure.database.schema import conexion_de_lote
+
+        if repo is not None:
+            try:
+                conn_repo = repo._conn
+                fila = conn_repo.execute("PRAGMA database_list").fetchone()
+                ruta_repo = fila[2] if fila is not None else ""
+                if ruta_repo and _P(ruta_repo).resolve() == _P(db).resolve():
+                    return conn_repo, False
+                logger.warning(
+                    "H-DBA1: el repo enlazado apunta a otra DB (%s); uso conexion_de_lote",
+                    ruta_repo or "?",
+                )
+            except Exception as exc:
+                logger.warning(
+                    "H-DBA1: no se pudo usar la conexion del repo (%s); uso conexion_de_lote",
+                    exc,
+                )
+        return conexion_de_lote(str(db)), True
+
     def _persist_delta(self, result: Dict[str, Any]) -> None:
         """Write measured Delta snapshot to tbl_delta_cross / psique. No invented numbers.
 
         2026-09-10: skip INSERT when data_completeness==0 or all couplings ~0
         (was poisoning hourly rows with EQUILIBRIUM / conf=0.15 junk).
+        F-DELTA-1 (2026-11-13): the psique half of this docstring is now
+        real — one INSERT OR REPLACE into tbl_psique_financiera per UTC
+        hour-block (same ts as delta_cross), measured values only, NULL
+        where the source failed this cycle. The psique write is independent
+        of the delta_cross junk-skip below: raw measurements are history
+        even when the couplings are junk.
+        H-DBA1 (2026-11-13, opción A): _persist_delta escribe por la
+        MISMA conexión del ciclo (la del repo enlazado por _bind_locf),
+        no por una segunda conexión: dentro de defer_commit (Turno 2) la
+        conexión del worker retiene el lock toda la transacción y una
+        segunda conexión esperaba 120 s y fallaba siempre. Sin repo
+        enlazado se abre conexion_de_lote como antes. En la ruta del
+        ciclo NO se commitea ni se cierra aquí (commitea defer_commit al
+        salir del bloque; fuera del bloque, repo._commit() hace el
+        commit); ensure_schema/log_fetch se saltan en esa ruta porque
+        commitean (executescript commitea implícito + commit explícito)
+        y partirían la transacción a mitad de ciclo.
         """
         from datetime import datetime, timezone
         from pathlib import Path as _P
-        import sqlite3 as _sq
+        import json
+        # H-DBA1 2026-11-13 (opción A, reporte del DBA + revisión PASA de
+        # la Vigía): el fix DBA A5 (conexion_de_lote, 120 s) NO podía
+        # funcionar — el lock lo retiene la propia transacción diferida
+        # del ciclo (Turno 2, launcher.py:620) y el intento cae a mitad,
+        # así que el resto supera los 120 s (prueba por tiempo: fetch
+        # 21:50:46 -> fallo 21:52:46 (+120 s exactos) -> "Ciclo persistido
+        # OK" 21:52:47). La cura es no abrir una segunda conexión: escribir
+        # por la del repo enlazado (ver _conexion_persist_delta). El
+        # llamador ya es fail-soft (warning), así que un fallo futuro sigue
+        # sin tumbar el ciclo; el C2 del DBA lo vigila. Verificación del
+        # resultado en DB: DBA (tbl_delta_cross debe crecer cada hora).
         db = _P(__file__).resolve().parents[2] / "data" / "SENTINEL_OMEGA_PRO.db"
         if not db.exists():
             return
         ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:00:00")
-        conn = _sq.connect(str(db), timeout=15)
+        repo = getattr(self, "_repo", None)
+        conn, _propia = self._conexion_persist_delta(db, repo)
         try:
-            from sentinel_omega.core.delta_enriched.historico import ensure_schema, log_fetch
-            ensure_schema(conn)
-            for src in result.get("sources_ok") or []:
-                log_fetch(conn, f"live/{src}", True, 1, "")
-            for src in result.get("fetch_failures") or []:
-                log_fetch(conn, f"live/{src}", False, 0, "fetch returned no data")
+            if _propia:
+                from sentinel_omega.core.delta_enriched.historico import ensure_schema, log_fetch
+                ensure_schema(conn)
+                for src in result.get("sources_ok") or []:
+                    log_fetch(conn, f"live/{src}", True, 1, "")
+                for src in result.get("fetch_failures") or []:
+                    log_fetch(conn, f"live/{src}", False, 0, "fetch returned no data")
+            else:
+                # Ruta del ciclo: ensure_schema y log_fetch hacen
+                # conn.commit() (executescript commitea implícito + commit
+                # explícito) y commitear aquí partiría la transacción
+                # diferida a mitad de ciclo. El esquema ya existe
+                # (init_database lo creó al abrir la conexión del repo);
+                # se verifica sin escribir y el log de fetch se inserta
+                # directo, sin commit — commitea defer_commit al salir.
+                # (El SQL replica historico.log_fetch.)
+                _tablas = {
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    )
+                }
+                for _t in ("tbl_psique_financiera", "tbl_delta_cross", "tbl_delta_fetch_log"):
+                    if _t not in _tablas:
+                        logger.warning(
+                            "H-DBA1: esquema incompleto en la conexion del ciclo "
+                            "(falta %s); no se persiste delta este ciclo",
+                            _t,
+                        )
+                        return
+                for src in result.get("sources_ok") or []:
+                    conn.execute(
+                        "INSERT INTO tbl_delta_fetch_log (source, ok, n_rows, error) VALUES (?,?,?,?)",
+                        (f"live/{src}", 1, 1, None),
+                    )
+                for src in result.get("fetch_failures") or []:
+                    conn.execute(
+                        "INSERT INTO tbl_delta_fetch_log (source, ok, n_rows, error) VALUES (?,?,?,?)",
+                        (f"live/{src}", 0, 0, "fetch returned no data"),
+                    )
+
+            # F-DELTA-1 (2026-11-13): persist the measured psique row.
+            # Same UTC hour-block ts as tbl_delta_cross. Only measured
+            # values; a failed source stays NULL (never 0, never LOCF —
+            # the LOCF fallback returns before _persist_delta is called,
+            # so this result is always this cycle's fresh fetch). No row
+            # at all when nothing was measured this cycle. The write is
+            # independent of the delta_cross junk-skip below and cannot
+            # break it: its own try/except only logs and continues.
+            # fetch_flags follows the backfill format (historico.py):
+            # one boolean per source, True = measured this cycle.
+            try:
+                _flags = {
+                    "btc": result.get("btc_precio_usd") is not None,
+                    "btc_dominance": result.get("btc_dominance") is not None,
+                    "fear_greed": result.get("fear_greed") is not None,
+                    "vix": result.get("vix") is not None,
+                    "yield_spread": result.get("yield_spread") is not None,
+                }
+                _psique_vals = (
+                    _finito_o_none(result.get("btc_precio_usd")),
+                    _finito_o_none(result.get("btc_vol_24h")),
+                    _finito_o_none(result.get("vix")),
+                    _finito_o_none(result.get("fear_greed")),
+                    _finito_o_none(result.get("yield_spread")),
+                    _finito_o_none(result.get("btc_dominance")),
+                )
+                if any(v is not None for v in _psique_vals):
+                    conn.execute(
+                        "INSERT OR REPLACE INTO tbl_psique_financiera "
+                        "(timestamp_blk, btc_precio_usd, volatilidad_24h, vix, "
+                        " fear_greed, yield_spread, btc_dominance, fetch_flags) "
+                        "VALUES (?,?,?,?,?,?,?,?)",
+                        (
+                            ts,
+                            _psique_vals[0],
+                            _psique_vals[1],
+                            _psique_vals[2],
+                            _psique_vals[3],
+                            _psique_vals[4],
+                            _psique_vals[5],
+                            json.dumps(_flags, sort_keys=True),
+                        ),
+                    )
+            except Exception as exc:
+                logger.warning("Psique persist failed (non-blocking): %s", exc)
 
             completeness = result.get("delta_data_completeness")
             if completeness is None:
@@ -794,7 +982,13 @@ class GeodynamicPipeline:
                     "Skip tbl_delta_cross INSERT junk row completeness=%.3f couplings=%s ts=%s",
                     completeness, coup_vals, ts,
                 )
-                conn.commit()
+                # Commit diferido en la ruta del ciclo: repo._commit() es
+                # no-op dentro de defer_commit (commitea al salir del
+                # bloque) y commit real fuera de él (igual que save_locf).
+                if _propia:
+                    conn.commit()
+                elif repo is not None:
+                    repo._commit()
                 return
 
             regime = result.get("delta_regime_label") or ""
@@ -824,62 +1018,76 @@ class GeodynamicPipeline:
                     _f(result.get("geo_schumann_deviation")),
                 ),
             )
-            conn.commit()
+            if _propia:
+                conn.commit()
+            elif repo is not None:
+                repo._commit()
         finally:
-            conn.close()
+            # La conexión del ciclo es del repo: no se cierra aquí (la
+            # usa el resto del ciclo y la commitea defer_commit).
+            if _propia:
+                conn.close()
 
-    def fetch_jupiter_data(
+    def fetch_space_weather_attention(
         self, schumann_series: Optional[Any] = None
     ) -> Dict[str, Any]:
         """
-        Data for Júpiter: long-history Kp (GFZ) + GOES X-ray + Google Trends.
+        Data for space-weather attention (antes `fetch_jupiter_data` —
+        renombrado H-JUPITER 2026-11-13: el bot Júpiter está retirado desde
+        el 2026-10-18 y el nombre mentía): long-history Kp (GFZ) + GOES
+        X-ray + Google Trends / Wikipedia.
 
-        Kp/X-ray are fetched fresh each cycle; Google Trends is cached for
-        `_TRENDS_TTL_S` to avoid rate-limiting the live loop. `schumann_series`
-        (a daily Series from repository.schumann_trend) is passed through when the
-        caller has DB access; otherwise Júpiter runs without it.
+        Kp/X-ray are fetched fresh each cycle; Trends/Wikipedia is cached
+        for `_TRENDS_TTL_S` to avoid rate-limiting the live loop.
+        `schumann_series` (a daily Series from repository.schumann_trend)
+        is passed through when the caller has DB access; otherwise the
+        attention fetch runs without it.
         """
         kp = fetch_kp_history(days=90)
         xray = fetch_goes_xray()
 
         trends = None
         trends_fuente = None
-        cached = self._cache.get("jupiter_trends")
-        age = time.time() - self._cache_ts.get("jupiter_trends", 0)
+        cached = self._cache.get("space_weather_trends")
+        age = time.time() - self._cache_ts.get("space_weather_trends", 0)
         if cached and age < self._TRENDS_TTL_S:
             trends = cached.get("trends_df")
             trends_fuente = cached.get("fuente")
-            logger.info(f"Júpiter Trends from cache (age={age / 3600:.1f}h)")
+            logger.info(
+                f"Space-weather trends from cache (age={age / 3600:.1f}h)"
+            )
         else:
-            trends = fetch_solar_storm_trends(timeframe="today 3-m")
-            if trends is not None:
-                trends_fuente = "trends"
-            else:
-                # Fallback (2026-10-19): pytrends da HTTP 400 intermitente
-                # (Google throttlea por IP; medido: días seguidos en 400 y
-                # recuperación espontánea). Los pageviews de Wikipedia son
-                # el sustituto libre de referencia, con el MISMO contrato
-                # [date, solar_interest] — pero escala de pageviews crudos,
-                # no 0-100. La fuente se marca en `trends_fuente` para que
-                # la columna no mezcle significados en silencio. Ver
-                # api/atencion_wiki.py y BITACORA_2026-10-19.
-                from sentinel_omega.infrastructure.api.atencion_wiki import (
-                    fetch_atencion_wiki,
-                )
+            # P3 2026-11-13: Wikipedia es el PRIMARIO y pytrends el
+            # fallback (orden invertido). pytrends lleva días con HTTP 400
+            # (Google cambió el endpoint) y llamarlo primero pagaba una
+            # llamada condenada en cada ciclo antes de caer al wiki. Ambos
+            # tienen el MISMO contrato [date, solar_interest], pero escala
+            # distinta (Trends 0-100, wiki pageviews crudos): la fuente se
+            # marca en `trends_fuente` para que la columna no mezcle
+            # significados en silencio. Ver api/atencion_wiki.py y
+            # BITACORA_2026-10-19. `TrendReq` ya tiene timeout=15 y el
+            # breaker manual de google_trends.py limita los reintentos.
+            from sentinel_omega.infrastructure.api.atencion_wiki import (
+                fetch_atencion_wiki,
+            )
 
-                trends = fetch_atencion_wiki()
+            trends = fetch_atencion_wiki()
+            if trends is not None:
+                trends_fuente = "wiki"
+            else:
+                trends = fetch_solar_storm_trends(timeframe="today 3-m")
                 if trends is not None:
-                    trends_fuente = "wiki"
+                    trends_fuente = "trends"
                     logger.info(
-                        "Atención: Trends caído (400) — usando Wikipedia "
-                        "pageviews (escala distinta, marcada en fuente)"
+                        "Atención: Wikipedia sin dato — usando Google "
+                        "Trends como fallback (escala 0-100, marcada en fuente)"
                     )
             if trends is not None:
-                self._cache["jupiter_trends"] = {
+                self._cache["space_weather_trends"] = {
                     "trends_df": trends,
                     "fuente": trends_fuente,
                 }
-                self._cache_ts["jupiter_trends"] = time.time()
+                self._cache_ts["space_weather_trends"] = time.time()
 
         result = {
             "kp_df": kp,
@@ -889,5 +1097,5 @@ class GeodynamicPipeline:
             "schumann_series": schumann_series,
         }
         n = sum(1 for v in (kp, xray, trends) if v is not None and len(v))
-        logger.info(f"Júpiter pipeline: {n}/3 space-weather/attention sources")
+        logger.info(f"Space-weather attention: {n}/3 sources")
         return result

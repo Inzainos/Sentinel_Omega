@@ -3,13 +3,13 @@
 Tuning periódico de la base — para que no se desactualice.
 
   --diario   ANALYZE + PRAGMA optimize (ligero, rápido) — fin de cada día.
-  --mensual  VACUUM + ANALYZE (rebuild: defragmenta y recupera disco) — fin
-             de mes. Reconstruye las estadísticas del planner tras un mes de
-             escrituras.
+  --mensual  VACUUM + ANALYZE (rebuild: defragmenta y recupera disco) — día 1
+             del mes, 0 h. Reconstruye las estadísticas del planner tras un mes
+             de escrituras.
 
 ANALYZE mantiene al planner con estadísticas frescas (clave tras los índices
 nuevos); VACUUM compacta el archivo y recupera el espacio liberado por las
-podas/normalización. Se agenda en roy-vigilante.yml.
+podas/normalización. Se agenda en rutinas_locales.sh (timer cada 15 min).
 """
 
 import argparse

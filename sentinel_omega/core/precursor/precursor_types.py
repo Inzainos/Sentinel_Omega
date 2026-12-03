@@ -230,8 +230,21 @@ def detect_niebla_tule(
     return humidity_pct > 90.0 and visibility_m < 1000.0
 
 
-def detect_silent_trigger(kp_series: list, min_hours: float = 12.0) -> bool:
-    if len(kp_series) < 12:
+def detect_silent_trigger(
+    kp_series: list, min_hours: float = 12.0, sample_hours: float = 3.0
+) -> bool:
+    """Calma Kp sostenida: todo Kp < 2.0 y media <= 1.5 durante al menos
+    `min_hours` horas.
+
+    H-C5: `min_hours` se HONRA (antes se aceptaba y se ignoraba: solo se
+    exigia len >= 12). La duracion cubierta es len(serie) x `sample_hours`
+    (3.0 h = cadencia GFZ viva, item 22, 2026-11-12). Con el default
+    (12 h a 3 h/muestra) hacen falta >= 4 muestras; los tests vivos
+    (12 muestras en calma -> True) siguen verdes.
+    """
+    if not kp_series:
+        return False
+    if len(kp_series) * sample_hours < min_hours:
         return False
     return all(kp < 2.0 for kp in kp_series) and (sum(kp_series) / len(kp_series)) <= 1.5
 

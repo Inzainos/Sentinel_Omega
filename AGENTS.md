@@ -100,10 +100,20 @@ propia zona → ALERT en 168/168 ciclos. Ahora: zona con térmico > su PROPIO m�
 histórico = sin precedente (≥1 → WATCH, ≥3 simultáneas → ALERT). Medido: 13%
 de horas vivas no-neutral.
 
+- **Escalas e instrumentos (2026-12-02):** WPC Tomsk (`wpc_tomsk_pct`) y
+  ResonanceOne (`resonanceone_index`) no se calibran entre sí. Los cortes llevan
+  `fuente_timestamp`/atraso y los eventos solo usan lecturas de 24 h; 487 filas
+  históricas sin lecturas reales y la fila 2025 escrita con fuente viva están
+  cuarentenadas, no borradas. GOES M/X exige banda 0.1–0.8 nm. `trends_mean`
+  excluye Wikipedia. OWM no se convierte en kilotones NASA ni en erupciones.
+  2026-10-28 fue recuperado como 2.08 WPC desde espectrograma real 00:00 UTC;
+  `scripts/e2e_sandbox.py` es la vía de certificación aislada y
+  `apply_schumann_archive.py` solo rellena huecos. Duplicados NASA con valores
+  distintos se conservan en `tbl_desgasificacion_conflictos`, nunca se descartan.
 - **Familias:** `space_weather` (alfa1/alfa2), `schumann_cymatics` (beta1/beta2),
   `financial_sentiment` (delta). Consenso: ≥2 familias + ≥2 alertas +
   **corroboración de la familia schumann_cymatics > 0.3** (beta1 O beta2
-  activos; opción B del operador, 2026-10-10). Hasta esa fecha la compuerta
+  activos; opción B del operador, 2026-10-10). (3 familias SNT en el cómputo; omega/loki son 2 familias de referencia — `cosmic_correlation` y `unified_field` — fuera del conteo familiar pero con efecto en techo y confianza; B-13.) Hasta esa fecha la compuerta
   decía «correlación Schumann» sin leer un dato de Schumann y exigía beta1
   específicamente (ruta viva al 0,02 %): **0 ALERTs en 4.566 ciclos**.
   Omega activo sube el techo de confianza; Loki solo sube confianza cuando
@@ -140,12 +150,13 @@ de horas vivas no-neutral.
   **matriz de correlaciones** feature × event_class, y el **sesgo de
   aprendizaje** se mide antes (línea base, sin castigo) y después
   (disciplinario) para reportar la mejora causal por bot.
-- **Omega** no es un agente en vivo (no está en `layers/`): es un bot de
-  memoria/correlación como contrapeso del Padre. Sus campos están mapeados de
-  la telemetría existente en `BOT_FEATURES["omega"]` (sin fetchers propios);
-  entrena en las mismas fases que los demás, y sus correlaciones viven en
-  `tbl_correlaciones_omega` (umbral n≥30, patrón con Schumann y fase lunar),
-  independientes de las del Padre. Reporte propio: `reporte_omega()`.
+- **Omega sí ejecuta en vivo** (`layers/geodynamic/omega/agent.py`, llamado por
+  `GeodynamicLayerRunner` en cada ciclo): es un bot de memoria/correlación como
+  contrapeso del Padre. Sus campos están mapeados de la telemetría existente en
+  `BOT_FEATURES["omega"]` (sin fetchers propios); entrena en las mismas fases
+  que los demás, y sus correlaciones viven en `tbl_correlaciones_omega`
+  (umbral n≥30, patrón con Schumann y fase lunar), independientes de las del
+  Padre. Reporte propio: `reporte_omega()`.
 - **Pérdida asimétrica:** el sistema prefiere sobre-alertar a sub-alertar.
 
 ## Estado medido 2026-10-11 (Pivote estratégico)
@@ -192,9 +203,20 @@ canónica bajo `data/`.
 ## Comandos
 
 ```bash
-# Tests — desde la raíz del repo (/home/deamon/Sentinel_Omega) con EL venv que
-# usa el servicio (/home/deamon/Sentinel_Omega/.venv). El `.venv` huérfano sin
-# eodag/pytrends se borró el 2026-11-06: ya no existe la trampa de los dos venv.
+# Venvs (F-B-8/F-A-12, 2026-11-27): hay TRES, no uno — la línea anterior
+# (que decía que el huérfano se había borrado en nov 2026 y que ya no
+# había trampa de dos venv) era FALSA: el huérfano seguía existiendo y
+# las units usan otro venv distinto al del repo. Reparto real:
+#   - /home/deamon/.venv_unified — el que usan TODAS las units systemd
+#     (launcher, watchdog, API, Dash, timers). Python 3.14.7.
+#   - /home/deamon/Sentinel_Omega/.venv — el venv del repo; scripts
+#     manuales y tests desde la raíz del repo. Python 3.14.7.
+#   - /home/deamon/.venv — HUÉRFANO: 0 usos en repo/units/scripts y
+#     solo pip instalado (nada que rescatar). Propuesto SE VA en el
+#     paquete F P2 (respaldo verificado antes; el borrado es decisión
+#     de Elán, como los demás SE VA del paquete).
+# Tests — desde la raíz del repo (/home/deamon/Sentinel_Omega) con el venv
+# del repo (NO es el de las units; las units usan .venv_unified).
 cd /home/deamon/Sentinel_Omega && .venv/bin/python -m pytest sentinel_omega/tests/ -q
 # Conteo y resultado REALES: ver `estado/BITACORA_2026-11-13.md`. Las cifras
 # anteriores ("1.309 tests; 2 fallan") eran del 2026-10-11 y no se habían

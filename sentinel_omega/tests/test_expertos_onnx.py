@@ -140,18 +140,29 @@ def test_los_modelos_encendidos_cargan():
     assert not sin_cargar, f"no cargan: {sin_cargar}"
 
 
-def test_el_archivo_del_apagado_sigue_en_disco_y_con_su_dimension():
-    """Lo que la prueba anterior ya no cubre, cubierto aquí: el `.onnx` de un
-    bot apagado existe y declara la dimensión del vector. Así «apagado» no
-    puede tapar «roto»."""
+def test_apagado_con_archivo_valido_o_ausencia_negada():
+    """«Apagado» no tapa un archivo roto ni exige fabricar uno inexistente.
+
+    Si el artifact existe, su dimensión debe coincidir con el vector. Si fue
+    archivado por incompatible, `models_meta.json` debe declarar `path=null`
+    y la compuerta debe constar como negada.
+    """
+    import json
     import onnxruntime as ort
 
     from sentinel_omega.core.onnx_mixin import dimension_de_entrada
 
+    modelos = Path(onnx_config.models_dir)
+    meta = json.loads((modelos / "models_meta.json").read_text())
     for bot in APAGADOS_A_PROPOSITO:
         cfg = getattr(onnx_config, bot)
-        ruta = Path(onnx_config.models_dir) / cfg.model_path
-        assert ruta.exists(), f"{bot}: falta {ruta.name}"
+        ruta = modelos / cfg.model_path
+        if not ruta.exists():
+            registro = meta["bots"][bot]
+            assert registro["path"] is None, f"{bot}: ausencia sin path=null"
+            assert registro["habilidad"]["aprueba"] is False, (
+                f"{bot}: ausencia sin negativa de la compuerta")
+            continue
         s = ort.InferenceSession(str(ruta), providers=["CPUExecutionProvider"])
         assert dimension_de_entrada(s) == BOT_DIMS[bot], (
             f"{bot}: el archivo en disco no cuadra con el vector")

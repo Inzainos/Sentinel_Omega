@@ -7,6 +7,7 @@ overridable with SENTINEL_DB.
 """
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import os
@@ -20,7 +21,7 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 from typing import Any, Dict, List, Optional
 
-from fastapi import Body, FastAPI, Query
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
@@ -306,7 +307,8 @@ class ReadOnlyRepository(SentinelRepository):
             flare_rows = self._ro_execute(
                 """SELECT timestamp_blk, flux_max, flux_avg
                    FROM tbl_xray_vivo
-                   WHERE timestamp_blk >= datetime('now', '-24 hours')
+                   WHERE banda='0.1-0.8nm'
+                     AND timestamp_blk >= datetime('now', '-24 hours')
                      AND flux_max >= 1e-5
                    ORDER BY timestamp_blk DESC LIMIT ?""",
                 (limit,),
@@ -413,6 +415,16 @@ def _overview_payload() -> Dict[str, Any]:
     latest_prec = precs[0] if precs else None
     latest_ciclo = cycles[0] if cycles else None
     latest_muro = muro[0] if muro else None
+    # M7/D11: el denominador del muro lo define el modulo (WALL_MEMBERS,
+    # 4 tras retirar el financiero), no el front. Import perezoso como
+    # los demas de este archivo; si falla, total_walls queda None y el
+    # front usa su fallback (4). /api/unificado reutiliza este mismo
+    # dict (ov.get("muro")), asi que el campo llega a los dos endpoints.
+    try:
+        from sentinel_omega.core.precursor.muro_cinco_eventos import WALL_MEMBERS
+        total_walls = len(WALL_MEMBERS)
+    except Exception:
+        total_walls = None
     last_cycle_ts = latest_ciclo.get("timestamp") if latest_ciclo else None
     now = time.time()
     stale = True if last_cycle_ts is None else (now - float(last_cycle_ts)) > STALE_SECONDS
@@ -433,6 +445,7 @@ def _overview_payload() -> Dict[str, Any]:
             "walls_active": latest_muro.get("walls_active") if latest_muro else (
                 latest_ciclo.get("muro_walls_active") if latest_ciclo else None
             ),
+            "total_walls": total_walls,
             "muro_breach": bool(latest_muro.get("muro_breach")) if latest_muro else (
                 bool(latest_ciclo.get("muro_breach")) if latest_ciclo else False
             ),
@@ -695,9 +708,21 @@ def bots() -> Dict[str, Any]:
     # no llega al voto». El tablero mostraba solo el marcador, que es el que
     # engana.
     #
-    # Y hoy el merito esta ENCENDIDO e INERTE: pide >=50 ventanas de fase viva
-    # y hay 36, asi que `meritos_aplicados = 0` y el voto cae al marcador. Eso
-    # tambien se sirve, porque es la mitad que explica el numero.
+    # Y hoy el merito esta ENCENDIDO y APLICA: pide >=50 ventanas de fase viva
+    # por bot y hay 585 (minimo por bot, fase='viva' con veredicto; medido
+    # 2026-11-26), asi que `meritos_aplicados = 8` y el voto es por merito.
+    # (Antes: "hay 36" — cifra del 2026-09-25, stale desde el rebuild.)
+    # C-B15: voto y mérito comparten UNA sola conexión (snapshot atómico).
+    # Se abre una vez aquí; si no se puede abrir, los dos bloques caen por
+    # su vía fail-soft de siempre (voto no disponible / merito_error) y el
+    # endpoint sigue respondiendo 200 (C-M16: el 200 no cambia sin GO).
+    # Se cierra en el finally del bloque del mérito (abajo).
+    try:
+        _con_bots = _repo._nueva_conexion()
+        _error_con_bots = None
+    except Exception as _e_con:  # noqa: BLE001
+        _con_bots = None
+        _error_con_bots = f"{type(_e_con).__name__}: {_e_con}"
     voto: Dict[str, float] = {}
     voto_meta: Dict[str, Any] = {"disponible": False}
     try:
@@ -707,9 +732,10 @@ def bots() -> Dict[str, Any]:
         _juez = getattr(_cfg, "juez", None)
         _por_merito = bool(getattr(_juez, "peso_por_merito", False))
         _minimo = int(getattr(_juez, "minimo_ventanas", 50))
-        with contextlib.closing(_repo._nueva_conexion()) as _con:
-            _p = cargar_pesos(_con, por_merito=_por_merito,
-                              minimo_ventanas=_minimo)
+        if _con_bots is None:
+            raise RuntimeError(_error_con_bots or "sin conexión a la DB")
+        _p = cargar_pesos(_con_bots, por_merito=_por_merito,
+                          minimo_ventanas=_minimo)
         _aplic = int(_p.pop("_meritos_aplicados", 0) or 0)
         _comp = int(_p.pop("_competencias_aplicadas", 0) or 0)
         voto = {str(k).lower(): float(v) for k, v in _p.items()}
@@ -727,6 +753,7 @@ def bots() -> Dict[str, Any]:
                         "el marcador almacenado --- el merito no tiene evidencia")),
         }
     except Exception as e:  # noqa: BLE001 — el tablero sirve igual
+        logger.warning("No se pudo calcular el voto por mérito: %s", e)
         voto_meta = {"disponible": False, "error": str(e)[:160]}
 
     # Cuanta memoria de cada bot es EXIGIBLE: consolidada Y que discrimina.
@@ -819,22 +846,34 @@ def bots() -> Dict[str, Any]:
     # Connection` es invocable y el error sale raro, `function takes
     # exactly 1 argument`. Ese comentario vivía aquí; la lección queda.)
     #
-    # El merito sale VACIO, y no por un fallo: `pesos_por_merito` pide >=50
-    # ventanas de `fase='viva'` por bot y hay 36, asi que devuelve `{}` con todo
-    # derecho. Lo que cambia aqui es que el `except` ya no es mudo: un fallo de
-    # verdad se distingue de «no hay evidencia todavia», y las dos cosas se
-    # sirven al front en vez de dejar un hueco indistinguible (regla 3 del
-    # diseno del tablero).
+    # El merito YA NO sale vacio: `pesos_por_merito` pide >=50 ventanas de
+    # `fase='viva'` por bot y hoy hay 585 (minimo por bot, con veredicto;
+    # medido 2026-11-26), asi que aplica 8/8. Si algun dia vuelve a salir
+    # vacio es porque un bot no llega al minimo, no por un fallo: un fallo
+    # de verdad se distingue de «no hay evidencia todavia», y las dos cosas
+    # se sirven al front en vez de dejar un hueco indistinguible (regla 3
+    # del diseno del tablero). (Antes: "hay 36" — cifra del 2026-09-25.)
     merito: Dict[str, Dict[str, Any]] = {}
     merito_error = None
     try:
         from sentinel_omega.core.juez.pesos import pesos_por_merito
-        with contextlib.closing(_repo._nueva_conexion()) as _con:
-            merito = pesos_por_merito(_con)
+        if _con_bots is None:
+            raise RuntimeError(_error_con_bots or "sin conexión a la DB")
+        merito = pesos_por_merito(_con_bots)
     except Exception as e:  # noqa: BLE001 — el endpoint responde igual
         merito_error = f"{type(e).__name__}: {e}"
         logger.warning("No se pudo calcular el merito de los bots: %s",
                        merito_error)
+    finally:
+        if _con_bots is not None:
+            _con_bots.close()
+    # Unidades del mérito (C-M7): `merito`/`merito_ahorro` son por EPISODIO
+    # (peso = 1 + ahorro; ahorro = (coste_mudo - coste) / coste_mudo);
+    # `merito_detectados`/`merito_eventos`/`merito_falsos_positivos` son
+    # por VENTANA (descriptivos de evaluar_veredictos); los cinco campos
+    # `merito_coste*` / `merito_episodios*` / `merito_eventos_perdidos`
+    # son por EPISODIO (coste_por_episodio). Nada se renombra ni se quita:
+    # lo que dibuja el tablero sigue igual (aditivo).
     for item in enriched:
         m = merito.get(str(item.get("bot_name") or "").lower())
         if m:
@@ -843,6 +882,11 @@ def bots() -> Dict[str, Any]:
             item["merito_detectados"] = m["detectados"]
             item["merito_eventos"] = m["eventos"]
             item["merito_falsos_positivos"] = m["falsos_positivos"]
+            item["merito_coste"] = m["coste"]
+            item["merito_coste_mudo"] = m["coste_mudo"]
+            item["merito_episodios"] = m["episodios"]
+            item["merito_episodios_falsa_alarma"] = m["episodios_falsa_alarma"]
+            item["merito_eventos_perdidos"] = m["eventos_perdidos"]
 
     # La asertividad de arriba NO SE LEE SOLA. Es aciertos/(aciertos+fallos) de
     # TBL_PESOS_BOTS, así que (a) cuenta como acierto cada «dije calma y hubo
@@ -885,6 +929,15 @@ def bots() -> Dict[str, Any]:
         }
         falsos_positivos_total = conteo.get("FALSO_POSITIVO", 0)
 
+    # C-M16: bandera de degradado (el 200 NO cambia sin GO de Elán).
+    # True cuando el núcleo (voto por mérito y/o mérito) no se pudo
+    # calcular: el tablero y el concilio la leen en vez de inferir la
+    # rotura de un 200 silencioso. `_rows` sigue devolviendo [] en
+    # fallo (fail-soft); una rotura total de la DB también pone
+    # degradado=true porque voto y mérito usan la misma conexión
+    # (C-B15) y caen los dos.
+    degradado = (not voto_meta.get("disponible")) or (merito_error is not None)
+
     return _jsonable(
         {
             "source": "TBL_PESOS_BOTS + TBL_JUEZ_AUDITORIA (notificadores)",
@@ -900,6 +953,7 @@ def bots() -> Dict[str, Any]:
                 "pudo calcular y el voto cayo al marcador."),
             "voto": voto_meta,
             "merito_error": merito_error,
+            "degradado": degradado,
             "firmas_nota": (
                 "`firmas_consolidadas` es recurrencia; `firmas_exigibles` son "
                 "las que emparejan eventos MAS que calma. Son dos cosas "
@@ -1565,10 +1619,10 @@ def telemetry() -> Dict[str, Any]:
             _scalar("SELECT MAX(timestamp_blk) FROM tbl_xray_vivo", default=None) if _table_exists("tbl_xray_vivo") else None,
             int(_scalar("SELECT COUNT(*) FROM tbl_xray_vivo", default=0) or 0) if _table_exists("tbl_xray_vivo") else 0,
             "tbl_xray_vivo.flux_max",
-            {"flux_max": _scalar("SELECT MAX(flux_max) FROM tbl_xray_vivo WHERE timestamp_blk >= datetime('now', '-24 hours')", default=None) if _table_exists("tbl_xray_vivo") else None,
-             "flux_class": ("X" if (_scalar("SELECT MAX(flux_max) FROM tbl_xray_vivo WHERE timestamp_blk >= datetime('now', '-24 hours')", default=0) or 0) >= 1e-4
-                           else "M" if (_scalar("SELECT MAX(flux_max) FROM tbl_xray_vivo WHERE timestamp_blk >= datetime('now', '-24 hours')", default=0) or 0) >= 1e-5
-                           else "C" if (_scalar("SELECT MAX(flux_max) FROM tbl_xray_vivo WHERE timestamp_blk >= datetime('now', '-24 hours')", default=0) or 0) >= 1e-6
+            {"flux_max": _scalar("SELECT MAX(flux_max) FROM tbl_xray_vivo WHERE banda='0.1-0.8nm' AND timestamp_blk >= datetime('now', '-24 hours')", default=None) if _table_exists("tbl_xray_vivo") else None,
+             "flux_class": ("X" if (_scalar("SELECT MAX(flux_max) FROM tbl_xray_vivo WHERE banda='0.1-0.8nm' AND timestamp_blk >= datetime('now', '-24 hours')", default=0) or 0) >= 1e-4
+                           else "M" if (_scalar("SELECT MAX(flux_max) FROM tbl_xray_vivo WHERE banda='0.1-0.8nm' AND timestamp_blk >= datetime('now', '-24 hours')", default=0) or 0) >= 1e-5
+                           else "C" if (_scalar("SELECT MAX(flux_max) FROM tbl_xray_vivo WHERE banda='0.1-0.8nm' AND timestamp_blk >= datetime('now', '-24 hours')", default=0) or 0) >= 1e-6
                            else "none")},
             "Fulguraciones GOES persistidas por hora desde 2026-09-17. Desde el "
             "2026-10-18 alimentan a ALFA-2 (jupiter retirado): umbral físico NOAA "
@@ -1651,7 +1705,7 @@ def telemetry_history(limit: int = Query(48, ge=1, le=168)) -> Dict[str, Any]:
     if _table_exists("tbl_xray_vivo"):
         goes_rows = _rows(
             "SELECT timestamp_blk as ts, flux_max, flux_avg, banda "
-            "FROM tbl_xray_vivo ORDER BY timestamp_blk DESC LIMIT ?",
+            "FROM tbl_xray_vivo WHERE banda='0.1-0.8nm' ORDER BY timestamp_blk DESC LIMIT ?",
             (limit,),
         )
     # Alfa-2 térmico
@@ -1826,11 +1880,10 @@ def cimatica_ahora() -> Dict[str, Any]:
         ensure_biblioteca = None
         lookup_available = False
 
-    db = DB_PATH
-    import sqlite3
-
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=8)
-    con.row_factory = sqlite3.Row
+    # C-B14: la conexión ro sale de `_repo._nueva_conexion()` (timeout 30 +
+    # busy_timeout=30000 + query_only), no de un `sqlite3.connect` propio
+    # (timeout=8). Se sigue cerrando en el `finally` de abajo.
+    con = _repo._nueva_conexion()
     try:
         n_pat = con.execute("SELECT COUNT(*) FROM tbl_cimatica_patrones").fetchone()[0] if _table_exists("tbl_cimatica_patrones") else 0
         latest_pat = None
@@ -2131,9 +2184,35 @@ def telegram_status() -> Dict[str, Any]:
     })
 
 
+# H-API-AUTH 2026-11-13: este endpoint enviaba un mensaje de Telegram
+# a cualquiera que hiciera POST, sin autenticación (la API no tiene auth
+# en ningún endpoint; este es el único que ESCRIBE hacia afuera, por
+# eso es el único que se protege aquí — el resto son GET de solo
+# lectura). Protección con token por header, fail-closed: sin
+# SENTINEL_API_TOKEN configurado en el entorno del servicio, el
+# endpoint responde 503; con token configurado, exige el header
+# X-Sentinel-Token igual al valor del entorno (comparación en tiempo
+# constante). El valor lo pone ELÁN en el entorno del servicio; NUNCA
+# va en el código ni en el repo. Hasta que lo configure, el endpoint
+# queda cerrado (503) y ningún llamador interno se rompe: no existe
+# llamador interno de /api/telegram/test en el repo. Grupo FINAL del
+# orden (dashboard al final).
+def _require_api_token(request: Request) -> None:
+    esperado = os.environ.get("SENTINEL_API_TOKEN", "").strip()
+    if not esperado:
+        raise HTTPException(
+            status_code=503,
+            detail="SENTINEL_API_TOKEN no configurado en el servicio",
+        )
+    recibido = request.headers.get("x-sentinel-token", "")
+    if not hmac.compare_digest(recibido, esperado):
+        raise HTTPException(status_code=401, detail="token inválido")
+
+
 @app.post("/api/telegram/test")
-def telegram_test(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
-    """Send a test Telegram message."""
+def telegram_test(request: Request, payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+    """Send a test Telegram message (protegido: ver _require_api_token)."""
+    _require_api_token(request)
     from sentinel_omega.infrastructure.api.telegram import send_alert
     
     message = payload.get('message', '🧪 Test desde Sentinel Omega Dashboard')
@@ -2423,7 +2502,7 @@ def _health_apis() -> Dict[str, Any]:
     if _table_exists("tbl_xray_vivo"):
         xray = _rows(
             "SELECT flux_max, flux_avg, timestamp_blk "
-            "FROM tbl_xray_vivo ORDER BY timestamp_blk DESC LIMIT 24"
+            "FROM tbl_xray_vivo WHERE banda='0.1-0.8nm' ORDER BY timestamp_blk DESC LIMIT 24"
         )
         if xray:
             edad = _edad_horas(xray[0]["timestamp_blk"])

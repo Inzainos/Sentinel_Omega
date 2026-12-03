@@ -44,13 +44,13 @@ TSUNAMI_SOURCES_URL = "https://www.ngdc.noaa.gov/hazel/hazard-service/api/v1/tsu
 @dataclass
 class TropicalCyclone:
     name: str
-    category: int
+    category: Optional[int]
     lat: float
     lon: float
-    max_wind_kt: float
-    pressure_mb: float
-    movement_dir: str
-    movement_speed_kt: float
+    max_wind_kt: Optional[float]
+    pressure_mb: Optional[float]
+    movement_dir: Optional[str]
+    movement_speed_kt: Optional[float]
     basin: str
 
 
@@ -68,13 +68,15 @@ class TsunamiEvent:
     country: str
 
 
-def _categoria_saffir_simpson(viento_kt: float) -> int:
+def _categoria_saffir_simpson(viento_kt: Optional[float]) -> Optional[int]:
     """Categoría Saffir-Simpson por viento máximo sostenido (kt).
 
     0 = depresión/tormenta tropical (<64 kt, sin categoría de huracán).
     La clasificación de CurrentStorms.json (`TS`/`HU`/…) no trae el número,
-    así que se deriva del viento, que sí viene.
+    así que se deriva del viento, que sí viene. Sin viento: categoría NULL.
     """
+    if viento_kt is None:
+        return None
     if viento_kt >= 137:
         return 5
     if viento_kt >= 113:
@@ -95,40 +97,37 @@ def _cuenca_desde_id(storm_id: str) -> str:
 
 
 @circuit("nhc")
-def fetch_active_hurricanes() -> List[TropicalCyclone]:
+def fetch_active_hurricanes() -> Optional[List[TropicalCyclone]]:
     """Fetch active tropical cyclones from NHC CurrentStorms.json.
 
     `[]` significa SIN tormentas activas (el feed responde 200 con
-    `activeStorms: []`). Un fallo de red/parseo también devuelve `[]`,
-    pero se registra como ERROR (fuente inalcanzable), nunca como
-    "no hay tormentas": esa confusión es lo que mantuvo el muro oceánico
-    ciego con el endpoint muerto anterior.
+    `activeStorms: []`). Un fallo de red/parseo devuelve `None` y se registra
+    como ERROR (fuente inalcanzable), nunca como "no hay tormentas".
     """
     try:
         resp = get_session().get(NHC_ACTIVE_URL, timeout=TIMEOUT)
         resp.raise_for_status()
         data = resp.json()
 
+        def numero_o_none(valor):
+            if valor is None or valor == "":
+                return None
+            try:
+                return float(valor)
+            except (TypeError, ValueError):
+                return None
+
         cyclones = []
         for storm in data.get("activeStorms", []) or []:
-            try:
-                viento = float(storm.get("intensity") or 0)
-            except (TypeError, ValueError):
-                viento = 0.0
-            try:
-                presion = float(storm.get("pressure") or 1013)
-            except (TypeError, ValueError):
-                presion = 1013.0
+            viento = numero_o_none(storm.get("intensity"))
+            presion = numero_o_none(storm.get("pressure"))
             try:
                 lat = float(storm.get("latitudeNumeric"))
                 lon = float(storm.get("longitudeNumeric"))
             except (TypeError, ValueError):
                 continue
-            try:
-                mov_dir = storm.get("movementDir")
-                mov_spd = float(storm.get("movementSpeed") or 0)
-            except (TypeError, ValueError):
-                mov_dir, mov_spd = "N", 0.0
+            mov_dir = storm.get("movementDir")
+            mov_spd = numero_o_none(storm.get("movementSpeed"))
 
             cyclones.append(TropicalCyclone(
                 name=str(storm.get("name") or "Unknown"),
@@ -137,7 +136,7 @@ def fetch_active_hurricanes() -> List[TropicalCyclone]:
                 lon=lon,
                 max_wind_kt=viento,
                 pressure_mb=presion,
-                movement_dir=str(mov_dir) if mov_dir is not None else "N",
+                movement_dir=str(mov_dir) if mov_dir is not None else None,
                 movement_speed_kt=mov_spd,
                 basin=_cuenca_desde_id(str(storm.get("id") or "")),
             ))
@@ -146,7 +145,7 @@ def fetch_active_hurricanes() -> List[TropicalCyclone]:
         return cyclones
     except Exception as e:
         logger.error(f"NHC fetch failed (fuente inalcanzable, NO 'sin tormentas'): {sin_credenciales(e)}")
-        return []
+        return None
 
 
 @circuit("ngdc")

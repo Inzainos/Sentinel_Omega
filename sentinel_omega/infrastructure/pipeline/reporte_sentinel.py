@@ -626,6 +626,14 @@ def reporte_general(db_path: str) -> Dict:
             conn.execute("ALTER TABLE tbl_salud_sistema ADD COLUMN asertividad_viva REAL")
         if "deltas_json" not in cols:
             conn.execute("ALTER TABLE tbl_salud_sistema ADD COLUMN deltas_json TEXT")
+        # H-SALUD 2026-11-13: faltaba `pesos_json` (la CREATE TABLE lo
+        # trae, pero la migración forward-only no lo agregaba; la tabla
+        # viva vieja lo sigue sin tener). El SELECT de abajo lo lee y el
+        # INSERT lo escribe: sin esta línea el bloque entero fallaba con
+        # WARNING y la bitácora nunca se llenaba. DBA D8 (dos escritores)
+        # sigue como seguimiento aparte.
+        if "pesos_json" not in cols:
+            conn.execute("ALTER TABLE tbl_salud_sistema ADD COLUMN pesos_json TEXT")
 
         asert_aciertos = sum(d["ACIERTO"] for d in juez_pivot.values())
         asert_resueltos = sum(d["ACIERTO"] + d["FALLO"] for d in juez_pivot.values())

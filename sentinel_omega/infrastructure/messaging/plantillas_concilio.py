@@ -128,7 +128,8 @@ def snapshot_2h(conn: sqlite3.Connection) -> Dict[str, Any]:
     try:
         row = conn.execute(
             "SELECT MAX(flux_max) FROM tbl_xray_vivo "
-            "WHERE timestamp_blk >= datetime('now','-24 hours')"
+            "WHERE banda='0.1-0.8nm' "
+            "AND timestamp_blk >= datetime('now','-24 hours')"
         ).fetchone()
         fx = float(row[0]) if row and row[0] is not None else None
         snap["goes_flux_max_24h"] = fx

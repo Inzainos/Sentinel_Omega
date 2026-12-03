@@ -159,6 +159,12 @@ def reforzar(
 # datos reales da dispersión 0.298 y deja ver lo que el paseo escondía: beta2 es
 # el único bot que le gana al silencio (11 de 37 eventos con 1 falsa alarma),
 # mientras delta, alfa2 y loki no abren la boca jamás.
+#
+# 2026-11-26 (opción B, GO Elán 00:28): el coste es por EPISODIO, no por
+# ventana (ver `coste_por_episodio` en baseline.py). Con la cuenta por
+# ventana, Delta pagaba 169 por 5 episodios de falsa alarma y quedaba en
+# 0.5324; por episodio paga 5 y queda en 1.0172, y alfa1 (12 de 29 eventos
+# distintos) queda primero con 1.3552. Ningún bot bajo 0.6.
 
 def merito_relativo(
     conn: sqlite3.Connection,
@@ -182,8 +188,19 @@ def merito_relativo(
     falsas alarmas» de alfa1 eran **8 episodios** (precisión 12,5 %, la mejor de
     los nueve) y las «11 detecciones» de beta2 eran **una**. Con esa cuenta el
     mérito castigaba al bot más preciso y premiaba al de una sola observación.
+
+    El coste, en cambio, siguió por ventana hasta el 2026-11-26: cada
+    ciclo con FP sumaba 1 y cada ciclo con fallo sumaba 10, así que una
+    alarma sostenida de 12 días costaba 169 y un evento 24. La opción B
+    (GO Elán 2026-11-26 00:28) lo pone por episodio: una racha de alarma
+    sin hueco mayor que 3 h es 1 falsa alarma, y un evento distinto
+    perdido es 1 fallo. El freno de evidencia y la precisión ya eran
+    por episodio; ahora el coste también. Los descriptivos por ventana
+    (ventanas, detectados, fallos, falsos_positivos, alarmas,
+    precisión) se conservan tal cual.
     """
     from sentinel_omega.core.precursor.baseline import (
+        coste_por_episodio,
         evaluar_episodios,
         evaluar_veredictos,
     )
@@ -209,9 +226,21 @@ def merito_relativo(
         )
         return None
     m = evaluar_veredictos(filas, sev_fallo, sev_falso_positivo)
-    if m is None or m.coste_mudo <= 0:
+    if m is None:
         return None
-    ahorro = (m.coste_mudo - m.coste_sistema) / m.coste_mudo
+    # Opción B (2026-11-26, GO Elán 00:28; spec Datos
+    # ANALISIS_DATOS_DELTA_MERITO_2026-11-26.md §3): el coste del
+    # mérito es por EPISODIO, no por ventana. Termina el fix
+    # 2026-09-25 ("la unidad es el EPISODIO"), que solo había
+    # llegado al freno de evidencia y a la precisión: una alarma
+    # sostenida contaba como decenas de falsas alarmas (Delta: 169
+    # ciclos por 5 episodios) y un evento como hasta 24 fallos.
+    # `evaluar_veredictos` sigue por ventana para Molchan y los
+    # descriptivos; el coste del mérito sale de `coste_por_episodio`.
+    ce = coste_por_episodio(filas_ts, sev_fallo, sev_falso_positivo)
+    if ce is None or ce["coste_mudo"] <= 0:
+        return None
+    ahorro = (ce["coste_mudo"] - ce["coste_sistema"]) / ce["coste_mudo"]
     # `umbral_rentable` sale de la asimetría del Juez: con omitir=10 y falsa
     # alarma=1, alarmar sale a cuenta cuando la probabilidad de evento en la
     # ventana supera 1/(10+1) = 9,1 %. `precision` es esa probabilidad medida:
@@ -226,13 +255,15 @@ def merito_relativo(
         "detectados": m.detectados,
         "fallos": m.fallos,
         "falsos_positivos": m.falsos_positivos,
-        "coste": m.coste_sistema,
-        "coste_mudo": m.coste_mudo,
+        "coste": ce["coste_sistema"],
+        "coste_mudo": ce["coste_mudo"],
         "ahorro": ahorro,
         "alarmas": m.alarmas,
         "episodios": episodios["episodios"],
         "episodios_con_evento": episodios["episodios_con_evento"],
         "eventos_distintos": episodios["eventos_distintos"],
+        "episodios_falsa_alarma": ce["episodios_falsa_alarma"],
+        "eventos_perdidos": ce["eventos_perdidos"],
         "precision_episodios": episodios["precision"],
         "precision": precision,
         "umbral_rentable": m.umbral_rentable,

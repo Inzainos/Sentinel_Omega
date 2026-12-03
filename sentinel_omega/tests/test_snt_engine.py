@@ -53,18 +53,22 @@ class TestSatellizationEngine:
         assert result.regime == DominanceRegime.EQUILIBRIUM
         assert -0.1 <= result.b <= 0.05
 
-    def test_fit_ratio_roche_radius(self):
+    def test_fit_ratio_roche_radius_unclassified(self):
+        # H02: b = 1.5 ya no es ROCHE_RADIUS — por encima de b = 1 ningún
+        # régimen se afirma (RC1 2026-10-02): se reporta b y queda sin
+        # clasificar. El exponente medido sigue siendo ≥ 1.0.
         t = np.arange(1, 51, dtype=float)
         ratio = 1.0 * np.power(t, 1.5)
         result = self.engine.fit_ratio(t, ratio)
-        assert result.regime == DominanceRegime.ROCHE_RADIUS
+        assert result.regime == DominanceRegime.UNCLASSIFIED
         assert result.b >= 1.0
 
-    def test_fit_ratio_extreme(self):
+    def test_fit_ratio_extreme_unclassified(self):
+        # H02: b = 2.5 ya no es EXTREME, por la misma razón.
         t = np.arange(1, 51, dtype=float)
         ratio = 0.5 * np.power(t, 2.5)
         result = self.engine.fit_ratio(t, ratio)
-        assert result.regime == DominanceRegime.EXTREME
+        assert result.regime == DominanceRegime.UNCLASSIFIED
         assert result.b > 2.0
 
     def test_fit_ratio_insufficient_data(self):
@@ -97,8 +101,10 @@ class TestSatellizationEngine:
         assert result.n_observations == 20
 
     def test_classify_regime_v25_boundaries(self):
-        assert self.engine._classify_regime(2.5) == DominanceRegime.EXTREME
-        assert self.engine._classify_regime(1.5) == DominanceRegime.ROCHE_RADIUS
+        # H02: por encima de b = 1, UNCLASSIFIED (las bandas ROCHE_RADIUS y
+        # EXTREME están retiradas). Las bandas bajo 1 no cambian.
+        assert self.engine._classify_regime(2.5) == DominanceRegime.UNCLASSIFIED
+        assert self.engine._classify_regime(1.5) == DominanceRegime.UNCLASSIFIED
         assert self.engine._classify_regime(0.5) == DominanceRegime.SATELLIZATION_ACTIVE
         assert self.engine._classify_regime(0.1) == DominanceRegime.SATELLIZATION_GRADUAL
         assert self.engine._classify_regime(0.0) == DominanceRegime.EQUILIBRIUM
@@ -110,14 +116,31 @@ class TestSatellizationEngine:
             np.full(15, 0.3),
             np.full(15, -0.2),
         ])
-        assert self.engine.detect_leapfrog(b_history, window=10) == True
+        assert self.engine.detect_leapfrog(b_history) == True
 
     def test_detect_leapfrog_false_insufficient_data(self):
-        assert self.engine.detect_leapfrog(np.array([0.3, -0.1]), window=10) == False
+        assert self.engine.detect_leapfrog(np.array([0.3, -0.1])) == False
 
     def test_detect_leapfrog_false_no_reversal(self):
         b_history = np.full(30, 0.3)
-        assert self.engine.detect_leapfrog(b_history, window=10) == False
+        assert self.engine.detect_leapfrog(b_history) == False
+
+    def test_detect_leapfrog_true_four_values(self):
+        # H03: el mínimo del criterio del repo — 4 valores, mitades 0.3 / -0.2.
+        b_history = np.array([0.3, 0.3, -0.2, -0.2])
+        assert self.engine.detect_leapfrog(b_history) == True
+
+    def test_detect_leapfrog_false_three_values(self):
+        # H03: con 3 valores no hay dos mitades de ≥ 2 — no se puede cruzar.
+        assert self.engine.detect_leapfrog(np.array([0.3, -0.2, -0.2])) == False
+
+    def test_detect_leapfrog_false_late_at_threshold(self):
+        # H03: el umbral tardío es estricto (< -0.1): -0.1 exacto no cruza.
+        # Con 4 valores la media de la mitad tardía es exacta (media de dos
+        # valores iguales); con 15 valores el ruido de coma flotante mueve
+        # la frontera (en la Kali, la media de quince -0.1 sale < -0.1).
+        b_history = np.array([0.3, 0.3, -0.1, -0.1])
+        assert self.engine.detect_leapfrog(b_history) == False
 
     def test_compare_triggers(self):
         rng = np.random.default_rng(42)

@@ -34,6 +34,9 @@ from sentinel_omega.core.precursor.baseline import (
 # cuatro sitios de este archivo, así que recalibrarlos no habría llegado al
 # texto: la misma familia de fallo que todo lo de hoy.
 from sentinel_omega.core.precursor.risk_calculator import RISK_THRESHOLDS as _UMB
+# F1-2 P2 (2026-11-25): la conexion de lote vive en schema; generar_reporte
+# es el otro escritor del lock de las 00:26 (ver Fase 3, seccion 1.2).
+from sentinel_omega.infrastructure.database.schema import conexion_de_lote
 
 try:
     from sentinel_omega.core.juez.juez import (
@@ -158,7 +161,9 @@ def _barra(pct: float, ancho: int = 10) -> str:
 
 
 def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
-    conn = sqlite3.connect(db_path)
+    # F1-2 P2: conexion_de_lote (busy_timeout 120 s + WAL + synchronous=NORMAL)
+    # en vez de sqlite3.connect pelado (timeout 5 s, sin PRAGMA).
+    conn = conexion_de_lote(db_path)
     ahora = datetime.now(timezone.utc)
     lineas = [
         "# 🌍 Sentinel Omega — Estado del Sistema",
@@ -204,8 +209,8 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
             "Umbrales recalibrados el 25-sep sobre 280.942 lecturas (percentiles "
             "50/90/98): los de antes dejaban el 69,8 % en amarillo y el verde "
             "era inalcanzable. "
-            "El **Muro de los 5** son cinco frentes de vigilancia "
-            "(tierra, atmósfera, océano, sol, mercados); si 3 o más se activan "
+            "El **Muro de los 4** son cuatro frentes de vigilancia "
+            "(tierra, atmósfera, océano, sol); si 3 o más se activan "
             "a la vez, distintos dominios físicos están alterados al mismo "
             "tiempo — eso casi nunca es coincidencia.",
             "",
@@ -213,9 +218,9 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
             f"|---|---|---|",
             f"| Fantasma | {emoji} **{ciclo[3]:.1f}** `{_barra(fant_pct)}` | "
             f"{ {'LOW': 'calma', 'MODERATE': 'actividad moderada', 'HIGH': 'actividad alta', 'CRITICAL': 'condiciones muy cargadas'}.get(ciclo[4], ciclo[4]) } |",
-            f"| Consenso de los 6 bots | {ciclo[1].upper()} ({ciclo[2]:.0%}) | "
+            f"| Consenso de los 8 bots | {ciclo[1].upper()} ({ciclo[2]:.0%}) | "
             f"{'los bots coinciden en que hay señal' if ciclo[1].upper() == 'ALERT' else 'sin acuerdo suficiente para alertar' if ciclo[1].upper() in ('WATCH', 'NORMAL') else 'evaluando'} |",
-            f"| Muro de los 5 frentes | {ciclo[7]}/5 activos | "
+            f"| Muro de los 4 frentes | {ciclo[7]}/4 activos | "
             f"{'🚨 **BREACH** — varios dominios alterados a la vez' if ciclo[8] else 'estable — sin convergencia crítica'} |",
             f"| Precursores detectados | {ciclo[5]} | {ciclo[6] or '—'} |",
             f"| Hora de la medición | {ts.strftime('%Y-%m-%d %H:%M')} UTC | |",
@@ -322,17 +327,17 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
             "|---|---|---|",
         ]
         filas_sem = [
-            ("🔴 ROJO", f"Muro ≥3/5 (breach) **y** Fantasma ≥{_UMB['CRITICAL']:.0f}",
+            ("🔴 ROJO", f"Muro ≥3/4 (breach) **y** Fantasma ≥{_UMB['CRITICAL']:.0f}",
              "Escalamiento interno"),
             ("🟠 NARANJA",
-             f"Muro ≥3/5 (breach) **o** (Fantasma ≥{_UMB['HIGH']:.0f} y firma ≥85%)",
+             f"Muro ≥3/4 (breach) **o** (Fantasma ≥{_UMB['HIGH']:.0f} y firma ≥85%)",
              "Revisión manual inmediata"),
             ("🟡 AMARILLO",
              f"Fantasma {_UMB['MODERATE']:.0f}–{_UMB['HIGH']:.0f} **o** firma ≥80%",
              "Vigilancia reforzada"),
             ("🔵 AZUL", f"Fantasma <{_UMB['MODERATE']:.0f} con detecciones o muros 1–2",
              "Seguimiento ampliado"),
-            ("🟢 VERDE", f"Fantasma <{_UMB['MODERATE']:.0f}, muro 0/5, sin firmas ≥80%",
+            ("🟢 VERDE", f"Fantasma <{_UMB['MODERATE']:.0f}, muro 0/4, sin firmas ≥80%",
              "Monitoreo base"),
         ]
         for nombre, regla, accion in filas_sem:
@@ -341,12 +346,12 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
         lineas += [
             "",
             f"**Nivel del corte: {nivel_sem}** — con Fantasma {f_:.1f}, "
-            f"muro {m_}/5{' (breach)' if b_ else ''} y firma máxima "
+            f"muro {m_}/4{' (breach)' if b_ else ''} y firma máxima "
             f"{f'{s_:.0%}' if mejor_sim else '—'}.",
             "",
         ]
 
-    # ── 🧱 Muro de los 5 frentes — detalle por pared ──
+    # ── 🧱 Muro de los 4 frentes — detalle por pared ──
     # Cada pared se enciende si al menos una de sus señales está activa.
     # FANTASMA (en pared SOLAR) necesita ≥28.6 (HIGH del motor, D1
     # 2026-11-12) para encenderse; el ≥15 anterior era el HIGH de V32.
@@ -372,27 +377,22 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
                 "activo": False,
                 "detalle": [],
             },
-            "FINANCIERO/SOCIAL": {
-                "señales": ["CORRELACION_FINANCIERA"],
-                "activo": False,
-                "detalle": [],
-            },
         }
 
                 # Check muro status from latest TBL_MURO_EVENTOS
         muro_row = conn.execute(
-            "SELECT wall_geofisico, wall_atmosferico, wall_oceanico, wall_solar, wall_financiero "
+            "SELECT wall_geofisico, wall_atmosferico, wall_oceanico, wall_solar "
             "FROM TBL_MURO_EVENTOS ORDER BY timestamp DESC LIMIT 1"
         ).fetchone()
 
         if muro_row:
-            muro_walls_list = ["GEOFÍSICO", "ATMOSFÉRICO", "OCEÁNICO", "SOLAR/GEOMAGNÉTICO", "FINANCIERO/SOCIAL"]
+            muro_walls_list = ["GEOFÍSICO", "ATMOSFÉRICO", "OCEÁNICO", "SOLAR/GEOMAGNÉTICO"]
             for i, wall_name in enumerate(muro_walls_list):
                 if muro_row[i]:
                     muro_walls[wall_name]["activo"] = True
                     muro_walls[wall_name]["detalle"].append(f"BD: {muro_row[i]}")
 
-        lineas += ["## 🧱 Muro de los 5 frentes — detalle", ""]
+        lineas += ["## 🧱 Muro de los 4 frentes — detalle", ""]
 
         for wall_name, info in muro_walls.items():
             estado = "✅ ACTIVO" if info["activo"] else "⬜ INACTIVO"
@@ -480,7 +480,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
                 f"{max(fmax30):.1f} | {_pctl(f_act, f30)} |"
                 if fmax30 else
                 f"| Fantasma | {f_act:.1f} | {_prom(f7)} | — | — | — |",
-                f"| Muro de los 5 | {ciclo[7]} | {_prom(m7)} | {_prom(m30)} | "
+                f"| Muro de los 4 | {ciclo[7]} | {_prom(m7)} | {_prom(m30)} | "
                 f"{max(m30) if m30 else '—'} | {_pctl(ciclo[7], m30)} |",
                 f"| Silent Trigger | {'activo' if st_act else 'inactivo'} | "
                 f"{_prom([x*100 for x in st7], 0)}% ciclos | "
@@ -639,7 +639,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
                 f"Ese es el blanco objetivo para reportes nuevos. La vara vieja "
                 f"(M4.5 en 72 h, 50 nodos, radio de 5°) es cierta casi siempre "
                 f"y no mide habilidad. El umbral del muro no se toca: el breach "
-                f"sigue en ≥3 de 5.*",
+                f"sigue en ≥3 de 4.*",
                 "",
             ]
     except sqlite3.OperationalError:
@@ -675,7 +675,8 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     try:
         goes_row = conn.execute(
             "SELECT MAX(flux_max), MAX(timestamp_blk) FROM tbl_xray_vivo "
-            "WHERE timestamp_blk >= datetime('now', '-24 hours')"
+            "WHERE banda='0.1-0.8nm' "
+            "AND timestamp_blk >= datetime('now', '-24 hours')"
         ).fetchone()
         if goes_row and goes_row[0] is not None:
             flux_max = float(goes_row[0])
@@ -842,12 +843,12 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
         try:
             dini = _dtn.strptime(ml[1], "%Y-%m-%d").date()
             dfin = _dtn.strptime(ml[2], "%Y-%m-%d").date()
-            hoy = _dtn.now(_dtn.timezone.utc).date()  # P2 2026-11-10: utcnow() deprecado
+            hoy = _dtn.now(timezone.utc).date()  # P2 2026-11-10: utcnow() deprecado
             rini = max(0, (dini - hoy).days)
             rfin = max(0, (dfin - hoy).days)
             t0 = _dtn.strptime(ml[3], "%Y-%m-%d %H:%M")
             # P2 2026-11-10: utcnow() deprecado; t0 es naive -> se compara naive-equivalente
-            transc = max(0, (_dtn.now(_dtn.timezone.utc).replace(tzinfo=None) - t0).days)
+            transc = max(0, (_dtn.now(timezone.utc).replace(tzinfo=None) - t0).days)
             clases_ml = ", ".join(_json.loads(ml[0] or "[]"))
             lineas += [
                 "## 🕐 Ventana temporal activa (muro de lags)",

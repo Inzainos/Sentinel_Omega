@@ -138,7 +138,7 @@ class TestGeodynamicPipeline:
     # hoy) y afirma `schumann_frequency is None` / actividad 3.5.
     # Los otros dos fetchers que `fetch_beta1_data` sigue llamando por
     # red — `fetch_electron_flux` (sin try/except en el pipeline) y
-    # `fetch_goes_xray` (TEC sintético) — SÍ se mockean aquí: los tests
+    # `fetch_goes_xray` (antes TEC, ya retirado) — SÍ se mockean aquí: los tests
     # no deben tocar la red (regla del fixture `_stub_red_no_mockeada`
     # de este archivo) y sin mock el test depende de NOAA para pasar.
     @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_goes_xray")
@@ -146,7 +146,7 @@ class TestGeodynamicPipeline:
     @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.compute_lunar_phase_series")
     @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_lod_series")
     @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_earthquakes")
-    @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_kp_index")
+    @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_kp_history")
     def test_beta1_data(self, mock_kp, mock_eq, mock_lod, mock_lunar,
                         mock_electron, mock_xray, test_db_schumann):
         mock_kp.return_value = _mock_kp_df()
@@ -169,12 +169,16 @@ class TestGeodynamicPipeline:
         pipe = GeodynamicPipeline()
         data = pipe.fetch_beta1_data()
         assert "kp_series" in data
-        assert len(data["kp_series"]) == 100
+        # Ítem 22 (2026-11-12): GFZ 3 h recortada a KP_SERIES_MUESTRAS (64);
+        # el mock trae 100 filas y el pipeline entrega las últimas 64.
+        assert len(data["kp_series"]) == 64
         assert "seismic_magnitudes" in data
         assert data["schumann_frequency"] is None
         assert data["schumann_activity"] == 3.5
         assert data["electron_flux"] == pytest.approx(190.0)
-        assert "tec_estimated" in data
+        assert "tec_estimated" not in data, (
+            "TEC sin sensor ni calibración no debe fabricarse desde 70/2/350"
+        )
         assert "lod_ms" in data
         assert len(data["lod_ms"]) == 90
         assert "lunar_phase" in data
@@ -246,7 +250,7 @@ class TestGeodynamicPipeline:
 
 class TestLayerRunner:
 
-    @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.GeodynamicPipeline.fetch_jupiter_data", return_value={})
+    @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.GeodynamicPipeline.fetch_space_weather_attention", return_value={})
     @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_sector_etfs")
     @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_vix")
     @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_yield_spread")
@@ -259,7 +263,7 @@ class TestLayerRunner:
     @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_schumann_resonance")
     @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_fear_greed_index")
     @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_earthquakes")
-    @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_kp_index")
+    @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_kp_history")
     @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_solar_wind")
     @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_mag_field")
     def test_geodynamic_runner(

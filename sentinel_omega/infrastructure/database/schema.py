@@ -161,9 +161,15 @@ _init_database_expanded = globals().get("init_database")
 # 15 min y tarda ~5, así que se solapa con el ciclo casi siempre.
 #
 # 120 s es el mismo presupuesto que ya usan los lotes (`entrenamiento.py`,
-# `mantenimiento.py`). Un ciclo dura ~300 s, así que esperar cabe; perder el
-# dato, no. Es la regla dura 10: un descarte silencioso esconde el fallo
-# indefinidamente.
+# `mantenimiento.py`). OJO (H-DBA1, 2026-11-13): ese razonamiento NO vale
+# para una escritura DENTRO del ciclo — el lock lo retiene la propia
+# transacción diferida del ciclo (Turno 2, launcher.py:620) casi todo el
+# ciclo, y el intento cae a mitad, así que el resto supera los 120 s
+# (prueba por tiempo: fetch 21:50:46 -> fallo 21:52:46 (+120 s exactos)
+# -> "Ciclo persistido OK" 21:52:47). Ningún timeout fijo lo resuelve de
+# forma robusta: la cura es escribir por la MISMA conexión del ciclo
+# (opción A; data_pipeline._persist_delta). Es la regla dura 10: un
+# descarte silencioso esconde el fallo indefinidamente.
 ESPERA_CANDADO_S = 120.0
 
 

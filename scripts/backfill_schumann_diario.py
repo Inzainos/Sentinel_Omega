@@ -21,7 +21,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sentinel_omega"))
 
-from sentinel_omega.core.schumann_vivo import asegurar_diario
+from sentinel_omega.core.schumann_vivo import (
+    asegurar_diario, normalizar_fuente_timestamp,
+)
 from sentinel_omega.infrastructure.api.schumann_fallback import fetch_resonanceone
 
 DB_PATH = Path(__file__).resolve().parents[1] / "sentinel_omega" / "data" / "SENTINEL_OMEGA_PRO.db"
@@ -60,7 +62,7 @@ def find_missing_dates(start_str, end_str):
     return missing
 
 
-def backfill_from_resonanceone(conn, date_str, dry_run=False):
+def backfill_from_resonanceone(conn, date_str, dry_run=False, ahora=None):
     """Try to backfill a date using ResonanceOne API.
     
     Note: ResonanceOne API only returns current data, not historical.
@@ -73,7 +75,8 @@ def backfill_from_resonanceone(conn, date_str, dry_run=False):
     # For historical backfill we'd need /api/history which doesn't exist
     # So we can only fill today or accept we can't fill historical gaps
     
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    referencia = time.time() if ahora is None else float(ahora)
+    today = time.strftime("%Y-%m-%d", time.gmtime(referencia))
     if date_str != today:
         logger.debug(f"ResonanceOne no proporciona histórico para {date_str} (solo {today})")
         return False
@@ -86,19 +89,26 @@ def backfill_from_resonanceone(conn, date_str, dry_run=False):
     freq, act, fuente, meta = fb
     
     if dry_run:
-        logger.info(f"[DRY RUN] Backfill {date_str}: actividad={act:.2f}%, fuente={fuente}, calidad={meta.get('calidad')}")
+        logger.info(f"[DRY RUN] Backfill {date_str}: actividad={act:.2f} ({meta.get('escala')}), fuente={fuente}, calidad={meta.get('calidad')}")
         return True
     
     asegurar_diario(conn)
+    escala = meta.get("escala") or "resonanceone_index"
+    fuente_timestamp, fuente_epoch = normalizar_fuente_timestamp(
+        meta.get("fuente_timestamp") or meta.get("last_schumann_at")
+    )
+    atraso = None if fuente_epoch is None else referencia - fuente_epoch
     conn.execute(
         "INSERT OR REPLACE INTO tbl_schumann_diario "
-        "(fecha, actividad, actividad_raw, frecuencia_hz, fuente, calidad, confianza, sesgo_aplicado) "
-        "VALUES (?,?,?,?,?,?,?,?)",
+        "(fecha, actividad, actividad_raw, frecuencia_hz, fuente, calidad, "
+        "confianza, sesgo_aplicado, escala, fuente_timestamp, atraso_segundos) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         (date_str, act, meta.get("schumann_index_raw"), freq, fuente,
-         meta.get("calidad"), meta.get("confidence_score"), meta.get("calibration_factor")),
+         meta.get("calidad"), meta.get("confidence_score"),
+         meta.get("calibration_factor"), escala, fuente_timestamp, atraso),
     )
     conn.commit()
-    logger.info(f"Backfill {date_str}: actividad={act:.2f}%, fuente={fuente}, calidad={meta.get('calidad')}")
+    logger.info(f"Backfill {date_str}: actividad={act:.2f} ({meta.get('escala')}), fuente={fuente}, calidad={meta.get('calidad')}")
     return True
 
 

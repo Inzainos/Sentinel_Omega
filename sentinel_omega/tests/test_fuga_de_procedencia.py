@@ -98,14 +98,15 @@ def test_la_fuga_no_crece(bot):
         f"rasgo. Mételo en BOT_FEATURES['{bot}'] y regenera las firmas.")
 
 
-@pytest.mark.parametrize("bot", sorted(FUGAS_CONOCIDAS))
-def test_las_fugas_arregladas_se_borran_de_la_lista(bot):
+def test_las_fugas_arregladas_se_borran_de_la_lista():
     """Lo contrario: si una fuga ya se arregló, hay que sacarla de aquí para que
-    la lista no mienta sobre la deuda que queda."""
-    resueltas = FUGAS_CONOCIDAS[bot] - _fugas(bot)
-    assert not resueltas, (
-        f"{bot}: {sorted(resueltas)} ya está en BOT_FEATURES --- sácalo de "
-        "FUGAS_CONOCIDAS, con el conteo que lo respalde")
+    la lista no mienta sobre la deuda que queda. Lista vacía = deuda cerrada,
+    no una parametrización vacía que pytest marcaría como skip."""
+    for bot, conocidas in FUGAS_CONOCIDAS.items():
+        resueltas = conocidas - _fugas(bot)
+        assert not resueltas, (
+            f"{bot}: {sorted(resueltas)} ya está en BOT_FEATURES --- sácalo de "
+            "FUGAS_CONOCIDAS, con el conteo que lo respalde")
 
 
 def test_los_bots_limpios_siguen_limpios():

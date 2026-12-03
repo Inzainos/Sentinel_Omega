@@ -59,7 +59,12 @@ if [ ! -f deploy/.env ]; then
     echo ""
 fi
 
-# Units de usuario que corren en vivo (instaladas en $USER_UNIT_DIR)
+# Units de usuario que instala este script (BOOTSTRAP INICIAL — F-B-11).
+# NO es el inventario vivo completo (65 units: 44 service + 21 timer a
+# 2026-11-26): son las 5 units núcleo que levanta una instalación nueva;
+# el resto (MNT, timers, experto, Concilio...) se instala por sus propios
+# medios y vive en ~/.config/systemd/user/. No ampliar esta lista a mano:
+# se desincronizaría otra vez; si hace falta, generarla desde el vivo.
 USER_UNITS=(
     sentinel-omega.service
     sentinel-omega-watchdog.service

@@ -244,7 +244,7 @@ class TestIntegrarEventoBiblioteca:
 
     @patch("sentinel_omega.core.firmas.signature_engine.extraer_features_ventana")
     def test_integra_por_evento_y_es_idempotente(self, mock_extraer):
-        """El evento M4.5+ integra las figuras de SU víspera: n_eventos+1
+        """El evento M5.5+ integra las figuras de SU víspera: n_eventos+1
         por evento y figura. Correr OTRA VEZ el mismo epoch no infla
         (guarda de tbl_cimatica_bib_eventos)."""
         bc._CONSULTA_CACHE.clear()
@@ -262,7 +262,7 @@ class TestIntegrarEventoBiblioteca:
         )
         conn.commit()
 
-        ev = [{"epoch": _epoch("2020-02-01 12:00:00"), "magnitude": 5.0}]
+        ev = [{"epoch": _epoch("2020-02-01 12:00:00"), "magnitude": 5.6}]
         # secuencia de producción (verificacion.py): retroetiquetar PRIMERO
         # (etiqueta las figuras de la víspera), luego integrar
         from sentinel_omega.core.firmas.cimatica import (
@@ -299,7 +299,7 @@ class TestIntegrarEventoBiblioteca:
         )
         conn.commit()
 
-        ev = [{"epoch": _epoch("2020-02-01 12:00:00"), "magnitude": 5.0}]
+        ev = [{"epoch": _epoch("2020-02-01 12:00:00"), "magnitude": 5.6}]
         from sentinel_omega.core.firmas.cimatica import (
             retroetiquetar_patrones,
         )

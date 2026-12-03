@@ -293,13 +293,22 @@ def retroetiquetar_patrones(
     """
     from datetime import datetime, timezone
 
+    # D2 (2026-11-12): el piso de evento es MIN_MAGNITUD_FIRMA (5.5) y la
+    # clase es la de _event_class — el int(mag) colisionaba M5.2 (SISMO_M5_low)
+    # con el SISMO_M5 exigible (5.5+). Import local: mismo patron que
+    # entrenar_cimatica (evita el ciclo con el pipeline).
+    from sentinel_omega.infrastructure.pipeline.entrenamiento import (
+        MIN_MAGNITUD_FIRMA,
+        _event_class,
+    )
+
     etiquetados = 0
     for ev in eventos:
         epoch = ev.get("epoch")
         mag = ev.get("magnitude") or 0.0
-        if epoch is None or mag < 4.5:
+        if epoch is None or mag < MIN_MAGNITUD_FIRMA:
             continue
-        clase = f"SISMO_M{int(mag)}" if mag < 7 else "SISMO_M7"
+        clase = _event_class(mag)
         ini = datetime.fromtimestamp(
             epoch - ventana_h * 3600, tz=timezone.utc
         ).strftime("%Y-%m-%d %H:%M:%S")

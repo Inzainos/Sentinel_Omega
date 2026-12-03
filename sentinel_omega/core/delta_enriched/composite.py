@@ -341,6 +341,18 @@ def _regime_label(
     dominant_equity: Optional[DeltaSignal],
     geo: Optional[GeophysicalContext],
 ) -> str:
+    """Etiqueta de régimen del composite — vocabulario PROPIO de Sentinel,
+    no del repo SNT (H05/C-B1: se documenta la divergencia en vez de
+    cambiarla):
+      ALT_SEASON      : crypto en shadow_leapfrog
+      BTC_DOMINANCE   : crypto en hub_dominates
+      SECTOR_BREAKOUT : equity en shadow_leapfrog
+      INDEX_LAG       : equity con b ≤ −0.1 sin leapfrog (el umbral ≤ −0.1 es
+                        el mismo que el de shadow_leapfrog en delta_engine)
+      GEOSTORM        : tormenta geomagnética activa
+      SCHUMANN_SHIFT  : anomalía Schumann
+    Sin ninguna → "EQUILIBRIUM" (etiqueta propia del composite; no es el
+    `direction` "balanced" de DeltaSignal)."""
     parts: List[str] = []
     if dominant_crypto:
         if dominant_crypto.direction == "shadow_leapfrog":
@@ -350,7 +362,7 @@ def _regime_label(
     if dominant_equity:
         if dominant_equity.direction == "shadow_leapfrog":
             parts.append("SECTOR_BREAKOUT")
-        elif dominant_equity.b < -0.1:
+        elif dominant_equity.b <= -0.1:
             parts.append("INDEX_LAG")
     if geo:
         if geo.storm_active:

@@ -9,7 +9,7 @@ VETO power: no alert without cross-family validation.
 Hierarchy:
   - Padre validates SNT Families against 30-year history
   - Omega provides spatial/cosmic corroboration
-  - Loki provides Bayesian probability collapse (Final Act)
+  - Loki lifts confidence only on Carrington resonance (26–29 days)
 
 Corroboration (was \"Schumann correlation\", renamed 2026-10-10):
   The schumann_cymatics FAMILY (beta1 OR beta2) must be active for ALERT.

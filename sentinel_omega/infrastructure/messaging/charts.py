@@ -89,3 +89,100 @@ def precursores_tabla_png(filas: List[Dict]):
     except Exception as e:
         logger.warning(f"precursores_tabla fail: {e}")
         return None
+
+
+# ── Cimática dinámica (lógica V1, decisión de Elán 2026-11-13 ~02:01) ──────────
+# Generador V1: Sentinel_Orchestrator_Jobs.py::_generar_imagen_cimatica
+# (Drive carpeta "v1"). Integrado actualizado/optimizado en los reportes:
+# el pie lleva el TONO medido (familia de tono_actual()), NO una frecuencia —
+# no hay Hz vivo (schumann_hz NULL 3,298/3,298). La geometría usa 7.83 como
+# CONSTANTE FIJA DE DISEÑO (fundamental Schumann), documentada como tal:
+# NO es una lectura viva (anti-P1).
+CIMATICA_DINAMICA_F_HZ = 7.83  # constante de diseño, no lectura viva
+CIMATICA_DINAMICA_SEED = 42  # figura de reporte reproducible
+CIMATICA_DINAMICA_SIZE = 600
+CIMATICA_DINAMICA_PANEL = 120
+
+
+def _colores_cimatica_por_lag(lag_horas: float):
+    """(color_base, color_texto) en BGR por lag: >=60 verde, >=36 amarillo,
+    si no rojo. Misma regla de color del V1 (lag 72 verde / 48 amarillo /
+    24 rojo de las imágenes de Elán)."""
+    if lag_horas >= 60:
+        return (0, 255, 0), (0, 220, 0)
+    if lag_horas >= 36:
+        return (0, 255, 255), (0, 220, 220)
+    return (0, 0, 255), (0, 0, 220)
+
+
+def _pie_cimatica_dinamica(familia: str, lag_horas: float, zona: str, frecuencia: float):
+    """Las 4 líneas del pie, en el orden exacto del diseño (§1.3)."""
+    return (
+        "SENTINEL OMEGA | CIMATICA DINAMICA",
+        f"Tono: {familia} | Lag: {lag_horas:.0f}h",
+        f"Zona: {zona[:45]}",
+        f"Indice Precursor: {frecuencia:.4f}",
+    )
+
+
+def cimatica_dinamica(familia: str, lag_horas: float, zona: str, frecuencia: float):
+    """Figura Chladni 600x720 del patrón top, para el reporte (lógica V1).
+
+    familia: familia del tono medido (tono_actual()["tono"]).
+    lag_horas: horas desde la ultima_vez del patrón (define el color).
+    zona: nombre del nodo o "GLOBAL". frecuencia: frecuencia del patrón top.
+    Guarda en CHARTS_DIR como cimatica_dinamica_{timestamp}.png.
+    Falla con log (no tragado); retorna la ruta o None.
+    """
+    if not familia:
+        logger.warning("cimatica_dinamica fail: sin familia de tono")
+        return None
+    try:
+        import time
+        import numpy as np
+        import cv2
+    except Exception as e:
+        logger.warning(f"cimatica_dinamica fail: sin numpy/cv2: {e}")
+        return None
+    try:
+        size = CIMATICA_DINAMICA_SIZE
+        n = max(2.0, CIMATICA_DINAMICA_F_HZ / 2.0)
+        m = max(1.0, CIMATICA_DINAMICA_F_HZ / 3.2)
+        x = np.linspace(0, 1, size)
+        y = np.linspace(0, 1, size)
+        X, Y = np.meshgrid(x, y)
+        Z = np.abs(
+            np.sin(n * np.pi * X) * np.sin(m * np.pi * Y)
+            + np.sin(m * np.pi * X) * np.sin(n * np.pi * Y)
+        )
+        zmax = float(Z.max())
+        if zmax <= 0:
+            logger.warning("cimatica_dinamica fail: campo degenerado (max 0)")
+            return None
+        Z_norm = (Z / zmax * 255).astype(np.uint8)
+        color_base, color_text = _colores_cimatica_por_lag(lag_horas)
+        img = np.zeros((size + CIMATICA_DINAMICA_PANEL, size, 3), dtype=np.uint8)
+        rng = np.random.default_rng(CIMATICA_DINAMICA_SEED)
+        ruido = (rng.random((size, size)) * (float(frecuencia) * 10)).astype(np.uint8)
+        for c_idx in range(3):
+            capa = (Z_norm * (color_base[c_idx] / 255.0)).astype(np.uint8)
+            if color_base[c_idx] > 0:
+                capa = cv2.add(capa, ruido)
+            img[:size, :, c_idx] = capa
+        panel_y = size + 5
+        cv2.rectangle(img, (0, size), (size, size + CIMATICA_DINAMICA_PANEL), (15, 15, 15), -1)
+        cv2.line(img, (0, size), (size, size), color_base, 2)
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        for i, texto in enumerate(_pie_cimatica_dinamica(familia, lag_horas, zona, frecuencia)):
+            cv2.putText(img, texto, (10, panel_y + 20 + 25 * i), font,
+                        0.55 if i == 0 else 0.45,
+                        color_text if i == 0 else (200, 200, 200), 1)
+        ts = int(time.time())
+        ruta = CHARTS_DIR / f"cimatica_dinamica_{ts}.png"
+        if not cv2.imwrite(str(ruta), img):
+            logger.warning("cimatica_dinamica fail: cv2.imwrite devolvió False")
+            return None
+        return ruta
+    except Exception as e:
+        logger.warning(f"cimatica_dinamica fail: {e}")
+        return None

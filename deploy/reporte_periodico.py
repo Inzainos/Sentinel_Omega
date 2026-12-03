@@ -1,10 +1,10 @@
 """
 Reportes periódicos de Sentinel Omega — comparativo diario, semanal y mensual.
 
-Uso (lo agenda Roy Vigilante):
+Uso (lo agenda rutinas_locales.sh, timer cada 15 min):
   python deploy/reporte_periodico.py --comparativo   # 12pm/12am MX: hoy vs ayer
   python deploy/reporte_periodico.py --semanal       # domingo 12:15 MX
-  python deploy/reporte_periodico.py --mensual       # fin de mes 12:30 MX
+  python deploy/reporte_periodico.py --mensual       # día 1 del mes, 0 h MX (cubre el mes recién terminado)
 
 Cada reporte:
   - Se escribe en estado/ (versionado por el vigilante).
@@ -245,6 +245,9 @@ def _seccion_cobertura_schumann(conn) -> list:
 
 
 # Glosario común: hace el reporte legible para cualquiera, no solo para el operador.
+# P-CV-1 (2026-11-13): el muro financiero se retiró con D11 (2026-11-12):
+# son 4 paredes, no 5. El glosario va al pie del comparativo, del semanal
+# y del mensual (lineas += ["", GLOSARIO]): un solo literal, tres salidas.
 GLOSARIO = f"""## ℹ️ Cómo leer este reporte
 
 - **Fantasma** — índice de *riesgo cósmico* (TITAN V32). **No es un sismo**: mide la
@@ -252,9 +255,8 @@ GLOSARIO = f"""## ℹ️ Cómo leer este reporte
   Schumann, presión y más. Escala del MOTOR (D1 2026-11-12, percentiles
   50/90/98): **LOW <11.5** (calma) · **MODERATE 11.5–28.6** (atención)
   · **HIGH 28.6–77.7** (avisar) · **CRITICAL ≥77.7** (protocolo).
-- **Muro de los 5 Eventos** — cinco "paredes" de correlación (geofísica, atmosférica,
-  oceánica, solar/geomagnética y financiera). Hay *breach* cuando **3 o más** se
-  activan a la vez.
+- **Muro de los 4** — cuatro "paredes" de correlación (geofísica, atmosférica,
+  oceánica y solar/geomagnética). Hay *breach* cuando **3 o más** se activan a la vez.
 - **Asertividad viva** — de las predicciones ya verificadas contra la realidad (USGS),
   qué porcentaje resultó **ACIERTO**. El conteo impreso conserva la `ventana_h`
   almacenada en cada fila; no es todavía un filtro de **M>={BLANCO_REPORTE_MAGNITUD:.1f}
@@ -480,10 +482,15 @@ def comparativo(conn) -> tuple:
         return d.get(k) if d else None
 
     # GOES X-ray (Alfa-2 solar) — últimas 24 h
+    cim_goes = ""  # M2: default ANTES del try; si la ventana 24 h esta vacia,
+    # goes_row=(None, None) no asigna y no hay excepcion -> el 'if cim_goes:'
+    # de abajo levantaba UnboundLocalError. Con el default, ventana vacia
+    # simplemente no agrega seccion (variante Datos: renderizar 'SIN DATO').
     try:
         goes_row = conn.execute(
             "SELECT MAX(flux_max), MAX(timestamp_blk) FROM tbl_xray_vivo "
-            "WHERE timestamp_blk >= datetime('now', '-24 hours')"
+            "WHERE banda='0.1-0.8nm' "
+            "AND timestamp_blk >= datetime('now', '-24 hours')"
         ).fetchone()
         if goes_row and goes_row[0] is not None:
             flux_max = float(goes_row[0])
@@ -626,7 +633,8 @@ def _resumen_rango(conn, n_dias, titulo, archivo, prefijo_grafica):
     try:
         goes_row = conn.execute(
             "SELECT MAX(flux_max), MAX(timestamp_blk) FROM tbl_xray_vivo "
-            "WHERE timestamp_blk >= datetime('now', '-24 hours')"
+            "WHERE banda='0.1-0.8nm' "
+            "AND timestamp_blk >= datetime('now', '-24 hours')"
         ).fetchone()
         if goes_row and goes_row[0] is not None:
             flux_max = float(goes_row[0])
@@ -718,11 +726,88 @@ def _texto_telegram(lineas: list) -> str:
     return txt.strip()[:3900]
 
 
-def _enviar_telegram(lineas: list, adjuntos: list, ruta_md: Path) -> bool:
+def _patron_top_cimatica(conn):
+    """El patrón top del reporte (diseño §2): frecuencia >= 2, el más
+    consistente, desempatado por el más reciente. None si no hay."""
+    try:
+        return conn.execute(
+            "SELECT patron_id, clave, ambito, id_nodo, event_class, frecuencia, ultima_vez "
+            "FROM tbl_cimatica_patrones WHERE frecuencia >= 2 "
+            "ORDER BY frecuencia DESC, ultima_vez DESC LIMIT 1"
+        ).fetchone()
+    except Exception as e:
+        print(f"Cimática dinámica: no se pudo leer el patrón top: {e}")
+        return None
+
+
+def _zona_patron(conn, ambito, id_nodo):
+    """Nombre del nodo o GLOBAL (diseño §1.3). Sin resolver: NODO {id}."""
+    if ambito != "nodo":
+        return "GLOBAL"
+    try:
+        row = conn.execute(
+            "SELECT nombre FROM TBL_NODOS_TOPOLOGIA WHERE node_id = ?",
+            (id_nodo,),
+        ).fetchone()
+    except Exception:
+        row = None
+    if row and row[0]:
+        return str(row[0])
+    return f"NODO {id_nodo}"
+
+
+def _figura_cimatica_dinamica(conn):
+    """Genera la figura Chladni del patrón top para el reporte (diseño §§1-2).
+
+    Devuelve la ruta o None (sin patrón, sin tono o fallo: visible en el log
+    del reporte; el reporte sigue sin la figura).
+    """
+    patron = _patron_top_cimatica(conn)
+    if patron is None:
+        print("Cimática dinámica: sin patrón con frecuencia >= 2 — sin figura")
+        return None
+    _pid, clave, ambito, id_nodo, _ec, frecuencia, ultima_vez = patron
+    try:
+        from sentinel_omega.core.firmas.cimatica_espectral import tono_actual
+        tono = tono_actual(conn)
+    except Exception as e:
+        print(f"Cimática dinámica: tono_actual ilegible: {e}")
+        return None
+    if not tono or not tono.get("tono"):
+        print("Cimática dinámica: sin tono medido — sin figura")
+        return None
+    try:
+        ultima = datetime.strptime(str(ultima_vez), "%Y-%m-%d %H:%M:%S").replace(
+            tzinfo=timezone.utc
+        )
+    except Exception:
+        print(f"Cimática dinámica: ultima_vez ilegible ({ultima_vez!r}) — sin figura")
+        return None
+    # ultima_vez se escribe con datetime('now') de SQLite = UTC (cimatica.py:144).
+    ahora = datetime.now(timezone.utc)
+    lag = max(0.0, (ahora - ultima).total_seconds() / 3600.0)
+    zona = _zona_patron(conn, ambito, id_nodo)
+    try:
+        from sentinel_omega.infrastructure.messaging.charts import cimatica_dinamica
+        ruta = cimatica_dinamica(str(tono["tono"]), lag, zona, float(frecuencia))
+    except Exception as e:
+        print(f"Cimática dinámica: generación falló: {e}")
+        return None
+    if ruta is None:
+        print("Cimática dinámica: cimatica_dinamica devolvió None — sin figura")
+        return None
+    print(f"Cimática dinámica: figura {ruta} (patrón {clave}, tono {tono['tono']}, lag {lag:.1f}h)")
+    return ruta
+
+
+def _enviar_telegram(lineas: list, adjuntos: list, ruta_md: Path, conn=None) -> bool:
     """Envía el reporte a Telegram: resumen + gráficas + el .md como documento.
 
     Fail-soft: sin TELEGRAM_BOT_TOKEN/CHAT_ID no envía (las funciones retornan
     False). Respeta SENTINEL_DRY_RUN para las fotos.
+    conn (opcional): si se pasa, adjunta además la figura de cimática dinámica
+    del patrón top (diseño §3); sin conn, sin patrón o sin tono, el reporte
+    sigue sin ella.
     """
     try:
         from sentinel_omega.infrastructure.api.telegram import (
@@ -737,6 +822,13 @@ def _enviar_telegram(lineas: list, adjuntos: list, ruta_md: Path) -> bool:
             send_photo(str(img), caption=Path(img).stem)
         except Exception:
             pass
+    if conn is not None:
+        fig = _figura_cimatica_dinamica(conn)
+        if fig is not None:
+            try:
+                send_photo(str(fig), caption=Path(fig).stem)
+            except Exception:
+                pass
     try:
         send_document(str(ruta_md), caption=ruta_md.stem)
     except Exception:
@@ -774,7 +866,7 @@ def main():
     print(f"Reporte generado: {ruta}")
 
     if not args.no_telegram:
-        _enviar_telegram(lineas, adj, ruta)
+        _enviar_telegram(lineas, adj, ruta, conn)
     else:
         print("Telegram: deshabilitado (--no-telegram)")
 

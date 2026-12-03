@@ -1,8 +1,11 @@
 """
 Despacho de reportes y alertas por Telegram (vía Consenso Vigilante).
 
-El correo ha sido eliminado; todo pasa por Telegram usando el vigilante
+Nombre histórico (F-A-5): este archivo se llamó siempre `enviar_correos.py`,
+pero el correo ha sido eliminado; todo pasa por Telegram usando el vigilante
 de consenso (hourly digest + immediate pages para eventos sin precedentes).
+Se conserva el nombre para no romper a su llamador (`rutinas_locales.sh:70`)
+ni al test `test_cadencia_digesto.py`.
 
 Credenciales: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID en el .env.
 """

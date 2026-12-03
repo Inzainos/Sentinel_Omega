@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # Rutinas locales de Sentinel Omega — corre vía systemd timer cada 15 min.
 #
-# Replica en hora local (el servidor ya está en America/Mexico_City, sin
-# conversión UTC) los mismos ritmos de .github/workflows/roy-vigilante.yml,
-# para que ESTE servidor también mantenga estado/ actualizado sin depender
-# de que Roy Vigilante corra en GitHub Actions ni de disparos manuales.
+# Ritmos en hora local (el servidor ya está en America/Mexico_City, sin
+# conversión UTC). Antes replicaban .github/workflows/roy-vigilante.yml;
+# ese workflow está DESHABILITADO (D6, 2026-11-12) y estos ritmos son ahora
+# la única fuente: el servidor mantiene estado/ actualizado sin depender
+# de GitHub Actions ni de disparos manuales.
 #
-# NO incluye --disciplina/--barrido: esos flags pasan por el PID-check de
-# launcher.py y chocan con el servicio systemd `sentinel-omega` (que corre
-# 24/7) — quedan como paso manual documentado en README (§ Ambientes) hasta
-# que se decida automatizar el stop/restart del servicio para correrlos.
+# NO incluye --disciplina/--barrido AQUÍ: esos flags corren por su propio
+# timer (`sentinel-omega-mantenimiento.timer`, 00:45) — NO son paso manual
+# (F-B-9: el encabezado anterior decía que quedaban como paso manual, y era
+# falso). Pasan por el PID-check de launcher.py y chocan con el servicio
+# systemd `sentinel-omega` (que corre 24/7) — por eso no van en este script
+# de 15 min, sino en el mantenimiento de las 00:45.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 VENV=".venv/bin/python"

@@ -99,6 +99,25 @@ def detectar_tests(subset: bool = False) -> List[Dict]:
     }]
 
 
+def _clave_journal(linea: str) -> str:
+    """Clave de agrupado de una linea de journal: sin timestamp ni host.
+
+    A9 2026-11-13: el regex anterior solo quitaba timestamps ISO
+    (2026-11-12 22:00:18), pero `journalctl --user` emite formato syslog
+    (Nov 12 22:00:18 X-Deamon ...), asi que dos errores identicos en
+    minutos distintos nunca compartian clave y el umbral >=3 solo se
+    alcanzaba con 3 errores en el MISMO minuto. Lo mismo con el PID:
+    cada corrida es un proceso distinto, asi que sin quitar [48213] dos
+    tracebacks identicos tampoco agrupaban. Ahora se quitan ambas formas
+    de timestamp, el host y el PID (medido en vivo 2026-11-13 ~00:47:
+    dos lineas 'Nov 13 00:15:00 X-Deamon systemd[460]: ...').
+    """
+    clave = re.sub(r"^\w{3} +\d{1,2} \d{2}:\d{2}:\d{2} \S+ ", "", linea)
+    clave = re.sub(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \S+ ", "", clave)
+    clave = re.sub(r"\[\d+\]", "[]", clave)
+    return clave[:80]
+
+
 def detectar_journal(minutos: int = 30) -> List[Dict]:
     """ERROR/CRITICAL/Traceback en el journal con umbral de repetición."""
     desde = f"-{minutos}min"
@@ -113,7 +132,7 @@ def detectar_journal(minutos: int = 30) -> List[Dict]:
     # agrupar por patrón (sin timestamps/PIDs)
     patrones: Dict[str, int] = {}
     for l in lineas:
-        clave = re.sub(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", "", l)[:80]
+        clave = _clave_journal(l)
         patrones[clave] = patrones.get(clave, 0) + 1
     repetidos = {k: v for k, v in patrones.items() if v >= 3}
     if not repetidos:
@@ -123,6 +142,48 @@ def detectar_journal(minutos: int = 30) -> List[Dict]:
         "detalle": "\n".join(f"[{v}x] {k}" for k, v in sorted(repetidos.items())[:6]),
         "severidad": "AMARILLO" if max(repetidos.values()) < 10 else "ROJO",
         "contexto": f"patrones de error repetidos en los últimos {minutos} min",
+    }]
+
+
+# A9 2026-11-13: firmas de crash de los generadores de reportes. El umbral
+# generico (>=3 en 30 min) nunca ve los crashes M1 (1 cada 2 h) ni M2
+# (1 cada 12 h): un solo traceback de estos scripts ya es ROJO porque deja
+# un reporte congelado. Se busca en 6 h la pareja (frame del script +
+# excepcion conocida) porque en el journal cada linea del traceback es una
+# entrada aparte: la linea 'File ... generar_reporte.py' no trae el
+# 'AttributeError' y viceversa.
+FIRMAS_CRASH_REPORTES = (
+    "generar_reporte.py",
+    "reporte_periodico.py",
+)
+EXCEPCIONES_CRASH_REPORTES = ("AttributeError", "UnboundLocalError")
+
+
+def detectar_crash_reportes() -> List[Dict]:
+    """Un traceback de generar_reporte/reporte_periodico en 6 h (umbral 1)."""
+    r = subprocess.run(
+        ["journalctl", "--user", "--since", "-6h", "--no-pager", "-p", "err"],
+        capture_output=True, text=True, timeout=60)
+    lineas = r.stdout.splitlines()
+    hallados = []
+    for script in FIRMAS_CRASH_REPORTES:
+        frames = [l for l in lineas if script in l]
+        if not frames:
+            continue
+        excs = [l for l in lineas
+                if any(e in l for e in EXCEPCIONES_CRASH_REPORTES)]
+        if excs:
+            hallados.append(
+                f"{script}: {len(frames)} frame(s) + "
+                f"{excs[-1].strip()[:100]}")
+    if not hallados:
+        return []
+    return [{
+        "tipo": "journal",
+        "detalle": "\n".join(hallados),
+        "severidad": "ROJO",
+        "contexto": "crash de generador de reportes en las ultimas 6 h "
+                    "(umbral 1: un solo traceback ya congela el reporte)",
     }]
 
 
@@ -181,27 +242,56 @@ def _rebuild_en_curso() -> bool:
     return False
 
 
+# A9 2026-11-13: cobertura de servicios. Antes solo se miraban 3 unidades;
+# los dashboards, los timers de mantenimiento/retrain/autofix y el
+# rebuild-watch quedaban fuera (un dashboard caido no lo veia nadie).
+# Dos niveles: CRITICOS (launcher, watchdog, rutinas) => ROJO; EXTENDIDOS
+# (dashboards + timers) => AMARILLO. Solo unidades con is-active valido:
+# NO van oneshots (mantenimiento.service, barrido, disciplina, scheduler)
+# ni units deshabilitadas por diseno (eskdalemuir-procesa.timer,
+# scheduler.service) ni la descarga Eskdalemuir (oneshot de larga duracion:
+# is-active no es senal valida; su salud es el tamano del zip).
+# Estados medidos en vivo 2026-11-13 ~00:47: los 4 dashboards active,
+# los 5 timers active+enabled; eskdalemuir-procesa.timer disabled,
+# scheduler.service disabled, descarga activating (en curso).
+SERVICIOS_CRITICOS = ["sentinel-omega.service",
+                      "sentinel-omega-watchdog.service",
+                      "sentinel-omega-rutinas.timer"]
+SERVICIOS_EXTENDIDOS = ["sentinel-omega-dashboard-api.service",
+                        "sentinel-omega-dashboard-dash.service",
+                        "sentinel-omega-dashboard-web.service",
+                        "sentinel-omega-dashboard.service",
+                        "sentinel-omega-mantenimiento.timer",
+                        "sentinel-omega-onnx-retrain.timer",
+                        "sentinel-omega-autofix.timer",
+                        "sentinel-omega-autofix-full.timer",
+                        "sentinel-omega-rebuild-watch.timer"]
+
+
 def detectar_servicios() -> List[Dict]:
     """Servicios caídos o reiniciando en bucle (salvo durante un rebuild)."""
     if _rebuild_en_curso():
         logger.info("servicios: rebuild en curso, se esperan abajo")
         return []
-    servicios = ["sentinel-omega.service", "sentinel-omega-watchdog.service",
-                 "sentinel-omega-rutinas.timer"]
-    problemas = []
-    for s in servicios:
-        r = subprocess.run(["systemctl", "--user", "is-active", s],
-                           capture_output=True, text=True)
-        if r.stdout.strip() != "active":
-            problemas.append(f"{s}: {r.stdout.strip()}")
-    if not problemas:
-        return []
-    return [{
-        "tipo": "servicios",
-        "detalle": "\n".join(problemas),
-        "severidad": "ROJO",
-        "contexto": "servicios de Sentinel no activos",
-    }]
+    issues = []
+    for grupo, severidad in ((SERVICIOS_CRITICOS, "ROJO"),
+                             (SERVICIOS_EXTENDIDOS, "AMARILLO")):
+        problemas = []
+        for s in grupo:
+            r = subprocess.run(["systemctl", "--user", "is-active", s],
+                               capture_output=True, text=True)
+            if r.stdout.strip() != "active":
+                problemas.append(f"{s}: {r.stdout.strip()}")
+        if problemas:
+            issues.append({
+                "tipo": "servicios",
+                "detalle": "\n".join(problemas),
+                "severidad": severidad,
+                "contexto": ("servicios criticos de Sentinel no activos"
+                             if severidad == "ROJO" else
+                             "servicios extendidos de Sentinel no activos"),
+            })
+    return issues
 
 
 def detectar_db() -> List[Dict]:
@@ -334,7 +424,8 @@ def intentar_fix_deterministico(issue: Dict) -> Optional[str]:
 def detectar_todo(subset: bool = False) -> List[Dict]:
     """Todas las fuentes. Devuelve la lista de issues encontrados."""
     issues = []
-    for detector in (detectar_servicios, detectar_db, detectar_journal):
+    for detector in (detectar_servicios, detectar_db, detectar_journal,
+                    detectar_crash_reportes):
         try:
             issues.extend(detector())
         except Exception as e:

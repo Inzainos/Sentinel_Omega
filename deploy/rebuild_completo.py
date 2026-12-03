@@ -3,10 +3,13 @@
 Rebuild completo y autónomo de Sentinel Omega — corre solo, deja el reporte.
 
 Hace TODA la chamba de una corrida en orden, sin intervención:
-  1. Para cualquier launcher activo (PID).
-  2. VACÍA la memoria aprendida (firmas, pesos, correlaciones, orden, sesgo,
-     lags, secuencias, cimática) — se conserva la fase 'viva' del Juez
-     (append-only) y TODO el backcast crudo.
+  1. Para el launcher: stop del servicio systemd (+ watchdog, que lo
+     re-levanta) y kill del PID como respaldo (A8).
+  2. Respaldo verificado de la DB con timestamp (C-M15) y LUEGO VACÍA la
+     memoria aprendida (firmas, pesos, correlaciones, orden, sesgo, lags,
+     secuencias, cimática) — se conserva la fase 'viva' del Juez
+     (append-only) y TODO el backcast crudo. Si el respaldo falla o no se
+     verifica, el wipe NO corre y el rebuild aborta.
   3. init_database → aplica migración 1NF (eventos_json→hija, muestreo),
      índices (incl. el compuesto), tablas nuevas y vistas.
   4. TUNING previo: ANALYZE + PRAGMA optimize (planner al día tras los
@@ -30,7 +33,9 @@ Diseñado para correr en background y sobrevivir solo:
 """
 
 import argparse
+import hashlib
 import logging
+import shutil
 import sqlite3
 import sys
 import time
@@ -49,6 +54,11 @@ logger = logging.getLogger("rebuild")
 DB = str(RAIZ / "sentinel_omega" / "data" / "SENTINEL_OMEGA_PRO.db")
 PID = RAIZ / "sentinel_omega" / "data" / "sentinel_omega.pid"
 REPORTE_OUT = RAIZ / "estado" / "REPORTE_REBUILD.md"
+
+# Respaldo previo al wipe (C-M15): copia con timestamp de la DB, verificada
+# antes de borrar nada. Regla permanente de Elán: verificar → respaldar →
+# verificar respaldo → GO → borrar.
+RESPALDOS_DIR = RAIZ / "respaldos-rebuild"
 
 # Memoria aprendida a vaciar (se reconstruye desde cero). NUNCA se toca la
 # fase 'viva' del Juez ni el backcast crudo.
@@ -91,6 +101,25 @@ def _paso(nombre, fn):
 
 
 def parar_launcher():
+    # A8 2026-11-13: matar solo el PID NO basta. El launcher corre bajo
+    # systemd con Restart=always (10 s; verificado: systemctl --user show
+    # sentinel-omega.service -> Restart=always) y ADEMAS el watchdog lo
+    # re-levanta cada 60 s si lo ve inactivo (network_watchdog.py:60-61,
+    # WATCHDOG_RESTORE_UNITS incluye sentinel-omega; CHECK_INTERVAL_S=60).
+    # Sin parar ambos, systemd o el watchdog reinician el launcher en
+    # medio del wipe. Orden: watchdog primero (si no, re-levanta el
+    # launcher entre los dos stops), luego el launcher. Todo fail-soft:
+    # si no hay systemd o el servicio no existe, sigue el kill del PID
+    # (caso nohup manual). vigilar_rebuild.sh vuelve a arrancar ambos
+    # al final del rebuild.
+    import subprocess
+    for svc in ("sentinel-omega-watchdog.service",
+                "sentinel-omega.service"):
+        try:
+            subprocess.run(["systemctl", "--user", "stop", svc],
+                           check=False, capture_output=True, timeout=60)
+        except Exception:
+            pass
     if PID.exists():
         try:
             import os
@@ -115,6 +144,97 @@ def vaciar_memoria():
     conn.commit()
     conn.close()
     return borradas
+
+
+def respaldar_memoria():
+    """Copia con timestamp de la DB ANTES del wipe, y la verifica.
+
+    Regla permanente de Elán (verificar → respaldar → verificar respaldo
+    → GO → borrar): si el respaldo falla o no se verifica, levanta
+    RuntimeError y el wipe NO corre — main() aborta antes de vaciar
+    (ver respaldo_o_abortar).
+
+    El launcher ya está parado (parar_launcher corre antes), así que la DB
+    no tiene escritores; el checkpoint WAL se fuerza aquí para que la copia
+    incluya todo lo confirmado. El wipe solo toca tablas de esta DB, así
+    que una copia del archivo la cubre entera.
+    """
+    if not Path(DB).exists():
+        raise RuntimeError(f"respaldo imposible: no existe la DB {DB}")
+    # 1. Checkpoint WAL: lo confirmado pasa al archivo principal. Si otro
+    # proceso tiene la DB abierta, el checkpoint queda ocupado (busy) y el
+    # respaldo no es seguro: se niega en vez de copiar a medias.
+    conn = sqlite3.connect(DB)
+    try:
+        ocupado, _log, _chk = conn.execute(
+            "PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if ocupado:
+            raise RuntimeError(
+                "checkpoint WAL ocupado: otro proceso tiene la DB abierta; "
+                "el respaldo no es seguro")
+        conn.commit()
+    finally:
+        conn.close()
+    # 2. Copiar con timestamp (UTC, al segundo).
+    RESPALDOS_DIR.mkdir(parents=True, exist_ok=True)
+    marca = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    destino = RESPALDOS_DIR / f"SENTINEL_OMEGA_PRO_{marca}.db"
+    if destino.exists():
+        raise RuntimeError(f"respaldo imposible: ya existe {destino}")
+    shutil.copy2(DB, destino)
+    # 3. Verificar: presencia + tamaño + integridad + contenido (conteos
+    # de cada tabla que el wipe va a vaciar, leídos de la COPIA).
+    if not destino.exists():
+        raise RuntimeError(f"respaldo no apareció: {destino}")
+    tam_origen = Path(DB).stat().st_size
+    tam_copia = destino.stat().st_size
+    if tam_copia != tam_origen:
+        raise RuntimeError(
+            f"respaldo con tamaño distinto: origen {tam_origen} B, "
+            f"copia {tam_copia} B ({destino})")
+    copia = sqlite3.connect(f"file:{destino}?mode=ro", uri=True)
+    try:
+        integ = copia.execute("PRAGMA integrity_check").fetchone()[0]
+        if integ != "ok":
+            raise RuntimeError(
+                f"respaldo con integridad {integ!r}: {destino}")
+        conteos = {}
+        for nombre, _sql in WIPE:
+            tabla = nombre.split("(")[0]
+            try:
+                conteos[tabla] = copia.execute(
+                    f"SELECT COUNT(*) FROM {tabla}").fetchone()[0]
+            except sqlite3.OperationalError:
+                conteos[tabla] = "n/a"
+    finally:
+        copia.close()
+    # 4. Huella sha256 de la copia (recibo).
+    h = hashlib.sha256()
+    with open(destino, "rb") as f:
+        for bloque in iter(lambda: f.read(1 << 20), b""):
+            h.update(bloque)
+    sha = h.hexdigest()
+    logger.info("Respaldo verificado: %s (%d B, sha256 %s…, integridad ok)",
+                destino, tam_copia, sha[:16])
+    return {"respaldo": str(destino), "bytes": tam_copia, "sha256": sha,
+            "integridad": "ok", "conteos": conteos}
+
+
+def respaldo_o_abortar():
+    """Paso de respaldo con puerta: si no se verifica, aborta (SystemExit).
+
+    El wipe NUNCA corre sin respaldo verificado. Se registra como paso en
+    el resumen (sale en REPORTE_REBUILD.md) y, si falla, el rebuild se
+    detiene aquí mismo.
+    """
+    _paso("Respaldar memoria aprendida", respaldar_memoria)
+    if not resumen["pasos"][-1]["ok"]:
+        logger.error(
+            "Respaldo NO verificado: el wipe NO corre; abortando el "
+            "rebuild (regla verificar → respaldar → verificar respaldo "
+            "→ GO → borrar)")
+        raise SystemExit(1)
+    return resumen["pasos"][-1]["detalle"]
 
 
 def inicializar():
@@ -170,9 +290,21 @@ def disciplina_y_barrido():
 
 def generar_reportes():
     import subprocess
+    # A8 2026-11-13: check=False tragaba el crash de generar_reporte.py
+    # (M1, AttributeError cada 2 h) en silencio y el rebuild se marcaba
+    # OK. Ahora cada script corre con check=True y los fallos se juntan:
+    # los dos reportes se intentan siempre y el paso falla (visible como
+    # [X] en el log del rebuild, via _paso) si alguno cae.
+    fallos = []
     for script in ("generar_reporte.py", "reporte_ejecutivo.py"):
-        subprocess.run([sys.executable, str(RAIZ / "deploy" / script)],
-                       check=False)
+        try:
+            subprocess.run([sys.executable, str(RAIZ / "deploy" / script)],
+                           check=True)
+        except subprocess.CalledProcessError as e:
+            fallos.append(f"{script}: exit {e.returncode}")
+    if fallos:
+        raise RuntimeError("generar_reportes con fallos: "
+                           + "; ".join(fallos))
     return "REPORTE.md + REPORTE_EJECUTIVO.md"
 
 
@@ -342,6 +474,7 @@ def main():
 
     _paso("Parar launcher", parar_launcher)
     if not args.no_wipe:
+        respaldo_o_abortar()
         _paso("Vaciar memoria aprendida", vaciar_memoria)
     _paso("init_database (migración + índices + vistas)", inicializar)
     _paso("Tuning previo (ANALYZE + optimize)", lambda: tuning(vacuum=False))

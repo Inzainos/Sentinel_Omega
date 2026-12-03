@@ -41,15 +41,18 @@ def api_mod(tmp_path_factory):
     conn.execute("INSERT INTO TBL_CICLOS VALUES (1700000000.0)")
     conn.commit()
     conn.close()
+    previo_db = os.environ.get("SENTINEL_DB")
     os.environ["SENTINEL_DB"] = str(db_path)
     import importlib
     import sentinel_omega.infrastructure.dashboard.api as api
     importlib.reload(api)
     yield api, db_path
-    # Restaurar: sin SENTINEL_DB, el módulo vuelve a su DB por defecto, para
-    # no contaminar a los tests que importen api después (p. ej.
-    # test_precursor.py, que corre después en orden alfabético).
-    del os.environ["SENTINEL_DB"]
+    # Restaurar el valor anterior, no borrarlo: otros tests ya tienen su DB
+    # sandbox asignada y borrarla los devolvería a producción.
+    if previo_db is None:
+        os.environ.pop("SENTINEL_DB", None)
+    else:
+        os.environ["SENTINEL_DB"] = previo_db
     importlib.reload(api)
 
 

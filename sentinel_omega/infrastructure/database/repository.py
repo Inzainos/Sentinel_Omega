@@ -157,17 +157,18 @@ class SentinelRepository:
         fantasma: float = 0.0,
         nivel_riesgo: str = "LOW",
         timestamp: Optional[float] = None,
+        escala_version: str = "motor",  # D1 2026-11-12: escala con la que se escribio nivel_riesgo
     ) -> int:
         ts = timestamp or time.time()
         cur = self._execute(
             """INSERT INTO TBL_PRECURSORES_COSMICOS
             (timestamp, bz_nT, viento_km_s, protones, kp, lod_ms,
              schumann_hz, schumann_activity, fase_lunar,
-             presion_hpa, fantasma, nivel_riesgo)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+             presion_hpa, fantasma, nivel_riesgo, escala_version)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (ts, bz, viento, protones, kp, lod_ms,
              schumann_hz, schumann_activity, fase_lunar,
-             presion_hpa, fantasma, nivel_riesgo),
+             presion_hpa, fantasma, nivel_riesgo, escala_version),
         )
         self._commit()
         return cur.lastrowid
@@ -400,17 +401,18 @@ class SentinelRepository:
         muro_breach: bool = False,
         alerts_dispatched: int = 0,
         timestamp: Optional[float] = None,
+        escala_version: str = "motor",  # D1 2026-11-12: escala con la que se escribio nivel_riesgo
     ) -> int:
         ts = timestamp or time.time()
         types_json = json.dumps(precursor_types or [])
         cur = self._execute(
             """INSERT INTO TBL_CICLOS
             (timestamp, geo_signal, geo_confidence, geo_consensus,
-             fantasma, nivel_riesgo, precursors_count, precursor_types,
+             fantasma, nivel_riesgo, escala_version, precursors_count, precursor_types,
              muro_walls_active, muro_breach, alerts_dispatched)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (ts, geo_signal, geo_confidence, int(geo_consensus),
-             fantasma, nivel_riesgo, precursors_count, types_json,
+             fantasma, nivel_riesgo, escala_version, precursors_count, types_json,
              muro_walls_active, int(muro_breach), alerts_dispatched),
         )
         self._commit()
@@ -639,6 +641,73 @@ class SentinelRepository:
             for r in rows
         ]
 
+    # ── H-STREAMLIT (2026-11-13): los 3 métodos que dashboard/app.py
+    # ya llamaba (render_cimatica y _render_fantasma_timeline_plotly)
+    # y que no existían en el repo: la pestaña de Cimática del
+    # Streamlit caía en AttributeError. Solo se implementan (no se
+    # quita nada). Las consultas siguen la forma que ya usan
+    # plantillas_concilio.py (cimatica_total/top y serie_fantasma) y
+    # la DDL de tbl_cimatica_patrones / TBL_CICLOS del schema v11.
+    # Sin tabla (DB vieja o sin entrenar_cimatica), devuelven el
+    # vacío que app.py ya sabe mostrar ("Sin patrones aun" /
+    # "Sin historial fantasma") en vez de reventar. Grupo FINAL del
+    # orden (dashboard al final).
+
+    def cimatica_stats(self) -> Dict[str, Any]:
+        try:
+            total = self._execute(
+                "SELECT COUNT(*) FROM tbl_cimatica_patrones"
+            ).fetchone()[0]
+            consistentes = self._execute(
+                "SELECT COUNT(*) FROM tbl_cimatica_patrones WHERE frecuencia >= 3"
+            ).fetchone()[0]
+            por_clase = [
+                {"event_class": r[0], "n": r[1]}
+                for r in self._execute(
+                    "SELECT event_class, COUNT(*) FROM tbl_cimatica_patrones "
+                    "GROUP BY event_class ORDER BY COUNT(*) DESC"
+                ).fetchall()
+            ]
+        except sqlite3.Error:
+            return {"total": 0, "consistentes": 0, "por_clase": []}
+        return {
+            "total": total,
+            "consistentes": consistentes,
+            "por_clase": por_clase,
+        }
+
+    def cimatica_top_patrones(self, limit: int = 20) -> List[Dict]:
+        try:
+            rows = self._execute(
+                """SELECT patron_id, clave, frecuencia, event_class, ambito,
+                          id_nodo, ultima_vez
+                   FROM tbl_cimatica_patrones
+                   ORDER BY frecuencia DESC, ultima_vez DESC LIMIT ?""",
+                (limit,),
+            ).fetchall()
+        except sqlite3.Error:
+            return []
+        return [
+            {"patron_id": r[0], "clave": r[1], "frecuencia": r[2],
+             "event_class": r[3], "ambito": r[4], "id_nodo": r[5],
+             "ultima_vez": r[6]}
+            for r in rows
+        ]
+
+    def fantasma_timeline(self, limit: int = 50) -> List[Dict]:
+        try:
+            rows = self._execute(
+                """SELECT timestamp, fantasma, nivel_riesgo FROM TBL_CICLOS
+                   ORDER BY id DESC LIMIT ?""",
+                (limit,),
+            ).fetchall()
+        except sqlite3.Error:
+            return []
+        return [
+            {"ts": r[0], "fantasma": r[1], "nivel": r[2]}
+            for r in rows
+        ]
+
     # ── v5: Cobertura Satelital alfa2 ────────────────────────────────
 
     def insert_cobertura_satelital(
@@ -723,6 +792,36 @@ class SentinelRepository:
         self._commit()
         return self._conn.total_changes - antes
 
+    def _asegurar_tbl_delta_cross(self) -> None:
+        """Crea tbl_delta_cross si no existe; agrega trends_stress/spy_close
+        si faltan (migracion forward-only H06 (3), idempotente). No toca
+        ninguna columna existente."""
+        if getattr(self._local, "delta_cross_ok", False):
+            return
+        self._execute(
+            "CREATE TABLE IF NOT EXISTS tbl_delta_cross ("
+            " timestamp_blk TEXT PRIMARY KEY,"
+            " cross_coupling REAL DEFAULT 0.0,"
+            " geomagnetic_coupling REAL DEFAULT 0.0,"
+            " schumann_coupling REAL DEFAULT 0.0,"
+            " sentiment_coupling REAL DEFAULT 0.0,"
+            " composite_score REAL DEFAULT 0.0,"
+            " regime_label TEXT DEFAULT '',"
+            " confidence REAL DEFAULT 0.0,"
+            " data_completeness REAL DEFAULT 0.0,"
+            " geo_kp_max_3d REAL,"
+            " geo_storm_active INTEGER DEFAULT 0,"
+            " geo_schumann_deviation REAL,"
+            " trends_stress REAL,"
+            " spy_close REAL)"
+        )
+        _cols = self._col_names("tbl_delta_cross")
+        for _col in ("trends_stress", "spy_close"):
+            if _col not in _cols:
+                self._execute(f"ALTER TABLE tbl_delta_cross ADD COLUMN {_col} REAL")
+        self._commit()
+        self._local.delta_cross_ok = True
+
     def insert_delta_cross(
         self,
         timestamp_blk: str,
@@ -737,8 +836,11 @@ class SentinelRepository:
         geo_kp_max_3d: float = None,
         geo_storm_active: int = 0,
         geo_schumann_deviation: float = None,
+        trends_stress: float = None,
+        spy_close: float = None,
     ) -> None:
         """Persiste el resultado delta_enriched de un ciclo."""
+        self._asegurar_tbl_delta_cross()
         # 2026-09-10: refuse completeness==0 OR all-coupling-zero junk / fake EQUILIBRIUM
         try:
             _comp = float(data_completeness or 0.0)
@@ -770,15 +872,17 @@ class SentinelRepository:
             "(timestamp_blk, cross_coupling, geomagnetic_coupling, "
             " schumann_coupling, sentiment_coupling, composite_score, "
             " regime_label, confidence, data_completeness, "
-            " geo_kp_max_3d, geo_storm_active, geo_schumann_deviation) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            " geo_kp_max_3d, geo_storm_active, geo_schumann_deviation, "
+            " trends_stress, spy_close) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (timestamp_blk, _couplings[0], _couplings[1],
              _couplings[2], _finito_o_none(sentiment_coupling),
              _finito_o_none(composite_score),
              regime_label, _finito_o_none(confidence),
              _finito_o_none(data_completeness),
              _finito_o_none(geo_kp_max_3d), geo_storm_active,
-             _finito_o_none(geo_schumann_deviation)),
+             _finito_o_none(geo_schumann_deviation),
+             _finito_o_none(trends_stress), _finito_o_none(spy_close)),
         )
         self._commit()
 

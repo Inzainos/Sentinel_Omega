@@ -149,20 +149,6 @@ function EspacioFirmasVisualization({
   exigibleN: number;
   consolidadaN: number;
 }): JSX.Element {
-  const _xSpan = (xRange.max - xRange.min) || 1;
-  const _ySpan = (yRange.max - yRange.min) || 1;
-
-  const _VBW = 640;
-  const _VBH = 400;
-  const _ML = 56, _MR = 16, _MB = 42, _MT = 8;
-  const _plotW = _VBW - 56 - 16;
-  const _plotH = _VBH - 8 - 42;
-
-  const _xDe = (v: number) => 56 + ((v - (xRange?.min ?? 0)) / ((xRange?.max ?? 1) - (xRange?.min ?? 0) || 1)) * (640 - 56 - 16);
-  const _yDe = (v: number) => 8 + 400 - 8 - 42 - ((v - (yRange?.min ?? 0)) / ((yRange?.max ?? 1) - (yRange?.min ?? 0) || 1)) * (400 - 8 - 42);
-
-  const _umbralRadio = Math.min(640 - 56 - 16, 400 - 8 - 42) * 0.06;
-
   const exigibleFirmas = firmasConCoords.filter((f) => f.exigible === 1);
 
   return (
@@ -439,17 +425,11 @@ export function EspacioFirmasTab() {
     return <SinDatos titulo="Proyectando espacio de firmas…" />;
   }
 
-  const _payload = firmas.data as Record<string, any> | null;
-
-  // Check for empty data state
-  const _showEmpty = !firmas.data?.present || !firmas.data?.firmas || firmas.data?.firmas.length === 0;
-
   // All hooks called unconditionally at top level
   const [xRange, setXRange] = useState<{ min: number; max: number } | null>(null);
   const [yRange, setYRange] = useState<{ min: number; max: number } | null>(null);
 
   const firmasRaw = (firmas.data as Record<string, any>)?.firmas || [];
-  const _featureKeys: string[] = (firmas.data as Record<string, any>)?.feature_keys || [];
 
   const matrix: number[][] = useMemo(() =>
     firmasRaw.map((f: { features?: number[] }) => (f.features || []).map(Number)), [firmasRaw]);
@@ -485,10 +465,8 @@ export function EspacioFirmasTab() {
       y: number | null;
     }> = [];
 
-    const _projectedSafe = projected.length > 0 ? projected : [[0, 0]];
     for (let i = 0; i < firmasData.length; i++) {
       const f = firmasData[i];
-      const _proj = i < projected.length ? projected[i] : [0, 0];
       out.push({
         firma_id: f.firma_id,
         bot_name: f.bot_name,

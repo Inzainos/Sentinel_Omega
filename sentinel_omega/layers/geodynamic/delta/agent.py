@@ -88,8 +88,12 @@ class DeltaAgent(BaseAgent):
         if self._fear_greed is not None:
             if self._fear_greed < 20:
                 score += 0.4
+            # F-DELTA-4 (2026-11-13): la codicia extrema pesa lo mismo que
+            # el miedo extremo (0.4): antes 0.3 quedaba por debajo del
+            # umbral WATCH 0.35 que el propio comentario promete para
+            # "al menos UNA fuente extrema".
             elif self._fear_greed > 80:
-                score += 0.3
+                score += 0.4
         if self._vix is not None:
             if self._vix > 35:
                 score += 0.4
@@ -148,7 +152,7 @@ class DeltaAgent(BaseAgent):
         # día se les encuentra una distribución calibrada, haya con qué.
         #
         # Umbrales sobre fear_score (0-1, suma de fuentes extremas medidas):
-        #   0,35 = al menos UNA fuente extrema (FGI<20, VIX>35…)  -> WATCH
+        #   0,35 = al menos UNA fuente extrema (FGI<20, FGI>80, VIX>35…)  -> WATCH
         #   0,60 = al menos una y media (extrema + curva invertida) -> WATCH fuerte (techo)
         combined = fear_score
 
@@ -166,11 +170,15 @@ class DeltaAgent(BaseAgent):
         # el compuesto y sus entradas para ver si es calma real o señal rota.
         logger.info(
             "DELTA diag: combined=%.3f fear=%.3f vix=%s spread=%s | "
-            "umbral WATCH fuerte(>0.6) moderado(>0.35)",
+            "umbral WATCH fuerte(>=0.6) moderado(>0.35)",
             combined, fear_score, _n(self._vix, 1), _n(self._yield_spread, 2),
         )
 
-        if combined > 0.6:
+        # F-DELTA-4 (2026-11-13): `>= 0.6`, no `> 0.6`: FGI<20 (0.4) +
+        # spread<0 (0.2) = 0.6 exacto es un WATCH fuerte, no un borde que
+        # se cae. Mismo patrón que el FGI=20.0 del scanner: los bordes
+        # estaban mal puestos.
+        if combined >= 0.6:
             reasons = []
             if fear_score > 0.5:
                 reasons.append(f"market fear ({fear_score:.2f})")
@@ -191,7 +199,7 @@ class DeltaAgent(BaseAgent):
             # línea siguiente emitía ALERT. Tres fuentes no concordaban:
             #
             #   este comentario        -> «nunca un voto de ALERT sísmico»
-            #   layer_runners.py:303   -> SIN_ALERTA = {"delta"}
+            #   infrastructure/pipeline/layer_runners.py:664 -> SIN_ALERTA = {"delta"}
             #   CLAUDE.md              -> «ALERT si combined>0.6»
             #
             # Y el tope de `SIN_ALERTA` sólo capa la rama ONNX
@@ -202,7 +210,7 @@ class DeltaAgent(BaseAgent):
             # de reconocimiento son del arnés de entrenamiento, que registra
             # `alert` para los OCHO bots al reproducir eventos conocidos.
             #
-            # La confianza se conserva: un estrés fuerte (combined > 0,6) sigue
+            # La confianza se conserva: un estrés fuerte (combined >= 0,6) sigue
             # valiendo más que el WATCH moderado de abajo, y esa diferencia es
             # información que el Padre usa.
             return self.emit_signal(

@@ -50,6 +50,8 @@ export function PrincipalTab() {
   }
 
   const data = ov.data
+  // M7/D11: denominador de la API (total_walls); 4 es el fallback.
+  const muroTotal = Number(data?.muro?.total_walls ?? 4)
   const risk = Object.entries(data?.risk_distribution || {}).map(([name, value]) => ({
     name,
     value: Number(value),
@@ -125,7 +127,7 @@ export function PrincipalTab() {
         </div>
         <div className="space-y-3">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-muted">MURO</h4>
-          <div className="text-3xl font-bold text-foreground">{Number(data?.muro?.walls_active ?? 0)} / 5</div>
+          <div className="text-3xl font-bold text-foreground">{Number(data?.muro?.walls_active ?? 0)} / {muroTotal}</div>
           <div className="text-xs text-muted">{data?.muro?.muro_breach ? "BREACH: 3+ paredes activas" : "sin rotura"}</div>
         </div>
         <KpiCard
@@ -156,7 +158,7 @@ export function PrincipalTab() {
 
       <Caption>
         LOW &gt;5 calma - MODERATE 5-15 atencion - HIGH 15-30 avisar - CRITICAL &ge;30 protocolo. El Muro se rompe con 3
-        de 5 paredes.
+        de {muroTotal} paredes.
       </Caption>
 
       <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
@@ -177,7 +179,7 @@ export function PrincipalTab() {
           )}
         </div>
         <div className="space-y-4">
-          <h4 className="text-sm font-medium">Muro de los 5 (ultimos 40 ciclos)</h4>
+          <h4 className="text-sm font-medium">Muro de los {muroTotal} (ultimos 40 ciclos)</h4>
           <MuroChart
             data={cyc.data || []}
             height={160}

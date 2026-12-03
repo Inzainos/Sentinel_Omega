@@ -104,11 +104,15 @@ class AssertivityTracker:
     def _euclidean_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
         return np.sqrt((lat1 - lat2) ** 2 + (lon1 - lon2) ** 2)
 
-    def validate(self, min_magnitude: float = 4.5) -> AssertivityResult:
+    def validate(self, min_magnitude: float = 5.5) -> AssertivityResult:
         """
         Validate all pending predictions against ingested seismic events.
         A prediction is a HIT if any event M>=min_magnitude occurred within
         radius_degrees of the predicted location within the evaluation window.
+
+        D2 (2026-11-12, decision B de Elan): el piso por defecto es 5.5 —
+        la definicion de evento es 5.5 tambien en la evaluacion Molchan.
+        El llamador puede pasar otro umbral explicito.
         """
         filtered_events = [
             e for e in self._events
@@ -184,9 +188,11 @@ class AssertivityTracker:
         return result
 
     def validate_with_baseline(
-        self, min_magnitude: float = 4.5
+        self, min_magnitude: float = 5.5
     ) -> Tuple[AssertivityResult, BaselineResult]:
         """Valida y compara contra el modelo nulo alertar-siempre (Molchan).
+
+        D2 (2026-11-12): piso por defecto 5.5 (ver validate).
 
         La ganancia (hit_rate / tasa_base) es la métrica honesta: un hit-rate
         alto en una zona que tiembla cada 72 h no es habilidad. Ganancia <= 1
@@ -222,7 +228,7 @@ class AssertivityTracker:
             f"<b>ASSERTIVITY REPORT</b>\n\n"
             f"Window: <code>{result.evaluation_window_days}d</code>\n"
             f"Predictions: <code>{result.total_predictions}</code>\n"
-            f"Events (M≥4.5): <code>{result.total_events}</code>\n\n"
+            f"Events (M≥5.5): <code>{result.total_events}</code>\n\n"
             f"Hits: <code>{result.hits}</code> ({result.hit_rate:.0%})\n"
             f"Misses: <code>{result.misses}</code> ({result.miss_rate:.0%})\n"
             f"False Alarms: <code>{result.false_alarms}</code> ({result.false_alarm_rate:.0%})"

@@ -423,10 +423,10 @@ export function BarraVeredictos({
 /* Muro                                                                       */
 /* ========================================================================== */
 
-/** Las 5 paredes como segmentos discretos. Un 2/5 debe verse como 2 de 5. */
+/** Las paredes como segmentos discretos (D11: 4, retirado el financiero). Un 2/4 debe verse como 2 de 4. */
 export function SegmentosMuro({
   activos,
-  total = 5,
+  total = 4,
   breach,
 }: {
   activos: number | null | undefined;

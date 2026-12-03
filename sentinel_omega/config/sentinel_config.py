@@ -119,10 +119,10 @@ class JuezConfig:
 
 @dataclass
 class ONNXConfig:
-    """ONNX Models Configuration"""
-    enabled: bool = True
+    """ONNX deshabilitado por compuerta; nunca sustituirlo por mocks."""
+    enabled: bool = False
     models_dir: str = "sentinel_omega/models"
-    fallback_to_mock: bool = True  # Use mock models if real ones not found
+    fallback_to_mock: bool = False
     use_gpu: bool = field(default_factory=lambda: os.environ.get("ONNX_USE_GPU", "true").lower() == "true")
 
 

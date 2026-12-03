@@ -161,6 +161,17 @@ class TestBeta1MeasuredSchumann:
         assert signal.data["correlacion_TL"] is not None
         assert -1.0 <= signal.data["correlacion_TL"] <= 1.0
 
+    def test_figura_sin_luna_ni_lod_conserva_nulls(self):
+        agent = Beta1Agent()
+        agent.ingest({"kp_series": np.ones(56)})
+        figura = agent._generate_cymatic_figure()
+        assert figura["lunar_phase"] is None
+        assert figura["earth_rotation"] is None
+        tl = agent._compute_tl_features()
+        assert tl["fase_luna"] is None
+        assert tl["rotacion_tierra"] is None
+        assert tl["estado_TL"] is None
+
     def test_no_signal_without_kp(self):
         agent = Beta1Agent()
         agent.ingest({"schumann_frequency": 8.0, "schumann_activity": 100.0})
@@ -174,7 +185,11 @@ class TestBeta1MeasuredSchumann:
         agent = Beta1Agent()
         agent.ingest({"kp_series": np.ones(10)})
         assert not agent.health_check()
+        # Ítem 18 (2026-11-12): la ventana FFT es 56 muestras (7 días);
+        # 48 muestras (la ventana vieja de 6 días) ya NO bastan.
         agent.ingest({"kp_series": np.ones(48)})
+        assert not agent.health_check()
+        agent.ingest({"kp_series": np.ones(56)})
         assert agent.health_check()
 
 

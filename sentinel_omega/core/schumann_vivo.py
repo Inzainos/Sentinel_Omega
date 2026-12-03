@@ -23,7 +23,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
@@ -35,6 +35,7 @@ _COLUMNAS_NUEVAS = (
     ("en_vivo", "INTEGER DEFAULT 1"),
     ("ultimo_vivo_ts", "TEXT"),
     ("atraso_horas", "REAL"),
+    ("escala", "TEXT"),
 )
 
 
@@ -90,8 +91,10 @@ def es_senal_muerta(hz: Any, act: Any) -> bool:
     «frecuencia» — que era justamente la fabricada. El hz ya no decide si hay
     señal; solo la actividad.
     """
-    act_f = _as_float(act)
-    return act_f is None or act_f == 0.0
+    hz_f, act_f = _as_float(hz), _as_float(act)
+    # El placeholder histórico era (7.83, 0.0). Tras retirar Hz, (None, 0.0)
+    # puede ser una medición válida y no debe reactivar fallback/LOCF.
+    return act_f is None or (hz_f is not None and act_f == 0.0)
 
 
 def _horas_entre(desde: str, hasta: str) -> float:
@@ -105,6 +108,7 @@ def registrar(
     hz: Any,
     act: Any,
     ahora: Optional[float] = None,
+    escala: str = "wpc_tomsk_pct",
 ) -> Dict[str, Any]:
     """Guarda la lectura de este ciclo, o el arrastre marcado si no hay señal.
 
@@ -123,9 +127,9 @@ def registrar(
         conn.execute(
             f"INSERT OR REPLACE INTO {TABLA} "
             "(timestamp_blk, schumann_hz, schumann_activity, creada_at, "
-            " en_vivo, ultimo_vivo_ts, atraso_horas) "
-            "VALUES (?,?,?,datetime('now'),1,?,0)",
-            (ts_blk, hz_f, act_f, ts_blk),
+            " en_vivo, ultimo_vivo_ts, atraso_horas, escala) "
+            "VALUES (?,?,?,datetime('now'),1,?,0,?)",
+            (ts_blk, hz_f, act_f, ts_blk, escala),
         )
         conn.commit()
         return {"estado": "en_vivo", "timestamp_blk": ts_blk,
@@ -133,9 +137,10 @@ def registrar(
                 "en_vivo": 1, "ultimo_vivo_ts": ts_blk, "atraso_horas": 0.0}
 
     ult = conn.execute(
-        f"SELECT schumann_hz, schumann_activity, timestamp_blk FROM {TABLA} "
+        f"SELECT schumann_hz, schumann_activity, timestamp_blk, "
+        f"COALESCE(escala, 'wpc_tomsk_pct') FROM {TABLA} "
         "WHERE COALESCE(en_vivo,1)=1 "
-        "AND schumann_activity IS NOT NULL AND schumann_activity != 0 "
+        "AND schumann_activity IS NOT NULL "
         "AND timestamp_blk <= ? "
         "ORDER BY timestamp_blk DESC LIMIT 1",
         (ts_blk,),
@@ -146,7 +151,9 @@ def registrar(
                 "en_vivo": 0, "ultimo_vivo_ts": None, "atraso_horas": None}
 
     # u_hz puede ser None (lecturas en vivo post-retiro): se arrastra tal cual.
-    u_hz, u_act, u_ts = _as_float(ult[0]), float(ult[1]), ult[2]
+    u_hz, u_act, u_ts, u_escala = (
+        _as_float(ult[0]), float(ult[1]), ult[2], ult[3],
+    )
     if u_ts[:13] == ts_blk[:13]:
         # Ya hay lectura real de esta misma hora (un ciclo anterior): se queda.
         return {"estado": "en_vivo", "timestamp_blk": ts_blk,
@@ -158,15 +165,16 @@ def registrar(
     conn.execute(
         f"INSERT INTO {TABLA} "
         "(timestamp_blk, schumann_hz, schumann_activity, creada_at, "
-        " en_vivo, ultimo_vivo_ts, atraso_horas) "
-        "VALUES (?,?,?,datetime('now'),0,?,?) "
+        " en_vivo, ultimo_vivo_ts, atraso_horas, escala) "
+        "VALUES (?,?,?,datetime('now'),0,?,?,?) "
         "ON CONFLICT(timestamp_blk) DO UPDATE SET "
         " schumann_hz=excluded.schumann_hz, "
         " schumann_activity=excluded.schumann_activity, "
         " ultimo_vivo_ts=excluded.ultimo_vivo_ts, "
-        " atraso_horas=excluded.atraso_horas "
+        " atraso_horas=excluded.atraso_horas, "
+        " escala=excluded.escala "
         "WHERE COALESCE(en_vivo,1)=0",
-        (ts_blk, u_hz, u_act, u_ts, atraso),
+        (ts_blk, u_hz, u_act, u_ts, atraso, u_escala),
     )
     conn.commit()
     return {"estado": "arrastrado", "timestamp_blk": ts_blk,
@@ -214,6 +222,32 @@ def estado_actual(conn: sqlite3.Connection) -> Dict[str, Any]:
 # registrado como la medición del día con su fuente.
 
 TABLA_DIARIO = "tbl_schumann_diario"
+MAX_ATRASO_EVENTO_S = 86400.0
+
+
+def normalizar_fuente_timestamp(valor: Any) -> tuple[Optional[str], Optional[float]]:
+    """Devuelve timestamp ISO UTC y epoch sin inventar zona horaria."""
+    if valor is None:
+        return None, None
+    if isinstance(valor, datetime):
+        dt = valor
+    else:
+        texto = str(valor).strip()
+        if not texto:
+            return None, None
+        dt = datetime.fromisoformat(texto.replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        raise ValueError("fuente_timestamp debe incluir zona horaria")
+    dt = dt.astimezone(timezone.utc)
+    return dt.isoformat().replace("+00:00", "Z"), dt.timestamp()
+
+
+def _procedencia_blk(timestamp_blk: Optional[str]) -> tuple[Optional[str], Optional[float]]:
+    """Los bloques SQLite del sistema son UTC por contrato de esquema."""
+    if not timestamp_blk:
+        return None, None
+    dt = datetime.strptime(timestamp_blk, FMT_BLK).replace(tzinfo=timezone.utc)
+    return dt.isoformat().replace("+00:00", "Z"), dt.timestamp()
 
 
 def asegurar_diario(conn: sqlite3.Connection) -> None:
@@ -227,6 +261,14 @@ def asegurar_diario(conn: sqlite3.Connection) -> None:
         "calidad TEXT, "
         "confianza REAL, "
         "sesgo_aplicado REAL, "
+        "escala TEXT, "
+        "fuente_timestamp TEXT, "
+        "atraso_segundos REAL, "
+        "cuarentena_motivo TEXT, "
+        "cuarentena_en TEXT, "
+        "archivo_url TEXT, "
+        "archivo_sha256 TEXT, "
+        "evidencia_sha256 TEXT, "
         "tomado_en TEXT DEFAULT (datetime('now')))"
     )
     # Migración forward-only: añadir columnas si no existen
@@ -237,6 +279,14 @@ def asegurar_diario(conn: sqlite3.Connection) -> None:
         ("calidad", "TEXT"),
         ("confianza", "REAL"),
         ("sesgo_aplicado", "REAL"),
+        ("escala", "TEXT"),
+        ("fuente_timestamp", "TEXT"),
+        ("atraso_segundos", "REAL"),
+        ("cuarentena_motivo", "TEXT"),
+        ("cuarentena_en", "TEXT"),
+        ("archivo_url", "TEXT"),
+        ("archivo_sha256", "TEXT"),
+        ("evidencia_sha256", "TEXT"),
     ]
     for nombre, tipo in nuevas:
         if nombre not in cols:
@@ -273,7 +323,8 @@ def corte_diario(
                 "actividad": _as_float(fila[0]), "fuente": fila[1]}
 
     act: Optional[float] = None
-    
+    meta_tomsk: Dict[str, Any] = {}
+
     # Verificar si Tomsk está caído hace >24h para ir directo al fallback
     # y evitar timeout de 30s en cada corte diario
     usar_fallback_directo = False
@@ -322,15 +373,20 @@ def corte_diario(
             # congelada (sha256) SÍ queda: fuente pegada = sin corte honesto.
             leido = fetch_schumann_resonance(
                 save_dir=save_dir, cleanup=True, novedad_requerida=False,
+                con_procedencia=True,
             )
             if leido is not None:
-                # leido = (hz, act); hz es None desde el retiro del 2026-10-09
+                # Dos valores legacy o (hz, act, procedencia) con el nuevo
+                # contrato opt-in. hz es None desde el retiro del 2026-10-09.
                 act = _as_float(leido[1])
+                if len(leido) >= 3:
+                    meta_tomsk = dict(leido[2])
         except Exception as _e:  # noqa: BLE001 — el corte no tumba el ciclo
             act = None
 
-    if act is None or act == 0.0:
-        # Intentar fallback antes de marcar día fallido
+    if act is None:
+        # El fetcher ya descarta su placeholder; si devuelve 0.0 es una
+        # medición válida, no una ausencia que deba disparar el fallback.
         try:
             from sentinel_omega.infrastructure.api.schumann_fallback import fetch_schumann_fallback
             fb = fetch_schumann_fallback()
@@ -343,14 +399,22 @@ def corte_diario(
                 calidad = meta.get("calidad")
                 confianza = meta.get("confidence_score")
                 sesgo = meta.get("calibration_factor")
+                escala = meta.get("escala") or "resonanceone_index"
+                fuente_timestamp, fuente_epoch = normalizar_fuente_timestamp(
+                    meta.get("fuente_timestamp") or meta.get("last_schumann_at")
+                )
+                atraso = None if fuente_epoch is None else float(ts - fuente_epoch)
                 conn.execute(
                     f"INSERT OR REPLACE INTO {TABLA_DIARIO} "
-                    "(fecha, actividad, actividad_raw, frecuencia_hz, fuente, calidad, confianza, sesgo_aplicado) "
-                    "VALUES (?,?,?,?,?,?,?,?)",
-                    (fecha, act, actividad_raw, hz_fb, fuente, calidad, confianza, sesgo),
+                    "(fecha, actividad, actividad_raw, frecuencia_hz, fuente, "
+                    "calidad, confianza, sesgo_aplicado, escala, "
+                    "fuente_timestamp, atraso_segundos) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (fecha, act, actividad_raw, hz_fb, fuente, calidad,
+                     confianza, sesgo, escala, fuente_timestamp, atraso),
                 )
                 conn.commit()
-                registrar(conn, None, act, ahora=ts)
+                registrar(conn, None, act, ahora=ts, escala=escala)
                 return {"estado": "en_vivo", "fecha": fecha, "actividad": act,
                         "fuente": fuente, "calidad": calidad, "confianza": confianza}
         except Exception as _e:
@@ -367,12 +431,19 @@ def corte_diario(
         return {"estado": "sin_senal", "fecha": fecha, "actividad": None,
                 "fuente": "tomsk_fallido"}
 
-    # Tomsk exitoso: guardar con metadatos completos
+    # Tomsk exitoso: guardar Last-Modified cuando la fuente lo publica; sin
+    # ese header el timestamp queda NULL, nunca se sustituye por `tomado_en`.
+    fuente_timestamp, fuente_epoch = normalizar_fuente_timestamp(
+        meta_tomsk.get("fuente_timestamp")
+    )
+    atraso = None if fuente_epoch is None else float(ts - fuente_epoch)
     conn.execute(
         f"INSERT OR REPLACE INTO {TABLA_DIARIO} "
-        "(fecha, actividad, actividad_raw, frecuencia_hz, fuente, calidad, confianza, sesgo_aplicado) "
-        "VALUES (?,?,?,?,?,?,?,?)",
-        (fecha, act, None, None, "tomsk_wpc_corte_diario", "live", 100.0, 0.0),
+        "(fecha, actividad, actividad_raw, frecuencia_hz, fuente, calidad, "
+        "confianza, sesgo_aplicado, escala, fuente_timestamp, atraso_segundos) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (fecha, act, None, None, "tomsk_wpc_corte_diario", "live", 100.0,
+         0.0, "wpc_tomsk_pct", fuente_timestamp, atraso),
     )
     conn.commit()
     # La serie viva habla el mismo idioma de siempre: 1 fila/día.
@@ -388,10 +459,18 @@ def actividad_del_dia(conn: sqlite3.Connection) -> Optional[float]:
     corte de dias viejos (el 2026-11-10 seguia leyendo el 3.01% del 7-nov).
     """
     try:
+        cols = {r[1] for r in conn.execute(f"PRAGMA table_info({TABLA_DIARIO})")}
+        filtros = ["actividad IS NOT NULL", "fecha = date('now')"]
+        if "escala" in cols:
+            filtros.append(
+                "(escala = 'wpc_tomsk_pct' OR "
+                "(escala IS NULL AND fuente = 'tomsk_wpc_corte_diario'))"
+            )
+        if "cuarentena_motivo" in cols:
+            filtros.append("cuarentena_motivo IS NULL")
         fila = conn.execute(
             f"SELECT actividad FROM {TABLA_DIARIO} "
-            "WHERE actividad IS NOT NULL AND fecha = date('now') "
-            "ORDER BY fecha DESC LIMIT 1"
+            f"WHERE {' AND '.join(filtros)} ORDER BY fecha DESC LIMIT 1"
         ).fetchone()
     except sqlite3.Error:
         return None
@@ -411,8 +490,23 @@ def asegurar_eventos(conn: sqlite3.Connection) -> None:
         "actividad_h REAL, "
         "media_24h REAL, "
         "n_lecturas INTEGER, "
-        "fuente TEXT)"
+        "fuente TEXT, "
+        "escala TEXT, "
+        "fuente_timestamp TEXT, "
+        "atraso_segundos REAL, "
+        "cuarentena_motivo TEXT, "
+        "cuarentena_en TEXT)"
     )
+    cols = {r[1] for r in conn.execute(f"PRAGMA table_info({TABLA_EVENTOS})")}
+    for nombre, tipo in (
+        ("escala", "TEXT"),
+        ("fuente_timestamp", "TEXT"),
+        ("atraso_segundos", "REAL"),
+        ("cuarentena_motivo", "TEXT"),
+        ("cuarentena_en", "TEXT"),
+    ):
+        if nombre not in cols:
+            conn.execute(f"ALTER TABLE {TABLA_EVENTOS} ADD COLUMN {nombre} {tipo}")
 
 
 def _clase_de_magnitud(mag: float) -> str:
@@ -440,6 +534,7 @@ def enriquecer_eventos(
     no reescribe su Schumann. Fuente: tbl_schumann_vivo, preferencia por
     lecturas reales (en_vivo=1) sobre arrastres.
     """
+    asegurar_tabla(conn)
     asegurar_eventos(conn)
     stats = {"eventos": 0, "con_dato": 0, "sin_dato": 0, "ya": 0}
     for ev in eventos:
@@ -459,29 +554,37 @@ def enriquecer_eventos(
         blk_ini = time.strftime(FMT_BLK, time.gmtime(float(epoch) - 86400))
 
         fila = conn.execute(
-            f"SELECT schumann_activity, COALESCE(en_vivo,1) FROM {TABLA} "
+            f"SELECT schumann_activity, COALESCE(en_vivo,1), timestamp_blk, "
+            f"COALESCE(escala, 'wpc_tomsk_pct') FROM {TABLA} "
             "WHERE COALESCE(en_vivo,1)=1 AND schumann_activity IS NOT NULL "
-            "AND schumann_activity != 0 AND timestamp_blk <= ? "
+            "AND timestamp_blk BETWEEN ? AND ? "
             "ORDER BY timestamp_blk DESC LIMIT 1",
-            (blk,),
+            (blk_ini, blk),
         ).fetchone()
         fuente = "tbl_schumann_vivo"
         if fila is None:
-            # sin lectura real: arrastre si lo hay, marcado en fuente
+            # Arrastre solo dentro de la misma ventana de 24 h: una lectura
+            # de hace días/meses nunca es la actividad de este evento.
             fila = conn.execute(
-                f"SELECT schumann_activity, 0 FROM {TABLA} "
+                f"SELECT schumann_activity, 0, timestamp_blk, "
+                f"COALESCE(escala, 'wpc_tomsk_pct') FROM {TABLA} "
                 "WHERE schumann_activity IS NOT NULL "
-                "AND timestamp_blk <= ? "
+                "AND timestamp_blk BETWEEN ? AND ? "
                 "ORDER BY timestamp_blk DESC LIMIT 1",
-                (blk,),
+                (blk_ini, blk),
             ).fetchone()
             fuente = "tbl_schumann_vivo_arrastre"
 
         act_h = _as_float(fila[0]) if fila else None
+        fuente_timestamp, fuente_epoch = (
+            _procedencia_blk(fila[2]) if fila else (None, None)
+        )
+        atraso = None if fuente_epoch is None else float(epoch - fuente_epoch)
+        escala = fila[3] if fila else None
         est = conn.execute(
             f"SELECT AVG(schumann_activity), COUNT(*) FROM {TABLA} "
             "WHERE COALESCE(en_vivo,1)=1 AND schumann_activity IS NOT NULL "
-            "AND schumann_activity != 0 AND timestamp_blk BETWEEN ? AND ?",
+            "AND timestamp_blk BETWEEN ? AND ?",
             (blk_ini, blk),
         ).fetchone()
         media_24h = _as_float(est[0]) if est and est[0] is not None else None
@@ -492,12 +595,19 @@ def enriquecer_eventos(
             continue
         conn.execute(
             f"INSERT OR IGNORE INTO {TABLA_EVENTOS} "
-            "(event_epoch, event_class, actividad_h, media_24h, n_lecturas, fuente) "
-            "VALUES (?,?,?,?,?,?)",
+            "(event_epoch, event_class, actividad_h, media_24h, n_lecturas, "
+            "fuente, escala, fuente_timestamp, atraso_segundos) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
             (float(epoch), _clase_de_magnitud(mag), act_h, media_24h,
-             n_lect, fuente),
+             n_lect, fuente, escala, fuente_timestamp, atraso),
         )
         stats["con_dato"] += 1
+        # F1-2 P3 (2026-11-25): commit POR EVENTO, no un solo commit al final
+        # del bucle. Misma razon que biblioteca_cimatica: la transaccion de
+        # minutos retenia el lock y tumbaba al otro escritor (00:26:27).
+        # Idempotente por evento (INSERT OR IGNORE), asi que el resultado no
+        # cambia. El commit final de abajo queda como red de seguridad.
+        conn.commit()
     conn.commit()
     if stats["eventos"]:
         logger.info("SCHUMANN × evento: %s", stats)
@@ -516,7 +626,8 @@ def enriquecer_historico(conn: sqlite3.Connection) -> Dict[str, int]:
     asegurar_eventos(conn)
     cur = conn.execute(
         f"INSERT OR IGNORE INTO {TABLA_EVENTOS} "
-        "(event_epoch, event_class, actividad_h, media_24h, n_lecturas, fuente) "
+        "(event_epoch, event_class, actividad_h, media_24h, n_lecturas, "
+        "fuente, escala, fuente_timestamp, atraso_segundos) "
         "SELECT strftime('%s', s.timestamp_blk), "
         "  CASE WHEN s.sismo_max_mag >= 7 THEN 'SISMO_M7' "
         "       WHEN s.sismo_max_mag >= 6 THEN 'SISMO_M6' "
@@ -533,7 +644,10 @@ def enriquecer_historico(conn: sqlite3.Connection) -> Dict[str, int]:
         "      AND t2.schumann_activity IS NOT NULL "
         "      AND t2.timestamp_blk BETWEEN datetime(s.timestamp_blk, '-24 hours') "
         "                                AND s.timestamp_blk), "
-        "  'tbl_enjambre_telemetria' "
+        "  'tbl_enjambre_telemetria', "
+        "  'wpc_tomsk_pct', "
+        "  strftime('%Y-%m-%dT%H:%M:%SZ', t.timestamp_blk), "
+        "  strftime('%s', s.timestamp_blk) - strftime('%s', t.timestamp_blk) "
         "FROM tbl_historico_sismico_raw s "
         "JOIN tbl_enjambre_telemetria t "
         "  ON t.id_nodo = s.id_nodo AND t.timestamp_blk = s.timestamp_blk "
@@ -544,7 +658,8 @@ def enriquecer_historico(conn: sqlite3.Connection) -> Dict[str, int]:
     try:
         cur = conn.execute(
             f"INSERT OR IGNORE INTO {TABLA_EVENTOS} "
-            "(event_epoch, event_class, actividad_h, media_24h, n_lecturas, fuente) "
+            "(event_epoch, event_class, actividad_h, media_24h, n_lecturas, "
+            "fuente, escala, fuente_timestamp, atraso_segundos) "
             "SELECT strftime('%s', n.timestamp_blk), n.event_class, "
             "  t.schumann_activity, "
             "  (SELECT AVG(t2.schumann_activity) FROM tbl_enjambre_telemetria t2 "
@@ -557,7 +672,10 @@ def enriquecer_historico(conn: sqlite3.Connection) -> Dict[str, int]:
             "      AND t2.schumann_activity IS NOT NULL "
             "      AND t2.timestamp_blk BETWEEN datetime(n.timestamp_blk, '-24 hours') "
             "                                AND n.timestamp_blk), "
-            "  'tbl_enjambre_telemetria' "
+            "  'tbl_enjambre_telemetria', "
+            "  'wpc_tomsk_pct', "
+            "  strftime('%Y-%m-%dT%H:%M:%SZ', t.timestamp_blk), "
+            "  strftime('%s', n.timestamp_blk) - strftime('%s', t.timestamp_blk) "
             "FROM tbl_eventos_no_sismicos n "
             "JOIN tbl_enjambre_telemetria t "
             "  ON t.id_nodo = n.id_nodo AND t.timestamp_blk = n.timestamp_blk "

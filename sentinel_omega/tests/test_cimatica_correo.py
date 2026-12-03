@@ -113,15 +113,28 @@ class TestRetroetiquetadoYPoda:
 
     def test_evento_real_etiqueta_la_vispera(self, db):
         # El patrón se graba ANTES de saber qué desata; el evento lo etiqueta
+        # D2: el evento es M5.6 (antes 5.3, bajo el piso 5.5 ya no etiqueta).
         import time as _t
         registrar_snapshot(db, FEATURES)   # sin evento (ciclo vivo en calma)
-        eventos = [{"epoch": _t.time() + 3600, "magnitude": 5.3}]
+        eventos = [{"epoch": _t.time() + 3600, "magnitude": 5.6}]
         from sentinel_omega.core.firmas.cimatica import retroetiquetar_patrones
         n = retroetiquetar_patrones(db, eventos)
         assert n == 1
         ec = db.execute(
             "SELECT event_class FROM tbl_cimatica_patrones").fetchone()[0]
         assert ec == "SISMO_M5"
+
+    def test_evento_5_4_no_etiqueta(self, db):
+        # D2: M5.4 es SISMO_M5_low (observado, no exigible) — no etiqueta.
+        import time as _t
+        registrar_snapshot(db, FEATURES)
+        from sentinel_omega.core.firmas.cimatica import retroetiquetar_patrones
+        n = retroetiquetar_patrones(
+            db, [{"epoch": _t.time() + 3600, "magnitude": 5.4}])
+        assert n == 0
+        ec = db.execute(
+            "SELECT event_class FROM tbl_cimatica_patrones").fetchone()[0]
+        assert ec is None
 
     def test_evento_menor_no_etiqueta(self, db):
         import time as _t

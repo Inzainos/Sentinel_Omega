@@ -90,6 +90,38 @@ def _clima(conn, horas, bz=-5.0, kp=3.0):
     conn.commit()
 
 
+def test_trends_no_mezcla_pageviews_wikipedia_con_escala_0_100(base):
+    base.execute("ALTER TABLE tbl_trends_vivo ADD COLUMN fuente TEXT")
+    base.execute(
+        "INSERT INTO tbl_trends_vivo VALUES (?,?,?)",
+        ("2026-09-10", 417, "wiki"),
+    )
+    base.execute(
+        "INSERT INTO tbl_trends_vivo VALUES (?,?,?)",
+        ("2026-09-09", 65, "trends"),
+    )
+    base.commit()
+    rasgos, fuentes = rasgos_en(base, "2026-09-10 12:00")
+    assert "trends" in fuentes
+    assert rasgos["trends_mean"] == pytest.approx(65.0)
+
+
+def test_xray_banda_incompatible_no_aporta_rasgos(base):
+    base.execute(
+        "INSERT INTO tbl_xray_vivo VALUES (?,?,?,?)",
+        ("2026-09-10 11:00", 2e-4, 1e-4, "0.05-0.4nm"),
+    )
+    base.execute(
+        "INSERT INTO tbl_xray_vivo VALUES (?,?,?,?)",
+        ("2026-09-10 10:00", 2e-6, 1e-6, "0.1-0.8nm"),
+    )
+    base.commit()
+    rasgos, fuentes = rasgos_en(base, "2026-09-10 12:00")
+    assert "xray" in fuentes
+    assert rasgos["xray_max"] == pytest.approx(2e-6)
+    assert rasgos["xray_mean"] == pytest.approx(1e-6)
+
+
 def test_sin_telemetria_solo_queda_la_marea(base):
     """Ninguna tabla cubre el instante: ninguna CONSULTADA aporta nada.
 

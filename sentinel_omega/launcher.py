@@ -497,6 +497,32 @@ def run(args):
                 origen = ("merito PEDIDO pero SIN EVIDENCIA todavia: se usan "
                           "los pesos almacenados")
             logger.info("Pesos disciplinarios cargados (%s): %s", origen, pesos)
+        # H-C3: cablear set_asertividades desde el arranque (tarball ago
+        # 2026, launcher :266-285). Sin esto asertividad_omega/corum quedan
+        # en 0,0, omega_es_referencia siempre False y la rama "Omega
+        # referencia eleva revision" de evaluate_consensus es muerta.
+        # ao = asertividad del Juez para omega; ac = media del resto
+        # (sin omega/padre). Non-blocking: si el Juez falla, el ciclo
+        # arranca igual con las asertividades en 0,0 (comportamiento viejo).
+        try:
+            from sentinel_omega.core.juez.juez import Juez
+            resumen = Juez(repo._conn).resumen_por_bot()
+            ao = float((resumen.get("omega") or {}).get("asertividad") or 0)
+            bots_c = [b for b in resumen if b not in ("omega", "padre", "padre_geo")]
+            if bots_c:
+                ac = sum(
+                    float((resumen[b] or {}).get("asertividad") or 0) for b in bots_c
+                ) / len(bots_c)
+            else:
+                ac = float((resumen.get("padre") or {}).get("asertividad") or 0)
+            if orch._runner is not None:
+                orch._runner.padre.set_asertividades(ao, ac)
+                logger.info(
+                    f"Asertividad Omega={ao:.3f} córum={ac:.3f} "
+                    f"referencia={orch._runner.padre.omega_es_referencia}"
+                )
+        except Exception as e:
+            logger.warning(f"Asertividades Omega/córum: {e}")
     except Exception as e:
         logger.warning(f"Could not load bot weights: {e}")
 
@@ -815,16 +841,26 @@ def _log_cycle_summary(status, results, repo, config, runner=None):
                 from sentinel_omega.infrastructure.api.geophysical import compute_lunar_phase
                 _lunar = compute_lunar_phase()
                 import numpy as _np
-                _lp = _b1.get("lunar_phase", 0.5)
+                _lp = _b1.get("lunar_phase")
                 if isinstance(_lp, _np.ndarray):
-                    _lp = float(_lp[-1]) if _lp.size > 0 else 0.5
-                _fase = _lunar.get("phase_fraction", _lp or 0.5)
+                    _lp = float(_lp[-1]) if _lp.size > 0 else None
+                elif isinstance(_lp, (list, tuple)):
+                    _lp = float(_lp[-1]) if _lp else None
+                _fase = _lunar.get("phase_fraction")
+                if _fase is None:
+                    _fase = _lp
+                if _fase is not None and not _np.isfinite(float(_fase)):
+                    _fase = None
             except Exception:
                 import numpy as _np
-                _lp = _b1.get("lunar_phase", 0.0)
+                _lp = _b1.get("lunar_phase")
                 if isinstance(_lp, _np.ndarray):
-                    _lp = float(_lp[-1]) if _lp.size > 0 else 0.0
-                _fase = _lp or _b1.get("fase_lunar", 0.0) or 0.5
+                    _lp = float(_lp[-1]) if _lp.size > 0 else None
+                elif isinstance(_lp, (list, tuple)):
+                    _lp = float(_lp[-1]) if _lp else None
+                _fase = _lp if _lp is not None else _b1.get("fase_lunar")
+                if _fase is not None and not _np.isfinite(float(_fase)):
+                    _fase = None
             try:
                 _prot = _a1.get("proton_flux") or _a1.get("proton_speed") or _b1.get("proton_speed") or 0.0
                 # Handle numpy arrays and other iterables
@@ -931,7 +967,7 @@ def _log_cycle_summary(status, results, repo, config, runner=None):
                 except Exception as e:
                     logger.warning(f"Failed to persist detection: {e}")
 
-            _auditar_ciclo(geo, repo, runner)
+            _auditar_ciclo(geo, repo, runner, config)
 
     # ── Persistir alfa2 (cobertura satelital) ──────────────────────
     if runner is not None:
@@ -998,6 +1034,8 @@ def _log_cycle_summary(status, results, repo, config, runner=None):
                     geo_kp_max_3d=delta_cache.get("geo_kp_max_3d"),
                     geo_storm_active=delta_cache.get("geo_storm_active", 0),
                     geo_schumann_deviation=delta_cache.get("geo_schumann_deviation"),
+                    trends_stress=delta_cache.get("trends_stress"),
+                    spy_close=delta_cache.get("spy_close"),
                 )
         except Exception as exc:
             logger.warning(f"Failed to persist delta cross (non-blocking): {exc}")
@@ -1071,18 +1109,14 @@ def _build_live_features(runner, conn=None) -> dict:
     Extrae features para los 5 bots entrenados:
       alfa1  — clima espacial (Bz, viento solar)
       beta1  — Kp, Schumann, sismicidad, fase lunar
-      beta2  — desgasificación volcánica (proxy OWM → escala kt aproximada)
+      beta2  — desgasificación NASA; OWM queda en su regla, sin proxy de kt
       delta  — volatilidad financiera BTC
       alfa2  — cobertura satelital ESA Sentinel (acumulación desde ciclos vivos)
 
-    El proxy de beta2 usa el global_node_scan de OpenWeatherMap:
-    - erupciones_win  ≈ # nodos volcánicos/tectónicos con SO2 > umbral
-    - so2_kt_win      ≈ suma de exceso SO2 en nodos (μg/m³) × factor escala
-    El factor de escala es muy conservador (1e-4) porque 1 kilotón de SO2
-    dispersado a nivel global corresponde a ~10 μg/m³ en 1 nodo de referencia.
-    Los valores se mueven en la misma escala relativa que el histórico entrenado
-    (0 en calma, positivo en actividad), lo que es suficiente para que la
-    función de similitud distinga estados activos de estados quietos.
+    OWM mide concentración atmosférica y NASA MSVOLSO2L4 masa emitida:
+    no existe conversión universal de μg/m³ a kilotones. Los rasgos
+    `so2_kt_*` y `erupciones_*` solo proceden del histórico NASA; cuando no
+    hay medición se omiten, nunca se derivan del escaneo OWM.
     """
     import numpy as np
 
@@ -1258,28 +1292,13 @@ def _build_live_features(runner, conn=None) -> dict:
         distancia = min(abs(fase - x) for x in (0.0, 0.5, 1.0))
         features["es_sicigia"] = 1.0 if distancia <= 0.05 else 0.0
 
-    # ── beta2: desgasificación volcánica (proxy OWM) ──────────────
-    _SO2_SCALE = 1e-4
+    # ── beta2: OWM y NASA no son el mismo instrumento ─────────────
+    # La concentración ambiental OWM (μg/m³) alimenta la regla viva de beta2,
+    # calibrada contra su propia distribución. No se convierte en kilotones
+    # NASA MSVOLSO2L4 ni en un conteo de erupciones: ese proxy carecía de
+    # equivalencia física y duplicaba además la ventana actual como `90d`.
+    # Sin medición NASA estas claves quedan ausentes (NULL en el vector).
     beta2 = cache.get("beta2") or {}
-    node_scan = beta2.get("global_node_scan", [])
-    if node_scan:
-        degassing_nodes = [
-            n for n in node_scan
-            if n.get("tipo", "") in ("VOLCAN", "TECTONICO")
-        ]
-        aq_baseline = beta2.get("degassing_baseline") or {}
-        base_so2 = aq_baseline.get("so2", 0.0)
-        erupciones_proxy = 0
-        so2_sum = 0.0
-        for node in degassing_nodes:
-            excess = max(0.0, node.get("so2", 0.0) - base_so2)
-            if excess > 50.0:  # NODE_SO2_EXCESS_ALERT
-                erupciones_proxy += 1
-                so2_sum += excess
-        features["erupciones_win"] = float(erupciones_proxy)
-        features["so2_kt_win"] = round(so2_sum * _SO2_SCALE, 6)
-        features["erupciones_90d"] = float(erupciones_proxy)
-        features["so2_kt_90d"] = round(so2_sum * _SO2_SCALE, 6)
 
     # ── delta: volatilidad financiera BTC ─────────────────────────
     delta = cache.get("delta") or {}
@@ -1297,14 +1316,14 @@ def _build_live_features(runner, conn=None) -> dict:
         try:
             fila = conn.execute(
                 "SELECT flux_avg, flux_max FROM tbl_xray_vivo "
-                "ORDER BY timestamp_blk DESC LIMIT 1"
+                "WHERE banda='0.1-0.8nm' ORDER BY timestamp_blk DESC LIMIT 1"
             ).fetchone()
             if fila and fila[0] is not None:
                 features["xray_mean"] = float(fila[0])
                 features["xray_max"] = float(fila[1] or fila[0])
             fila = conn.execute(
                 "SELECT solar_interest FROM tbl_trends_vivo "
-                "ORDER BY fecha DESC LIMIT 1"
+                "WHERE fuente='trends' ORDER BY fecha DESC LIMIT 1"
             ).fetchone()
             if fila and fila[0] is not None:
                 features["trends_mean"] = float(fila[0])
@@ -1420,7 +1439,7 @@ def _build_live_features(runner, conn=None) -> dict:
     return features
 
 
-def _auditar_ciclo(geo, repo, runner) -> None:
+def _auditar_ciclo(geo, repo, runner, config=None) -> None:
     """Firma matching + Juez registration/resolution for this cycle."""
     try:
         from sentinel_omega.core.firmas.signature_engine import FirmaMemoria
@@ -1793,6 +1812,36 @@ def _auditar_ciclo(geo, repo, runner) -> None:
                 f"Juez resolvió {resultado_juez['resueltas']} predicciones "
                 f"pendientes"
             )
+            # H-C3 (2o sitio, tarball ago 2026, launcher :874): el Juez
+            # acaba de resolver pendientes, asi que los pesos y las
+            # asertividades se recargan para el SIGUIENTE ciclo (mismo
+            # calculo que en el arranque). Non-blocking.
+            try:
+                from sentinel_omega.core.juez.pesos import cargar_pesos
+                from sentinel_omega.core.juez.juez import Juez
+                if runner is not None and getattr(runner, "padre", None):
+                    # H09: mismo calculo que en el arranque — por_merito
+                    # segun config (antes: cargar_pesos(conn) sin
+                    # por_merito cargaba el paseo almacenado, no el merito).
+                    por_merito = bool(getattr(getattr(config, "juez", None), "peso_por_merito", False)) if config is not None else False
+                    minimo = int(getattr(getattr(config, "juez", None), "minimo_ventanas", 50)) if config is not None else 50
+                    pesos = cargar_pesos(conn, por_merito=por_merito, minimo_ventanas=minimo)
+                    if pesos:
+                        runner.padre.set_pesos(pesos)
+                    resumen = Juez(conn).resumen_por_bot()
+                    ao = float((resumen.get("omega") or {}).get("asertividad") or 0)
+                    bots_c = [b for b in resumen if b not in ("omega", "padre", "padre_geo")]
+                    ac = (
+                        sum(float((resumen[b] or {}).get("asertividad") or 0) for b in bots_c)
+                        / len(bots_c)
+                    ) if bots_c else 0.0
+                    runner.padre.set_asertividades(ao, ac)
+                    logger.info(
+                        f"Asertividad Omega={ao:.3f} córum={ac:.3f} "
+                        f"referencia={runner.padre.omega_es_referencia}"
+                    )
+            except Exception as e:
+                logger.warning(f"Reload pesos/asertividad post-Juez: {e}")
     except Exception as e:
         logger.warning(f"Audit step failed (non-blocking): {e}")
 

@@ -67,7 +67,7 @@ def verificar_juez(
         return {"saltada": True}
 
     from sentinel_omega.infrastructure.api.usgs import fetch_earthquakes
-    eq = fetch_earthquakes(min_magnitude=4.5, days=30)
+    eq = fetch_earthquakes(min_magnitude=5.5, days=30)  # D2: piso de evento 5.5
     if eq is None:
         logger.warning("Juez: USGS sin respuesta — verificación pospuesta")
         return {"saltada": True, "motivo": "usgs_caido"}
@@ -120,7 +120,7 @@ def verificar_juez(
             f"{sin_credenciales(e)}"
         )
 
-    # Schumann POR EVENTO (2026-10-26): a cada evento real M4.5+ se le
+    # Schumann POR EVENTO (2026-10-26): a cada evento real M5.5+ se le
     # agrega SU Schumann — la lectura a su hora y el comportamiento de las
     # 24 h previas — para que el registro del evento lleve el dato y su
     # comportamiento. Idempotente por epoch.
@@ -172,7 +172,7 @@ def verificar_juez(
             es_padre = bot in ("padre", "padre_geo")
             if res == "FALLO":
                 # La gravedad la calcula el Juez a partir de la magnitud del
-                # evento (1 + M - 4.5) y ahora VIAJA en el veredicto. Antes se
+                # evento (1 + M - 5.5, D2) y ahora VIAJA en el veredicto. Antes se
                 # reconstruía como sqrt(severidad/10), que solo acierta si la
                 # reincidencia vale 1: medido el 2026-09-25 salía topada en 3.0
                 # el 78,6 % de las veces, o sea que perder un M5 castigaba igual

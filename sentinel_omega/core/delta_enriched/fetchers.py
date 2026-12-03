@@ -351,9 +351,21 @@ def _schumann_from_wpc(db_path: Optional[Path] = None) -> Optional[SchumannData]
         if db_path.exists():
             day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
             conn = sqlite3.connect(str(db_path), timeout=5)
+            cols = {r[1] for r in conn.execute(
+                "PRAGMA table_info(tbl_schumann_diario)"
+            )}
+            filtros = ["fecha = ?"]
+            if "escala" in cols:
+                filtros.append(
+                    "(escala = 'wpc_tomsk_pct' OR "
+                    "(escala IS NULL AND fuente = 'tomsk_wpc_corte_diario'))"
+                )
+            if "cuarentena_motivo" in cols:
+                filtros.append("cuarentena_motivo IS NULL")
             fila = conn.execute(
-                "SELECT actividad, actividad_raw, frecuencia_hz, fuente, calidad, confianza, sesgo_aplicado "
-                "FROM tbl_schumann_diario WHERE fecha = ?",
+                "SELECT actividad, actividad_raw, frecuencia_hz, fuente, "
+                "calidad, confianza, sesgo_aplicado "
+                f"FROM tbl_schumann_diario WHERE {' AND '.join(filtros)}",
                 (day,),
             ).fetchone()
             conn.close()
@@ -476,13 +488,110 @@ def _schumann_from_db(days: int, db_path=None) -> Optional[SchumannData]:
     )
 
 
+def _schumann_from_diario(days: int, db_path=None) -> Optional[SchumannData]:
+    """Serie multi-día desde tbl_schumann_diario (corte diario WPC).
+
+    H20 (2026-11-26): `_schumann_from_wpc` devuelve UN SOLO DÍA (la fila
+    de hoy del corte diario) y `fetch_schumann` lo devolvía tal cual — una
+    serie de n=1 que `cross._pearson` descarta (MIN_POINTS=7) y dejaba
+    `schumann_coupling` en NaN ciclo tras ciclo. La historia diaria SÍ
+    existe: `tbl_schumann_diario` lleva `actividad` por día (14 días
+    medidos 2026-11-13..26; frecuencia_hz NULL salvo 2026-11-13). Cada fila
+    es la medición de SU día (corte diario), no un LOCF: es_locf=False.
+    La amplitud usa el mismo mapeo que WPC/DB (`max(0.05, act/100)`); la
+    frecuencia viaja NaN donde es NULL (sin Hz desde 2026-10-09, no se
+    fabrica 7.83 — regla T-2). `frecuencia_hz` no existe en todas las
+    variantes del esquema (algunas DB de pruebas crean la tabla sin ella):
+    se lee el esquema y se trata como NULL si falta.
+    """
+    import sqlite3
+    from pathlib import Path as _P
+    candidates = [_P(db_path)] if db_path else [
+        _P("/home/deamon/Sentinel_Omega/sentinel_omega/data/SENTINEL_OMEGA_PRO.db"),
+        _P(__file__).resolve().parents[2] / "data" / "SENTINEL_OMEGA_PRO.db",
+    ]
+    db = next((p for p in candidates if p.exists()), None)
+    if db is None:
+        return None
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        cols = {r[1] for r in con.execute("PRAGMA table_info(tbl_schumann_diario)")}
+        sel = "fecha, actividad, frecuencia_hz" if "frecuencia_hz" in cols else "fecha, actividad, NULL"
+        filtros = ["fecha >= ?"]
+        if "escala" in cols:
+            filtros.append(
+                "(escala = 'wpc_tomsk_pct' OR "
+                "(escala IS NULL AND fuente = 'tomsk_wpc_corte_diario'))"
+            )
+        if "cuarentena_motivo" in cols:
+            filtros.append("cuarentena_motivo IS NULL")
+        rows = con.execute(
+            f"SELECT {sel} FROM tbl_schumann_diario "
+            f"WHERE {' AND '.join(filtros)} ORDER BY fecha",
+            (cutoff,),
+        ).fetchall()
+        con.close()
+    except Exception as exc:
+        logger.warning("Schumann diario failed: %s", exc)
+        return None
+    if not rows:
+        return None
+    dates = [r[0] for r in rows]
+    freqs = np.array(
+        [np.nan if r[2] is None else float(r[2]) for r in rows], dtype=float)
+    amps = np.array(
+        [np.nan if r[1] is None else max(0.05, float(r[1]) / 100.0)
+         for r in rows],
+        dtype=float)
+    return SchumannData(
+        dates=dates,
+        freq_hz=freqs,
+        amplitude=amps,
+        freq_deviation=freqs - _SR1_BASELINE_HZ,
+        es_locf=False,
+    )
+
+
+def _merge_schumann_hoy(
+    diario: Optional[SchumannData], hoy: Optional[SchumannData]
+) -> Optional[SchumannData]:
+    """Añade el punto WPC de hoy a la serie del diario si es un día nuevo.
+
+    El diario ya trae hoy si el corte diario corrió; el WPC solo aporta
+    cuando el corte aún no corrió. Sin duplicar fechas. Devuelve la serie
+    resultante (o la de entrada si no hay nada que añadir).
+    """
+    if diario is None:
+        return hoy
+    if hoy is None or not hoy.dates:
+        return diario
+    if hoy.dates[0] in diario.dates:
+        return diario
+    return SchumannData(
+        dates=diario.dates + list(hoy.dates),
+        freq_hz=np.concatenate([diario.freq_hz, hoy.freq_hz]),
+        amplitude=np.concatenate([diario.amplitude, hoy.amplitude]),
+        freq_deviation=np.concatenate([diario.freq_deviation, hoy.freq_deviation]),
+        es_locf=diario.es_locf,
+    )
+
+
 def fetch_schumann(days: int = 30) -> Optional[SchumannData]:
     """
     Fetch Schumann resonance SR1 data.
-    Order: Tomsk monthly TXT (legacy) → live WPC spectrogram → DB vivo LOCF.
+    Order: Tomsk monthly TXT (legacy) → diario multi-día
+    (tbl_schumann_diario) + punto WPC de hoy si es nuevo → DB vivo LOCF.
     Returns None on total failure (never invents 7.83/0 series).
+
+    H20 (2026-11-26): el orden viejo era TXT → WPC (1 día) → DB LOCF, y
+    el WPC devolvía una serie de n=1 que el cruce descarta (MIN_POINTS=7):
+    la amplitud nunca tenía pares. El diario es la historia canónica (el
+    corte diario la escribe); el WPC solo aporta el punto de hoy si el
+    corte aún no corrió; el LOCF queda como último recurso. Si la serie
+    final tiene < 7 días se devuelve igual (el cruce la descarta y lo
+    registra) — no se inventa nada.
     """
-    import ssl
     import urllib.request
 
     end = datetime.now(timezone.utc)
@@ -493,13 +602,12 @@ def fetch_schumann(days: int = 30) -> Optional[SchumannData]:
         months_to_try.add(d.strftime("%y%m"))   # 2609
 
     raw_rows: List[tuple] = []
-    ctx = ssl._create_unverified_context()
     for ym in sorted(months_to_try):
         for scheme in ("http", "https"):
             url = f"{scheme}://sosrff.tsu.ru/new/shf{ym}.txt"
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": "SentinelOmega/2.5"})
-                with urllib.request.urlopen(req, timeout=10, context=ctx) as resp:
+                with urllib.request.urlopen(req, timeout=10) as resp:
                     for line in resp.read().decode("utf-8", errors="replace").splitlines():
                         parts = line.split()
                         if len(parts) >= 6:
@@ -538,10 +646,16 @@ def fetch_schumann(days: int = 30) -> Optional[SchumannData]:
                 freq_deviation=freq_arr - _SR1_BASELINE_HZ,
             )
 
-    logger.warning("Tomsk Schumann TXT unavailable (404) — trying WPC then DB LOCF")
+    logger.warning("Tomsk Schumann TXT unavailable (404) — trying diario, WPC, DB LOCF")
+    diario = _schumann_from_diario(days)
     wpc = _schumann_from_wpc()
-    if wpc is not None:
-        return wpc
+    serie = _merge_schumann_hoy(diario, wpc)
+    if serie is not None:
+        if len(serie.dates) < 7:
+            logger.warning(
+                "Schumann: serie corta (%d días, <7) — el cruce no tendrá "
+                "pares de schumann_amplitude", len(serie.dates))
+        return serie
     return _schumann_from_db(days)
 
 
@@ -561,6 +675,37 @@ TREND_KEYWORDS_FINANCE = [
 ]
 
 
+def _trends_batch_con_reintento(pt, batch, timeframe, geo, intentos: int = 3):
+    """Un batch de pytrends con reintento solo ante 429 (rate limit).
+
+    H20 (2026-11-26): el 400 es error de formato (no reintentable) y el
+    429 es rate limit transitorio (reintentable con backoff 5 s / 15 s).
+    Se distingue por el código en el mensaje o el nombre de la clase, sin
+    importar `pytrends.exceptions` (la importación varía entre versiones).
+    Devuelve el DataFrame o None si agota los intentos o el error no es 429.
+    """
+    ultimo_exc = None
+    for intento in range(intentos):
+        try:
+            pt.build_payload(batch, timeframe=timeframe, geo=geo)
+            return pt.interest_over_time()
+        except Exception as exc:  # noqa: BLE001 — fail-soft por diseño
+            ultimo_exc = exc
+            es_429 = (
+                type(exc).__name__ == "TooManyRequestsError"
+                or "429" in str(exc)
+            )
+            if not es_429 or intento == intentos - 1:
+                break
+            espera = 5.0 if intento == 0 else 15.0
+            logger.warning(
+                "Google Trends 429 (batch %s, intento %d/%d): reintento en %.0f s",
+                batch[0], intento + 1, intentos, espera)
+            time.sleep(espera)
+    logger.warning("Google Trends batch fallido: %s", ultimo_exc)
+    return None
+
+
 def fetch_trends(
     days: int = 30,
     keywords: Optional[List[str]] = None,
@@ -577,7 +722,12 @@ def fetch_trends(
         return None
 
     kws = keywords or TREND_KEYWORDS_FINANCE
-    timeframe = f"today {min(days, 90)}-d"
+    # H20 (2026-11-26): `today {days}-d` devuelve 400 SIEMPRE (medido:
+    # 7-d, 14-d, 30-d y 90-d → 400 en vivo y en diagnóstico; "today 3-m"
+    # → 200 con 93 filas diarias). El formato "today N-d" no es un
+    # timeframe válido de pytrends/Google para resolución diaria; el válido
+    # es "today 3-m". Se piden 3 meses y se recorta la cola a `days` días.
+    timeframe = "today 3-m"
 
     try:
         pt = TrendReq(hl="en-US", tz=360, timeout=(10, 25))
@@ -588,9 +738,8 @@ def fetch_trends(
         for i in range(0, len(kws), 5):
             batch = kws[i:i + 5]
             time.sleep(1.0)  # be polite to avoid 429
-            pt.build_payload(batch, timeframe=timeframe, geo=geo)
-            df = pt.interest_over_time()
-            if df.empty:
+            df = _trends_batch_con_reintento(pt, batch, timeframe, geo)
+            if df is None or df.empty:
                 continue
             if all_dates is None:
                 all_dates = [str(d.date()) for d in df.index]
@@ -601,10 +750,12 @@ def fetch_trends(
         if not all_interest or all_dates is None:
             return None
 
-        # Align all series to the same dates (shortest common set)
-        n = min(len(v) for v in all_interest.values())
-        aligned = {k: v[:n] for k, v in all_interest.items()}
-        dates_aligned = all_dates[:n]
+        # H20: recortar la COLA (los `days` días más recientes), no la
+        # cabeza. Con "today 3-m" el marco trae ~93 filas diarias; el
+        # cruce usa la ventana de `days`.
+        n = min(days, min(len(v) for v in all_interest.values()))
+        aligned = {k: v[-n:] for k, v in all_interest.items()}
+        dates_aligned = all_dates[-n:]
 
         composite = np.nanmean(np.vstack(list(aligned.values())), axis=0)
 

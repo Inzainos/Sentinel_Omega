@@ -3,8 +3,9 @@
 Reporte Ejecutivo — Plantilla Extendida de Sentinel Omega.
 
 Llena la plantilla ejecutiva (13 secciones) desde la base de datos, con el
-bot Omega integrado en las tablas de desempeño. Lo corre el vigilante 1×/día
-(07 UTC, junto con disciplina y barrido) y se puede correr a mano:
+bot Omega integrado en las tablas de desempeño. Lo corre rutinas_locales.sh
+cada 6 h (timer cada 15 min, H%6==0; verificado en el vivo) y se puede correr
+a mano:
 
     python deploy/reporte_ejecutivo.py [db] [out]
 
@@ -568,7 +569,8 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     try:
         goes_row = conn.execute(
             "SELECT MAX(flux_max), MAX(timestamp_blk) FROM tbl_xray_vivo "
-            "WHERE timestamp_blk >= datetime('now', '-24 hours')"
+            "WHERE banda='0.1-0.8nm' "
+            "AND timestamp_blk >= datetime('now', '-24 hours')"
         ).fetchone()
         if goes_row and goes_row[0] is not None:
             flux_max = float(goes_row[0])

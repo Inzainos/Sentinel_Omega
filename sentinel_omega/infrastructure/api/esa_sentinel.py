@@ -251,6 +251,11 @@ def compute_temporal_coverage(
         delta = (all_dates[i] - all_dates[i - 1]).total_seconds() / 86400
         revisit_days.append(delta)
 
+    # A-07 (bloque B): `clear_passes` nunca venía en el dict, así que el
+    # agente calculaba clarity 0.0 y marcaba degradada (casi) siempre.
+    # Misma fórmula que `guardar_cobertura` (core/alfa2_zonas) persiste en
+    # la tabla: pases S2 con nubosidad < 20.
+    nubes = [p.cloud_cover for p in s2.products if p.cloud_cover is not None]
     return {
         "s2_count": len(s2.products),
         "s1_count": len(s1.products),
@@ -258,7 +263,8 @@ def compute_temporal_coverage(
         "mean_revisit_days": float(np.mean(revisit_days)) if revisit_days else 0.0,
         "min_revisit_days": float(np.min(revisit_days)) if revisit_days else 0.0,
         "max_revisit_days": float(np.max(revisit_days)) if revisit_days else 0.0,
-        "s2_cloud_covers": [p.cloud_cover for p in s2.products if p.cloud_cover is not None],
+        "s2_cloud_covers": nubes,
+        "clear_passes": sum(1 for c in nubes if c is not None and float(c) < 20.0),
         "bbox": bbox,
         "days_analyzed": days,
     }

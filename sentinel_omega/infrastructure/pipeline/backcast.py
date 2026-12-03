@@ -17,6 +17,7 @@ Protocol:
   - Single atomic transaction per year.
 """
 
+import json
 import logging
 import os
 import sqlite3
@@ -427,28 +428,79 @@ def run_backfill_secundario(db_path: Optional[str] = None):
             volcan TEXT NOT NULL DEFAULT '',
             tipo_erupcion TEXT DEFAULT '',
             vei REAL,
-            so2_kt REAL DEFAULT 0.0,
+            so2_kt REAL DEFAULT NULL,
+            PRIMARY KEY (timestamp_blk, id_nodo, volcan)
+        );"""
+    )
+    conn.executescript(
+        """CREATE TABLE IF NOT EXISTS tbl_desgasificacion_conflictos (
+            timestamp_blk TEXT NOT NULL,
+            id_nodo INTEGER NOT NULL,
+            volcan TEXT NOT NULL,
+            observaciones_json TEXT NOT NULL,
+            motivo TEXT NOT NULL,
+            creada_at TEXT DEFAULT (datetime('now')),
             PRIMARY KEY (timestamp_blk, id_nodo, volcan)
         );"""
     )
 
     df_so2 = extraer_desgasificacion_volcanica()
-    n_so2 = 0
+    grupos = {}
     for _, row in df_so2.iterrows():
         nodo = nodo_mas_cercano(float(row["lat"]), float(row["lon"]))
         blk = row["fecha"].strftime("%Y-%m-%d %H:%M")
+        clave = (blk, nodo["id"], str(row["volcano"]))
+        grupos.setdefault(clave, []).append(row)
+
+    n_so2 = 0
+    dedup_exactos = 0
+    conflictos = 0
+    for (blk, id_nodo, volcan), filas in grupos.items():
+        row = filas[0]
         vei = _safe_float(row.get("vei"))
         conn.execute(
             "INSERT OR IGNORE INTO tbl_desgasificacion_raw "
             "(timestamp_blk, id_nodo, volcan, tipo_erupcion, vei, so2_kt) "
             "VALUES (?, ?, ?, ?, ?, ?)",
-            (blk, nodo["id"], str(row["volcano"]), str(row.get("type", "")),
+            (blk, id_nodo, volcan, str(row.get("type", "")),
              vei if vei is not None and vei >= 0 else None,
-             _safe_float(row.get("so2_kt")) or 0.0),
+             _safe_float(row.get("so2_kt"))),
         )
         n_so2 += 1
+        if len(filas) == 1:
+            continue
+        valores = [_safe_float(fila.get("so2_kt")) for fila in filas]
+        if all(valor == valores[0] for valor in valores[1:]):
+            dedup_exactos += 1
+            continue
+        # La PK no admite dos observaciones del mismo volcán/día/nodo. La
+        # primera queda en la tabla principal; TODAS quedan en el registro de
+        # conflicto para que ninguna medición desaparezca en INSERT OR IGNORE.
+        observaciones = [
+            {
+                "type": str(fila.get("type", "")),
+                "vei": _safe_float(fila.get("vei")),
+                "so2_kt": _safe_float(fila.get("so2_kt")),
+            }
+            for fila in filas
+        ]
+        conn.execute(
+            "INSERT OR REPLACE INTO tbl_desgasificacion_conflictos "
+            "(timestamp_blk, id_nodo, volcan, observaciones_json, motivo) "
+            "VALUES (?,?,?,?,?)",
+            (blk, id_nodo, volcan, json.dumps(observaciones),
+             "valores_so2_distintos"),
+        )
+        conflictos += 1
+        logger.warning(
+            "Conflicto NASA %s %s: SO2=%s conservado en tbl_desgasificacion_conflictos",
+            blk, volcan, valores,
+        )
     conn.commit()
-    logger.info(f"Backfill desgasificación: {n_so2} eventos insertados")
+    logger.info(
+        "Backfill desgasificación: %d claves, %d duplicados exactos, %d conflictos",
+        n_so2, dedup_exactos, conflictos,
+    )
 
     df_btc = extraer_btc_yahoo()
     n_btc = 0
@@ -463,7 +515,12 @@ def run_backfill_secundario(db_path: Optional[str] = None):
     conn.commit()
     logger.info(f"Backfill BTC: {n_btc} días insertados")
     conn.close()
-    return {"so2_eventos": n_so2, "btc_dias": n_btc}
+    return {
+        "so2_eventos": n_so2,
+        "btc_dias": n_btc,
+        "dedup_exactos": dedup_exactos,
+        "conflictos": conflictos,
+    }
 
 
 def ejecutar_bloque_anual(

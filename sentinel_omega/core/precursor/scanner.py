@@ -59,6 +59,11 @@ SCHUMANN_ACTIVITY_BONUS = 5.0
 SCHUMANN_ACTIVITY_EXTREMA = 8.0
 _SCHUMANN_RULE_DISABLED_CALLS = 0
 
+# Cadencia de la serie Kp viva (item 22, 2026-11-12): GFZ a 3 h
+# (56 muestras = 7 d). La usa _scan_silent_trigger para convertir
+# muestras en horas; antes era un 3 magico en `len * 3`.
+KP_CADENCE_H = 3.0
+
 
 def _schumann_rule_disabled() -> bool:
     """Gate explícito de la regla Schumann (ítem 19): True mientras
@@ -163,9 +168,20 @@ class PrecursorScanner:
             _skp = np.asarray(kp_series, dtype=float)
             _skp = _skp[np.isfinite(_skp)]
             if _skp.size:
+                # Ítem 22 (2026-11-12): la serie es GFZ a 3 h (56 muestras
+                # = 7 d). Las dos compuertas calibran sobre el Kp RECIENTE,
+                # no sobre la ventana entera:
+                #   * tormenta_solar lee kp_max(6 h) >= 5 (recalib. 2026-10-12):
+                #     máximo de los últimos 2 bloques = 6 h.
+                #   * perturbación lee kp_max_2h: a 3 h de resolución el corte
+                #     de 2 h no se puede resolver; el último bloque (3 h) es
+                #     el corte honesto más cercano. Un máximo de 7 d dejaría
+                #     la perturbación encendida días después de la tormenta
+                #     (el defecto del corte de 24 h, 2026-10-13).
+                # kp_mean (sin uso en scan) se deja como media de la serie.
                 kp_mean = float(_skp.mean())
-                kp_max = float(_skp.max())
-                kp_max_2h = float(_skp[-120:].max())
+                kp_max = float(_skp[-2:].max())
+                kp_max_2h = float(_skp[-1:].max())
 
         detections.extend(self._scan_blue_jets(atmospheric))
         detections.extend(self._scan_sprites_rojos(atmospheric))
@@ -269,7 +285,14 @@ class PrecursorScanner:
             return []
 
         kp_list = list(kp_series[-24:]) if len(kp_series) > 24 else list(kp_series)
-        if not detect_silent_trigger(kp_list):
+        # H-C5: min_hours se pasa de verdad (antes el detector lo ignoraba)
+        # y la cadencia es la GFZ de 3 h (item 22), no 1 min. La ventana
+        # sigue siendo 24 muestras = 72 h de calma exigida; el cambio no
+        # mueve el comportamiento vivo, solo hace vivir el parametro y
+        # nombra la unidad.
+        if not detect_silent_trigger(
+            kp_list, min_hours=12.0, sample_hours=KP_CADENCE_H
+        ):
             return []
 
         kp_mean = sum(kp_list) / len(kp_list)
@@ -290,7 +313,7 @@ class PrecursorScanner:
                 "kp_median": float(np.median(kp_list)),
                 "kp_max": float(max(kp_list)),
                 "kp_mean": kp_mean,
-                "calm_duration_h": len(kp_list) * 3,
+                "calm_duration_h": len(kp_list) * KP_CADENCE_H,
             },
         )]
 
@@ -699,6 +722,11 @@ class PrecursorScanner:
         # tres datos de mercado (fear_greed, vix, btc_change_pct) NO se emite
         # correlación: antes 50/20.0/0.0 fabricaban "neutral" con datos
         # ausentes. market_signal sí conserva su default "neutral".
+        # F-DELTA-3 (2026-11-13): market_signal NO se cuenta. Es un eco de
+        # `delta_composite_score > 0.6` (pipeline) y "alert" implica ya FGI
+        # extremo + VIX extremo, así que nunca añade una detección: el
+        # conteo es ≥2 de las 3 señales independientes (FGI, VIX, BTC).
+        # market_signal se sigue registrando en `values` para trazabilidad.
         fear_greed = financial_data.get("fear_greed")
         vix = financial_data.get("vix")
         btc_change = financial_data.get("btc_change_pct")
@@ -710,9 +738,8 @@ class PrecursorScanner:
         extreme_fear = fear_greed < 20
         vix_spike = vix > 30
         btc_crash = btc_change < -10.0
-        bearish = market_signal in ("bearish", "alert")
 
-        active_signals = sum([extreme_fear, vix_spike, btc_crash, bearish])
+        active_signals = sum([extreme_fear, vix_spike, btc_crash])
         if active_signals < 2:
             return []
 

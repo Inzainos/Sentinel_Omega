@@ -105,7 +105,11 @@ class Alfa1Agent(BaseAgent):
         if self._latest_features is None or "bz_gsm" not in self._available:
             return None
         idx = self._available.index("bz_gsm")
-        return float(np.nanmean(self._latest_features[:, idx]))
+        valores = np.asarray(self._latest_features[:, idx], dtype=float)
+        validos = valores[np.isfinite(valores)]
+        if validos.size == 0:
+            return None
+        return float(np.mean(validos))
 
     # ─── Por qué alfa1 ya NO pregunta a su modelo desde aquí ──────────────
     #
@@ -148,11 +152,12 @@ class Alfa1Agent(BaseAgent):
         # canónico del ciclo y una sola vez (ver el bloque de arriba).
         bz_mean = self._bz_mean()
         if bz_mean is None:
-            # Sin columna bz_gsm no hay regla de Bz que aplicar — se dice.
+            # Columna ausente o íntegramente NaN: no hay regla que aplicar y
+            # tampoco evidencia para declarar «rango normal».
             return self.emit_signal(
-                SignalType.NEUTRAL, 0.2,
+                SignalType.NO_SIGNAL, 0.0,
                 data={"onnx": False, "bz_mean": None},
-                reasoning="No bz_gsm column ingested — Bz threshold rule not applicable",
+                reasoning="No measured bz_gsm — Bz threshold rule not applicable",
             )
 
         if bz_mean < -10:

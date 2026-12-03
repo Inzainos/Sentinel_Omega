@@ -16,7 +16,7 @@ export interface Overview {
   ok: boolean
   counts?: { nodos: number; sismos_m45: number }
   fantasma?: { value: number; nivel_riesgo: string }
-  muro?: { walls_active: number; muro_breach: boolean }
+  muro?: { walls_active: number; muro_breach: boolean; total_walls?: number }
   risk_distribution?: Record<string, number>
   cycles?: Array<{ fantasma: number }>
   error?: string

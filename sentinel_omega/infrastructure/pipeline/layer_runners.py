@@ -1,15 +1,19 @@
 """
 Layer Runner — orchestrates fetch → ingest → analyze → consensus.
-Agents: Alfa-1, Alfa-2, Beta-1, Beta-2, Delta, Jupiter, Omega, Loki, Padre.
+Agents: Alfa-1, Alfa-2, Beta-1, Beta-2, Delta, Omega, Loki, Padre.
+(H-JUPITER 2026-11-13: Júpiter retirado el 2026-10-18 — ya no hay
+agente Júpiter; su fetch de atención sigue como
+`fetch_space_weather_attention()` en data_pipeline.py.)
 
 Hierarchical validation:
   1. All agents fetch and analyze independently
   2. #2 agents report to #1 agents for validation
-  3. Padre cross-validates across families (+ Omega dual-ask)
-  4. Everything correlates against Schumann (Beta-1)
-  5. Loki provides Bayesian probability collapse (Act 3)
+  3. Padre cross-validates across families (+ Omega confidence ceiling)
+  4. Beta-1/Beta-2 corroborate as schumann_cymatics family (no direct gate on SR)
+  5. Loki confirms only solar-rotation resonance (Kp≥5, 26–29 days later)
 """
 
+import json
 import logging
 import math
 import signal
@@ -185,6 +189,61 @@ def estado_resonancia(execute) -> Optional[Dict]:
     return res
 
 
+def cargar_patrones_cimatica(conn, limite: int = 10000) -> List[Dict]:
+    """Lee el catalogo de patrones cimaticos (item 23, solo lectura).
+
+    Devuelve los patrones con frecuencia>=3 de
+    ``tbl_cimatica_patrones`` ordenados por frecuencia DESC: 6.662
+    filas en vivo (2026-11-13), 7,13 MB de telemetria, ~0,1 s por
+    ciclo con la DB caliente (medido en copia: frio 3,94 s, tibio
+    3,58/1,78 s, caliente 0,08 s). El umbral frecuencia>=3 es el
+    mismo de ``FRECUENCIA_CONSISTENTE`` (cimatica.py): por debajo de
+    3 el patron es anecdota, no catalogo.
+
+    Cada fila: ``{patron_id, event_class, frecuencia, telemetria}``
+    donde ``telemetria`` es el dict de ``telemetria_json`` en el
+    espacio FEATURE_KEYS. Filas con JSON roto se saltan (se cuentan
+    en el warning) — nunca se inventa un patron. Sin conexion o con
+    fallo de consulta devuelve [] (fail-soft: el ciclo sigue, beta2
+    registra no-match honesto).
+    """
+    if conn is None:
+        return []
+    try:
+        cur = conn.execute(
+            "SELECT patron_id, event_class, frecuencia, telemetria_json "
+            "FROM tbl_cimatica_patrones WHERE frecuencia >= 3 "
+            "ORDER BY frecuencia DESC LIMIT ?",
+            (int(limite),),
+        )
+        filas = cur.fetchall()
+    except Exception as exc:  # noqa: BLE001 — fail-soft por diseño
+        logger.warning("cargar_patrones_cimatica: consulta falló (%s)", exc)
+        return []
+    patrones: List[Dict] = []
+    rotas = 0
+    for fila in filas:
+        try:
+            telemetria = json.loads(fila[3]) if fila[3] else {}
+        except (TypeError, ValueError):
+            rotas += 1
+            continue
+        if not isinstance(telemetria, dict):
+            rotas += 1
+            continue
+        patrones.append({
+            "patron_id": fila[0],
+            "event_class": fila[1],
+            "frecuencia": fila[2],
+            "telemetria": telemetria,
+        })
+    if rotas:
+        logger.warning(
+            "cargar_patrones_cimatica: %d filas con telemetria_json roto, saltadas", rotas
+        )
+    return patrones
+
+
 class GeodynamicLayerRunner:
 
     def __init__(self, enable_satellite: bool = True, repo=None):
@@ -257,6 +316,39 @@ class GeodynamicLayerRunner:
         except Exception as exc:  # noqa: BLE001 — fail-soft
             logger.warning("No se pudo enlazar LOCF al repo: %s", exc)
 
+    def _preparar_beta2(self, beta1_signal, beta2_data: Dict) -> Dict:
+        """Cablea la figura beta1 y el catalogo de patrones a beta2.
+
+        Item 23 (decisiones 17+23 de Elan): el cable estaba muerto en
+        el extremo del runner — beta2 leia ``data.get("beta1_figure")``
+        pero nada se lo pasaba. Aqui se inyecta la figura que genera
+        ``Beta1Agent._generate_cymatic_figure()`` (Hann+detrend,
+        ventana 56, item 18) y los patrones de tbl_cimatica_patrones
+        (frecuencia>=3) para que ``Beta2Agent._compare_figures`` los
+        compare como EVIDENCIA peso 0.
+
+        Devuelve una COPIA de beta2_data (nunca muta el dict del
+        fetch). Fail-soft: sin figura, o si la carga de patrones
+        falla, beta2 recibe lo que haya y registra no-match honesto;
+        el ciclo nunca se bloquea por esto.
+        """
+        datos = dict(beta2_data) if isinstance(beta2_data, dict) else {}
+        figura = None
+        try:
+            figura = beta1_signal.data.get("cymatic_figure") if beta1_signal is not None else None
+        except Exception:  # noqa: BLE001 — fail-soft
+            figura = None
+        if isinstance(figura, dict):
+            datos["beta1_figure"] = figura
+        try:
+            datos["cimatica_patterns"] = cargar_patrones_cimatica(
+                self._get_repo()._conn
+            )
+        except Exception as exc:  # noqa: BLE001 — fail-soft por diseño
+            logger.warning("Patrones cimaticos no cargados (beta2 sin catalogo): %s", exc)
+            datos["cimatica_patterns"] = []
+        return datos
+
     def _persist_sismos(self, beta1_data: Dict) -> None:
         """Persiste el catálogo sísmico vivo en TBL_HISTORICO_SISMICO (Juez).
 
@@ -278,7 +370,7 @@ class GeodynamicLayerRunner:
         retirado; los datos SIGUEN — alimentan la memoria de alfa2 (xray_*)
         y delta (trends_mean) vía tbl_xray_vivo / tbl_trends_vivo).
 
-        Hasta ahora `fetch_jupiter_data()` bajaba `xray_df` y `trends_df` cada
+        Hasta ahora `fetch_space_weather_attention()` bajaba `xray_df` y `trends_df` cada
         ciclo, se los pasaba al agente y los tiraba: no había escritor ni
         tabla. Por eso no había histórico que entrenar --- el mismo patrón
         del catálogo sísmico, no un problema de nombres de features.
@@ -466,13 +558,22 @@ class GeodynamicLayerRunner:
         kp_series = beta1_data.get("kp_series")
         # Sin serie de Kp → None (regla 7/8): el modificador se salta, igual
         # que con 0.0, pero components['kp'] lleva el NULL honesto.
-        kp = float(np.nanmean(kp_series)) if kp_series is not None and len(kp_series) > 0 else None
+        # Ítem 22 (2026-11-12): la serie ya es GFZ a 3 h (56 muestras = 7 d),
+        # no el entero NOAA de 1 min (~6 h). El Fantasma calibra su
+        # modificador de tormenta (Kp >= 5) sobre el Kp RECIENTE: los
+        # últimos 2 bloques = 6 h, la misma ventana que cubría la serie
+        # vieja. La media o el máximo sobre los 7 días diluirían la
+        # tormenta, y el máximo de 7 días reeditaría el bug del 2026-10-08
+        # de omega (un máximo de ventana larga contra un umbral instantáneo).
+        kp = None
         kp_max = None
         if kp_series is not None and len(kp_series) > 0:
             _ks = np.asarray(kp_series, dtype=float)
             _ks = _ks[np.isfinite(_ks)]
             if _ks.size:
-                kp_max = float(_ks.max())
+                _reciente = _ks[-2:]
+                kp = float(_reciente.mean())
+                kp_max = float(_reciente.max())
 
         lod_series = beta1_data.get("lod_ms")
         lod_ms = float(np.nanmean(lod_series)) if lod_series is not None and len(lod_series) > 0 else None
@@ -519,10 +620,13 @@ class GeodynamicLayerRunner:
                 compute_hurricane_proximity,
             )
             cyclones = fetch_active_hurricanes()
+            if cyclones is None:
+                return {"status": "unavailable"}
             if not cyclones:
-                return {}
+                return {"status": "no_active_storms", "active_cyclones": []}
             nearby = compute_hurricane_proximity(cyclones, 19.0, -99.0, max_distance_deg=15.0)
             return {
+                "status": "measured",
                 "active_cyclones": [
                     {
                         "name": c.name, "category": c.category,
@@ -536,7 +640,7 @@ class GeodynamicLayerRunner:
             }
         except Exception as e:
             logger.warning(f"Hurricane data fetch failed (non-blocking): {e}")
-            return {}
+            return {"status": "unavailable"}
 
     def _aplicar_modelos(self, signals) -> None:
         """Pasa los rasgos del ciclo por el modelo de cada bot.
@@ -728,9 +832,10 @@ class GeodynamicLayerRunner:
         # agregados de ventana, porque añadió los rasgos canónicos enteros.
         #
         # Se le pasa el Kp reciente con nombre PROPIO e inequívoco, y es la
-        # MISMA cantidad con la que se calcula el Fantasma (media de la serie
-        # viva de Kp, ~6 h a resolución de minuto), para que las dos ramas no
-        # midan cosas distintas. Sin serie va None: la regla nombra la ausencia
+        # MISMA cantidad con la que se calcula el Fantasma (media de los
+        # últimos 2 bloques GFZ = 6 h; antes, media de la serie viva de Kp
+        # NOAA ~6 h a 1 min), para que las dos ramas no midan cosas
+        # distintas. Sin serie va None: la regla nombra la ausencia
         # en vez de caer al máximo de la ventana, que es lo que la rompió.
         kp_reciente = None
         serie_kp = (beta1_data or {}).get("kp_series")
@@ -739,7 +844,7 @@ class GeodynamicLayerRunner:
             v = _np.asarray(serie_kp, dtype=float)
             v = v[_np.isfinite(v)]
             if v.size:
-                kp_reciente = float(v.mean())
+                kp_reciente = float(v[-2:].mean())
         omega_data["kp_reciente"] = kp_reciente
         return omega_data
 
@@ -840,8 +945,8 @@ class GeodynamicLayerRunner:
         self._bind_locf()
 
         # T-4 (2026-11-10): fail-soft simetrico — alfa1/beta2/delta con
-        # el mismo try/except que ya tenian beta1 y jupiter. Un fetch que
-        # revienta ya no aborta el ciclo entero.
+        # el mismo try/except que ya tenian beta1 y el fetch de atencion.
+        # Un fetch que revienta ya no aborta el ciclo entero.
         try:
             alfa1_data = self.pipeline.fetch_alfa1_data()
         except Exception as e:
@@ -863,12 +968,13 @@ class GeodynamicLayerRunner:
             logger.warning(f"Delta fetch failed (non-blocking): {e}")
             delta_data = {}
 
-        # GOES X-ray + Google Trends (2026-10-18: jupiter RETIRADO; el fetch
+        # GOES X-ray + Google Trends (2026-10-18: el bot Júpiter está
+        # RETIRADO; el fetch — ahora `fetch_space_weather_attention()` —
         # y la persistencia SIGUEN porque alimentan la memoria de alfa2
         # (xray_*) y delta (trends_mean) vía tbl_xray_vivo / tbl_trends_vivo).
         atencion_data: Optional[Dict] = None
         try:
-            atencion_data = self.pipeline.fetch_jupiter_data()
+            atencion_data = self.pipeline.fetch_space_weather_attention()
         except Exception as e:
             logger.warning(f"GOES/Trends fetch failed (non-blocking): {e}")
 
@@ -879,12 +985,24 @@ class GeodynamicLayerRunner:
         risk = self._compute_precursor_risk(alfa1_data, beta1_data, beta2_data)
 
         hurricane_data = self._fetch_hurricane_data()
-        detections = self.scanner.scan(
-            alfa1_data, beta1_data, beta2_data,
-            hurricane_data=hurricane_data,
-            financial_data=delta_data,
-            risk=risk,
-        )
+        # D-01 (bloque B): fail-soft — el scanner es el único paso del
+        # ciclo sin try/except (todos los fetch de arriba lo tienen). Si
+        # scan revienta (p. ej. el TypeError del clon: detect_silent_trigger
+        # sin sample_hours), el ciclo entero moría y ni los agentes ni el
+        # muro corrían. En vivo el detector SÍ acepta sample_hours
+        # (core/precursor/precursor_types.py:233) y el journal lleva 0
+        # TypeError — el endurecimiento es preventivo, no un fix de un
+        # error vivo. Sin detecciones el muro evalúa 0 paredes activas.
+        try:
+            detections = self.scanner.scan(
+                alfa1_data, beta1_data, beta2_data,
+                hurricane_data=hurricane_data,
+                financial_data=delta_data,
+                risk=risk,
+            )
+        except Exception as e:  # noqa: BLE001 — D-01: fail-soft, el ciclo sigue
+            logger.warning("Scanner failed (fail-soft, sin detecciones): %s", e)
+            detections = []
         self.last_detections = detections
 
         muro_result = self.muro.evaluate(detections)
@@ -892,12 +1010,17 @@ class GeodynamicLayerRunner:
 
         self.alfa1.ingest(alfa1_data)
         self.beta1.ingest(beta1_data)
+        # Cable figura beta1 -> beta2 (item 23): beta1 se analiza
+        # PRIMERO y su figura + el catalogo de patrones entran a beta2
+        # antes de su ingest. El orden de `signals` no cambia.
+        beta1_signal = self.beta1.analyze()
+        beta2_data = self._preparar_beta2(beta1_signal, beta2_data)
         self.beta2.ingest(beta2_data)
         self.delta.ingest(delta_data)
 
         signals: List[AgentSignal] = [
             self.alfa1.analyze(),
-            self.beta1.analyze(),
+            beta1_signal,
             self.beta2.analyze(),
             self.delta.analyze(),
         ]

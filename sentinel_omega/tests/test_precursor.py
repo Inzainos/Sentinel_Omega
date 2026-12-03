@@ -207,9 +207,9 @@ class TestAssertivityTracker:
     def test_hit_within_radius(self):
         self.tracker.record_prediction(17.0, -99.5, "HIGH", 25.0)
         self.tracker.ingest_events([
-            {"latitude": 16.5, "longitude": -99.0, "magnitude": 5.2, "time": time.time()},
+            {"latitude": 16.5, "longitude": -99.0, "magnitude": 5.6, "time": time.time()},
         ])
-        result = self.tracker.validate(min_magnitude=4.5)
+        result = self.tracker.validate()  # D2: piso por defecto 5.5
         assert result.hits == 1
         assert result.false_alarms == 0
         assert result.hit_rate == 1.0
@@ -233,9 +233,9 @@ class TestAssertivityTracker:
 
     def test_miss_no_predictions(self):
         self.tracker.ingest_events([
-            {"latitude": 17.0, "longitude": -99.5, "magnitude": 5.0, "time": time.time()},
+            {"latitude": 17.0, "longitude": -99.5, "magnitude": 5.6, "time": time.time()},
         ])
-        result = self.tracker.validate()
+        result = self.tracker.validate()  # D2: piso por defecto 5.5
         assert result.misses == 1
         assert result.total_predictions == 0
 
@@ -250,13 +250,27 @@ class TestAssertivityTracker:
 
         self.tracker.ingest_events([
             {"latitude": 16.8, "longitude": -99.2, "magnitude": 5.5, "time": time.time()},
-            {"latitude": 14.5, "longitude": -91.5, "magnitude": 4.8, "time": time.time()},
+            {"latitude": 14.5, "longitude": -91.5, "magnitude": 5.8, "time": time.time()},
         ])
-        result = self.tracker.validate()
+        result = self.tracker.validate()  # D2: piso por defecto 5.5
         assert result.hits == 2
         assert result.false_alarms == 1
 
+    def test_evento_bajo_el_piso_no_cuenta(self):
+        # D2: con el piso en 5.5, un M5.2 no es evento (SISMO_M5_low):
+        # no es hit, no es miss, no entra al total de eventos.
+        self.tracker.record_prediction(17.0, -99.5, "HIGH", 25.0)
+        self.tracker.ingest_events([
+            {"latitude": 17.0, "longitude": -99.5, "magnitude": 5.2, "time": time.time()},
+        ])
+        result = self.tracker.validate()
+        assert result.hits == 0
+        assert result.total_events == 0
+        assert result.misses == 0
+        assert result.false_alarms == 1
+
     def test_min_magnitude_filter(self):
+        # El umbral explicito sigue funcionando: un M3.0 no pasa ni con 4.5.
         self.tracker.record_prediction(17.0, -99.5, "HIGH", 25.0)
         self.tracker.ingest_events([
             {"latitude": 17.0, "longitude": -99.5, "magnitude": 3.0, "time": time.time()},
@@ -303,7 +317,7 @@ class TestMolchanBaseline:
     def test_event_in_one_slot(self):
         now = time.time()
         events = [
-            {"latitude": 17.0, "longitude": -99.5, "magnitude": 5.0,
+            {"latitude": 17.0, "longitude": -99.5, "magnitude": 5.6,
              "time": now - 3600},   # último slot
         ]
         rate, hits, cells = self.baseline.base_rate(
@@ -316,7 +330,7 @@ class TestMolchanBaseline:
     def test_usgs_milliseconds_accepted(self):
         now = time.time()
         events = [
-            {"latitude": 17.0, "longitude": -99.5, "magnitude": 5.0,
+            {"latitude": 17.0, "longitude": -99.5, "magnitude": 5.6,
              "time": (now - 3600) * 1000},   # ms estilo USGS FDSN
         ]
         rate, hits, _ = self.baseline.base_rate(
@@ -329,6 +343,9 @@ class TestMolchanBaseline:
         events = [
             {"latitude": 17.0, "longitude": -99.5, "magnitude": 3.0,
              "time": now - 3600},
+            # D2: un M5.2 tambien queda bajo el piso 5.5 (SISMO_M5_low).
+            {"latitude": 17.0, "longitude": -99.5, "magnitude": 5.2,
+             "time": now - 7200},
         ]
         rate, hits, _ = self.baseline.base_rate(
             [(17.0, -99.5)], events, window_days=30, now=now,
@@ -338,7 +355,7 @@ class TestMolchanBaseline:
     def test_gain_computed(self):
         now = time.time()
         events = [
-            {"latitude": 17.0, "longitude": -99.5, "magnitude": 5.0,
+            {"latitude": 17.0, "longitude": -99.5, "magnitude": 5.6,
              "time": now - 3600},
         ]
         res = self.baseline.evaluate(
@@ -360,7 +377,7 @@ class TestMolchanBaseline:
         now = time.time()
         # Zona que tiembla en cada slot: la tasa base es 1.0
         events = [
-            {"latitude": 17.0, "longitude": -99.5, "magnitude": 5.0,
+            {"latitude": 17.0, "longitude": -99.5, "magnitude": 5.6,
              "time": now - (s * 72 + 1) * 3600}
             for s in range(10)
         ]
@@ -376,10 +393,10 @@ class TestMolchanBaseline:
         tracker = AssertivityTracker(radius_degrees=5.0, window_days=30)
         tracker.record_prediction(17.0, -99.5, "HIGH", 25.0)
         tracker.ingest_events([
-            {"latitude": 16.5, "longitude": -99.0, "magnitude": 5.2,
+            {"latitude": 16.5, "longitude": -99.0, "magnitude": 5.6,
              "time": time.time()},
         ])
-        result, baseline = tracker.validate_with_baseline()
+        result, baseline = tracker.validate_with_baseline()  # D2: piso 5.5
         assert result.hit_rate == 1.0
         assert baseline.base_rate > 0
         assert baseline.gain is not None
@@ -420,7 +437,7 @@ class TestGeodynamicPrecursorIntegration:
             patch.object(runner.pipeline, "fetch_alfa1_data", return_value=mock_alfa1),
             patch.object(runner.pipeline, "fetch_beta1_data", return_value=mock_beta1),
             patch.object(runner.pipeline, "fetch_delta_data", return_value=mock_delta),
-            patch.object(runner.pipeline, "fetch_jupiter_data", return_value={}),
+            patch.object(runner.pipeline, "fetch_space_weather_attention", return_value={}),
         ):
             consensus = runner.run()
 
@@ -439,7 +456,7 @@ class TestGeodynamicPrecursorIntegration:
             patch.object(runner.pipeline, "fetch_alfa1_data", return_value={}),
             patch.object(runner.pipeline, "fetch_beta1_data", return_value={}),
             patch.object(runner.pipeline, "fetch_delta_data", return_value={}),
-            patch.object(runner.pipeline, "fetch_jupiter_data", return_value={}),
+            patch.object(runner.pipeline, "fetch_space_weather_attention", return_value={}),
         ):
             consensus = runner.run()
 
@@ -964,7 +981,10 @@ class TestPrecursorScanner:
             "plasma_speed": [400.0] * len(serie_bz),
         })
         alfa1 = {"omni_dataframe": omni_df}
-        beta1 = {"kp_series": np.array([4.0] + [1.0] * 119)}  # Kp alto hace 2 h, no ahora
+        # Ítem 22 (2026-11-12): la serie es GFZ a 3 h; el pico queda 2
+        # bloques atrás (6 h) y el último bloque (3 h, el corte honesto más
+        # cercano al de 2 h) ya está en calma: no es perturbación ACTIVA.
+        beta1 = {"kp_series": np.array([4.0, 1.0, 1.0])}  # Kp alto hace 2 bloques, no ahora
         detections = scanner.scan(alfa1, beta1, {})
         pert = [d for d in detections if d.tipo == PrecursorType.PERTURBACION_GEOMAGNETICA]
         assert len(pert) == 0, "la grieta de ayer NO es perturbación ACTIVA"
@@ -1099,12 +1119,16 @@ class TestScannerFinancialCorrelation:
         assert fin[0].values["fear_greed"] == 10
 
     def test_triple_signal(self):
+        # F-DELTA-3 (2026-11-13): market_signal ya no se cuenta — el conteo
+        # es de las 3 señales independientes (FGI, VIX, BTC). Con las 3
+        # activas el conteo es 3, no 4; market_signal sigue en values.
         scanner = self._make_scanner()
         financial = {"fear_greed": 8, "vix": 45.0, "btc_change_pct": -15.0, "market_signal": "bearish"}
         detections = scanner.scan({}, {}, {}, financial_data=financial)
         fin = [d for d in detections if d.tipo == PrecursorType.CORRELACION_FINANCIERA]
         assert len(fin) == 1
-        assert fin[0].values["active_financial_signals"] == 4
+        assert fin[0].values["active_financial_signals"] == 3
+        assert fin[0].values["market_signal"] == "bearish"
 
     def test_calm_market_no_detection(self):
         scanner = self._make_scanner()
@@ -1443,7 +1467,7 @@ def test_alfa1_no_arrastra_huecos_de_viento():
     with patch(mod + "fetch_mag_field", return_value=mag), \
          patch(mod + "fetch_solar_wind", return_value=wind), \
          patch(mod + "fetch_proton_flux", return_value=None), \
-         patch(mod + "fetch_kp_index", return_value=None):
+         patch(mod + "fetch_kp_history", return_value=None):
         omni = GeodynamicPipeline().fetch_alfa1_data()["omni_dataframe"].set_index("time_tag")
     v = omni["plasma_speed"]
     assert v[t[2]] == 410.0                      # 1 minuto: alineación

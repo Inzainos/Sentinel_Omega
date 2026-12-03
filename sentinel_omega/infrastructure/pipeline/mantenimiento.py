@@ -257,9 +257,11 @@ def barrido_diario(db_path: str, dias_full: int = DIAS_RETENCION_FULL,
         )
         # Y acto seguido, aprenderlos. Promover sin aprender deja los datos en
         # la memoria sin convertirlos en firmas, que es lo que el sistema usa
-        # para reconocer. Medido el 2026-09-25: la corrida COMPLETA tarda 36 h
-        # (186.806 eventos a 1,5/s) y por eso nunca se programó; la incremental
-        # tardó 190 s con 22 días acumulados y dejó 89 firmas nuevas.
+        # para reconocer. Medido el 2026-10-29: la corrida COMPLETA tarda
+        # 3.35 h (186.806 eventos; 12,064 s de entrenamiento, 205 min en
+        # total, en SERIE — estado/REPORTE_REBUILD.md) y por eso nunca se
+        # programó; la incremental tardó 190 s con 22 días acumulados y
+        # dejó 89 firmas nuevas.
         if not dry_run:
             try:
                 from sentinel_omega.infrastructure.pipeline.entrenamiento import (

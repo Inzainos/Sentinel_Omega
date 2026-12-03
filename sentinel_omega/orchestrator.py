@@ -66,7 +66,7 @@ class SentinelOrchestrator:
 
         logger.info(f"=== {config.project_name} v{config.version} ===")
         logger.info(f"Author: {config.author}")
-        logger.info(f"Architecture: multi-agent — hierarchical Schumann-correlated consensus")
+        logger.info("Architecture: multi-agent — hierarchical cross-family consensus")
 
     def _leer_go_alfa2(self) -> tuple[Optional[float], Optional[Dict], Optional[Dict]]:
         """Una conexión read-only para el contexto solar/térmico del despacho.
@@ -104,7 +104,8 @@ class SentinelOrchestrator:
         try:
             row = conn.execute(
                 "SELECT flux_max, flux_avg, banda FROM tbl_xray_vivo "
-                "WHERE timestamp_blk >= datetime('now', '-24 hours') "
+                "WHERE banda='0.1-0.8nm' "
+                "AND timestamp_blk >= datetime('now', '-24 hours') "
                 "ORDER BY flux_max DESC LIMIT 1"
             ).fetchone()
             if row and row[0] is not None:
@@ -224,7 +225,7 @@ class SentinelOrchestrator:
                     )
                     try:
                         descripciones = {
-                            "schumann": "Schumann alterada - latido Tierra cambia. Precede sismos/volcanes 3-14 dias.",
+                            "schumann": "Actividad Schumann medida como contexto; la hipótesis de precursores sísmicos está cerrada en negativo.",
                             "sismo_cluster": "Enjambre sismico - agrupacion anomala. Ventana 14 dias.",
                         }
                         tipo_key = getattr(detection.tipo, "value", str(detection.tipo)).lower()

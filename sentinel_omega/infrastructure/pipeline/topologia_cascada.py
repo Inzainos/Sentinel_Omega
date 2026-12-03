@@ -317,7 +317,8 @@ def poblar_eventos_volcanicos_fuente(conn: sqlite3.Connection, dry_run: bool) ->
                 (evento_id, str(row["volcano"]), fecha_str, float(row["lat"]),
                  float(row["lon"]), str(row.get("type", "")),
                  float(row["vei"]) if pd.notna(row.get("vei")) else None,
-                 float(row.get("so2_kt", 0.0)), nodo["id"], version),
+                 float(row["so2_kt"]) if pd.notna(row.get("so2_kt")) else None,
+                 nodo["id"], version),
             )
         total += 1
     if not dry_run:

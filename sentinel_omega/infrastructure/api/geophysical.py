@@ -76,7 +76,7 @@ def fetch_lod_series(days: int = 90, historico: bool = False) -> Optional[pd.Dat
         return None
 
 
-def compute_lunar_phase(date: Optional[datetime] = None) -> Dict[str, float]:
+def compute_lunar_phase(date: Optional[datetime] = None) -> Dict[str, Optional[float]]:
     """
     Compute current lunar phase using PyEphem.
     Returns phase fraction (0=new, 0.5=full, 1=new again) and illumination %.
@@ -84,8 +84,12 @@ def compute_lunar_phase(date: Optional[datetime] = None) -> Dict[str, float]:
     try:
         import ephem
     except ImportError:
-        logger.warning("ephem not installed — returning default lunar phase")
-        return {"phase_fraction": 0.5, "illumination_pct": 50.0, "phase_angle_deg": 180.0}
+        logger.warning("ephem not installed — lunar phase unavailable (NULL)")
+        return {
+            "phase_fraction": None,
+            "illumination_pct": None,
+            "phase_angle_deg": None,
+        }
 
     if date is None:
         date = datetime.now(timezone.utc)
@@ -98,7 +102,14 @@ def compute_lunar_phase(date: Optional[datetime] = None) -> Dict[str, float]:
     prev_new = ephem.previous_new_moon(date)
     cycle_length = float(next_new - prev_new)
     days_since_new = float(ephem.Date(date) - prev_new)
-    phase_fraction = days_since_new / cycle_length if cycle_length > 0 else 0.5
+    phase_fraction = days_since_new / cycle_length if cycle_length > 0 else None
+    if phase_fraction is None:
+        logger.warning("Lunar cycle length unavailable — lunar phase NULL")
+        return {
+            "phase_fraction": None,
+            "illumination_pct": None,
+            "phase_angle_deg": None,
+        }
 
     phase_angle = phase_fraction * 360.0
 
@@ -121,7 +132,8 @@ def compute_lunar_phase_series(days: int = 30) -> np.ndarray:
     try:
         import ephem
     except ImportError:
-        return np.full(days, 0.5)
+        logger.warning("ephem not installed — lunar series unavailable (NaN/NULL)")
+        return np.full(days, np.nan)
 
     from datetime import timedelta
 
@@ -133,6 +145,6 @@ def compute_lunar_phase_series(days: int = 30) -> np.ndarray:
         prev_new = ephem.previous_new_moon(target)
         cycle = float(next_new - prev_new)
         elapsed = float(ephem.Date(target) - prev_new)
-        phases.append(elapsed / cycle if cycle > 0 else 0.5)
+        phases.append(elapsed / cycle if cycle > 0 else np.nan)
 
     return np.array(phases)

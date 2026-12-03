@@ -165,7 +165,12 @@ class AllONNXModelsConfig:
     delta: ONNXModelConfig = field(default_factory=lambda: ONNXModelConfig(
         name="delta",
         model_path="delta_financial_lstm.onnx",
-        input_features=16,
+        input_features=18,   # H20 (2026-11-26, C-M13): 16 → 18, vector con
+        # `delta_cross_coupling` × 2. Coincide con BOT_DIMS["delta"] (la
+        # dimensión la fija el entrenador desde X.shape[1], no esta
+        # constante; ver features_onnx.py). enabled sigue False: el modelo
+        # de 18 entradas se entrena en el reentrenamiento final y la
+        # compuerta decide; el fósil de 16 está archivado.
         output_shape=(1, 2),
         confidence_threshold=0.50,
         enabled=False      # constante — ver «MODELOS APAGADOS POR CONSTANTES»

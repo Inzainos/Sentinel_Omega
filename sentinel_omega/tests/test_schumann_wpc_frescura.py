@@ -127,6 +127,17 @@ def test_imagen_fresca_con_valor_nuevo_si_es_lectura(wpc):
     assert r == (8.31, 24.0)
 
 
+def test_imagen_fresca_devuelve_su_procedencia_si_se_solicita(wpc):
+    wpc["last_modified"] = FRESCA
+    wpc["valor"] = (8.31, 24.0)
+    r = sch.fetch_schumann_resonance(
+        cleanup=False, previa=(8.26, 21.46), ahora=T0,
+        con_procedencia=True,
+    )
+    assert r[:2] == (8.31, 24.0)
+    assert r[2]["fuente_timestamp"] == FRESCA
+
+
 def test_valor_identico_a_la_lectura_previa_no_es_lectura(wpc):
     wpc["last_modified"] = FRESCA
     assert sch.fetch_schumann_resonance(cleanup=False, previa=(8.26, 21.46), ahora=T0) is None
