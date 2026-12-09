@@ -14,8 +14,7 @@ __pycache__/
 .streamlit/
 
 # secrets ? never commit
-.env
-.env.*
+.env*
 !.env.example
 
 # --- añadido 2026-09-20: ruido de salida y árbol duplicado ---
