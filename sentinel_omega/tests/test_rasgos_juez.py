@@ -1,4 +1,9 @@
-"""La reconstrucción de rasgos del Juez: que sea dato real, no relleno.
+"""Los lectores de telemetría del Juez (`rasgos_en`): que sea dato real, no relleno.
+
+RETIRADA 2026-12-04 (A.8, M3-M29/M31, GO del Capitán): la reconstrucción
+(`reconstruir_faltantes`, `cargar_reconstruidos`, `asegurar_tabla`) y su tabla
+`tbl_juez_rasgos_reconstruidos` se retiraron; las pruebas que las cubrían se
+retiraron con ellas. Lo que queda aquí defiende `rasgos_en`.
 
 Contexto (2026-09-26): 19.791 de las 21.204 filas vivas juzgadas llevaban
 `features_generales` vacío, y los 313 FALLO --- la única casilla que pesa 10 ---
@@ -12,7 +17,6 @@ sé» para el modelo sólo si nadie lo escribe como si fuera medido.
 
 from __future__ import annotations
 
-import json
 import sqlite3
 
 import pytest
@@ -22,10 +26,7 @@ from sentinel_omega.models.rasgos_juez import (
     RASGOS_VALIDADOS,
     VENTANA_H,
     _no_muy_vieja,
-    asegurar_tabla,
-    cargar_reconstruidos,
     rasgos_en,
-    reconstruir_faltantes,
 )
 
 
@@ -201,83 +202,6 @@ def test_solo_salen_rasgos_validados(base):
     assert set(rasgos) <= set(RASGOS_VALIDADOS)
 
 
-def test_lo_que_el_bot_vio_manda_sobre_lo_reconstruido(base):
-    """Una fila con rasgos propios NO se toca: son los de verdad."""
-    _clima(base, ["2026-09-10 10:00"])
-    import datetime
-    ts = datetime.datetime(2026, 9, 10, 12, 0).timestamp()
-    base.execute(
-        "INSERT INTO TBL_JUEZ_AUDITORIA (timestamp, bot_name, resultado, "
-        "detalles_json, fase) VALUES (?,?,?,?,?)",
-        (ts, "alfa1", "ACIERTO",
-         json.dumps({"features_generales": {"bz_mean": -99.0}}), "viva"),
-    )
-    base.execute(
-        "INSERT INTO TBL_JUEZ_AUDITORIA (timestamp, bot_name, resultado, "
-        "detalles_json, fase) VALUES (?,?,?,?,?)",
-        (ts, "beta1", "FALLO",
-         json.dumps({"features_generales": {}}), "viva"),
-    )
-    base.commit()
-    r = reconstruir_faltantes(base)
-    assert r["ya_tenian"] == 1
-    assert r["reconstruidas"] == 1
-    guardados = cargar_reconstruidos_de(base)
-    assert len(guardados) == 1
-    # la que se reconstruyó es la de beta1, y con el Bz de la telemetría
-    (rasgos,) = guardados.values()
-    assert rasgos["bz_mean"] == pytest.approx(-5.0)
-
-
-def cargar_reconstruidos_de(conn):
-    filas = conn.execute(
-        "SELECT juez_id, rasgos_json FROM tbl_juez_rasgos_reconstruidos"
-    ).fetchall()
-    return {int(i): json.loads(r) for i, r in filas}
-
-
-def test_medir_no_escribe(base):
-    _clima(base, ["2026-09-10 10:00"])
-    import datetime
-    base.execute(
-        "INSERT INTO TBL_JUEZ_AUDITORIA (timestamp, bot_name, resultado, "
-        "detalles_json, fase) VALUES (?,?,?,?,?)",
-        (datetime.datetime(2026, 9, 10, 12, 0).timestamp(), "alfa1", "FALLO",
-         "{}", "viva"),
-    )
-    base.commit()
-    r = reconstruir_faltantes(base, escribir=False)
-    assert r["reconstruidas"] == 1
-    assert r["escrito"] is False
-    assert cargar_reconstruidos_de(base) == {}
-
-
-def test_un_ciclo_se_consulta_una_vez(base):
-    """Ocho bots comparten instante: ocho filas, UN barrido de telemetría."""
-    _clima(base, ["2026-09-10 10:00"])
-    import datetime
-    ts = datetime.datetime(2026, 9, 10, 12, 0).timestamp()
-    for bot in ("alfa1", "alfa2", "beta1", "beta2", "delta", "omega", "loki",
-                "jupiter"):
-        base.execute(
-            "INSERT INTO TBL_JUEZ_AUDITORIA (timestamp, bot_name, resultado, "
-            "detalles_json, fase) VALUES (?,?,?,?,?)",
-            (ts, bot, "ACIERTO", "{}", "viva"),
-        )
-    base.commit()
-    r = reconstruir_faltantes(base)
-    assert r["reconstruidas"] == 8
-    assert r["bloques_distintos"] == 1
-
-
-def test_la_tabla_es_forward_only(base):
-    """Crearla dos veces no rompe, y la auditoría no se toca."""
-    asegurar_tabla(base)
-    asegurar_tabla(base)
-    cols = [r[1] for r in base.execute("PRAGMA table_info(TBL_JUEZ_AUDITORIA)")]
-    assert "rasgos_json" not in cols  # nada se añadió a la auditoría
-
-
 def test_antiguedad_rechaza_el_futuro_y_lo_viejo():
     """Una fila posterior al instante no representa a ese instante."""
     assert _no_muy_vieja("2026-09-10 10:00", "2026-09-10 12:00", 24) is True
@@ -285,12 +209,6 @@ def test_antiguedad_rechaza_el_futuro_y_lo_viejo():
     assert _no_muy_vieja("2026-09-10 14:00", "2026-09-10 12:00", 24) is False
     assert _no_muy_vieja(None, "2026-09-10 12:00", 24) is False
     assert set(ANTIGUEDAD_MAX_H) == {"satelital", "xray", "trends", "lunar"}
-
-
-def test_cargar_reconstruidos_sin_tabla_no_revienta(tmp_path):
-    p = tmp_path / "vacia.db"
-    sqlite3.connect(str(p)).close()
-    assert cargar_reconstruidos(str(p)) == {}
 
 
 def test_un_total_parcial_no_se_presenta_como_completo(base):

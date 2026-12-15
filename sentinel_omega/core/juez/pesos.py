@@ -13,7 +13,7 @@ import logging
 import re
 import sqlite3
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Set
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +67,42 @@ def cargar_pesos(
     return pesos
 
 
+def bots_sin_evidencia(
+    conn: sqlite3.Connection,
+    minimo_ventanas: int = 50,
+    minimo_eventos: int = 20,
+    minimo_por_clase: Optional[int] = None,
+) -> Set[str]:
+    """Bots con peso almacenado sin merito ni competencia medidos (P1-B, M3-M30).
+
+    El universo son los bots de TBL_PESOS_BOTS; un bot tiene evidencia si
+    aparece en `pesos_por_merito` (merito contra el silencio, fase viva) o
+    en `pesos_por_competencia` (competencia por clase, trasfondo/viva). Los
+    demas no han sido medidos: el Padre no debe degradarles la ALERTA a
+    WATCH solo porque su peso almacenado este bajo el umbral (GO del
+    Capitan 2026-12-04, P1 opcion B). Los nombres salen en minuscula, como
+    los devuelve `pesos_por_merito` / `pesos_por_competencia`.
+    """
+    if minimo_por_clase is None:
+        # MINIMO_POR_CLASE se define mas abajo en este modulo; se resuelve
+        # en llamada, no en la firma, para no romper la importacion.
+        minimo_por_clase = MINIMO_POR_CLASE
+    try:
+        almacenados = {
+            r[0].lower()
+            for r in conn.execute("SELECT bot_name FROM TBL_PESOS_BOTS").fetchall()
+            if r[0]
+        }
+    except sqlite3.OperationalError:
+        return set()
+    con_evidencia = set(
+        pesos_por_merito(
+            conn, minimo_ventanas=minimo_ventanas, minimo_eventos=minimo_eventos
+        )
+    ) | set(pesos_por_competencia(conn, minimo_por_clase))
+    return almacenados - con_evidencia
+
+
 def _ajustar(
     conn: sqlite3.Connection,
     bot: str,
@@ -110,9 +146,11 @@ def castigar(
     base_geo protocol: the punishment scales with the gravity of the error —
     missing an M7 hurts far more than missing an M5 (gravedad M5=1, M6=2,
     M7=3; decay factor raised to gravedad). The Padre pays double.
+    Un FALSO_POSITIVO pasa gravedad=0.5 (P2-A): la mitad de
+    castigo que fallar un M5.
     """
     base = CASTIGO_PADRE if es_padre else CASTIGO_HIJO
-    factor = base ** max(1.0, gravedad)
+    factor = base ** max(0.0, gravedad)
     nuevo = _ajustar(conn, bot, factor, es_fallo=True)
     logger.warning(
         f"CASTIGO {'x2 (PADRE)' if es_padre else 'x1'} a {bot} "

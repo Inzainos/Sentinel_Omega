@@ -473,6 +473,16 @@ def main():
     logger.info("=== REBUILD COMPLETO — inicio ===")
 
     _paso("Parar launcher", parar_launcher)
+    # O-ITEM5-6 (2026-11-27): si "Parar launcher" falla, el rebuild NO corre.
+    # _paso captura la excepción, loguea [X] FALLO y pone ok=False, pero
+    # main() seguía al wipe aunque el launcher no se hubiera parado — con
+    # Restart=always + watchdog, el launcher revive en medio del wipe.
+    # Mismo patrón que respaldo_o_abortar (C-M15): revisar ok y abortar.
+    if not resumen["pasos"][-1]["ok"]:
+        logger.error(
+            "Parar launcher FALLÓ: el rebuild NO corre (con Restart=always + "
+            "watchdog, el launcher reviviría en medio del wipe)")
+        raise SystemExit(1)
     if not args.no_wipe:
         respaldo_o_abortar()
         _paso("Vaciar memoria aprendida", vaciar_memoria)

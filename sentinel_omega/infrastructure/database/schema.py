@@ -45,6 +45,24 @@ _src = _src.replace(
     "schumann_hz     REAL,",
 )
 
+# Parche en carga (D6, H-FETCH 2026-12-10): el DDL canónico trae
+# `volatilidad_24h REAL DEFAULT 0.0` en tbl_psique_financiera — la misma
+# máquina de fabricación que el 7.83 de Schumann: cualquier INSERT que
+# omita la columna escribiría una "volatilidad cero medida". El escritor
+# del backcast (:666) ya la pasa explícita (NULL cuando no se mide, regla
+# 2) y el DDL de backcast.py ya no trae el DEFAULT, pero el DEFAULT es
+# una trampa parada. Los schema_parts son artefactos comprimidos; el
+# parche AQUÍ queda legible y auditable en el diff. Forward-only: las
+# tablas ya creadas conservan su DEFAULT viejo (SQLite no permite ALTER
+# de DEFAULT); esto corrige los checkouts nuevos. La DB viva se migra con
+# el bundle MIGRACION_D6_QUITAR_DEFAULT_VOLATILIDAD.sql (reconstrucción
+# de tabla, verificado en scratch por test_d6_migracion; lo aplica el
+# aplicador en la parada de despliegue, con respaldo previo).
+_src = _src.replace(
+    "    volatilidad_24h REAL DEFAULT 0.0",
+    "    volatilidad_24h REAL           -- sin medir = NULL; el 0.0 era fabricación (D6)",
+)
+
 # Parche en carga (D1, 2026-11-12): las dos tablas que guardan el nivel de
 # riesgo del Fantasma ganan `escala_version TEXT` (NULL = fila anterior a la
 # columna; la vista deriva la era por timestamp, frontera 2026-09-25

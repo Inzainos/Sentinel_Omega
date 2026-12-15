@@ -247,25 +247,15 @@ def test_sin_veredictos_lo_dice_en_vez_de_un_cero(tmp_path):
     assert "0.00" not in txt, "un cero fabricado donde no hubo medición"
 
 
-def test_el_digesto_LLEVA_las_dos_cosas(tmp_path, models_dir):
-    """Punta a punta: que el HTML que se enviaría las contenga de verdad.
-
-    Las dos funciones podían estar perfectas y no estar llamadas desde
-    `_build_digest` --- es exactamente el fallo que la regla cero persigue.
-    """
+def test_el_digesto_no_presume_modelos_ni_asertividad_sola(tmp_path, models_dir):
+    """El mensaje de cada hora es corto desde el 2026-12-15: ni palomas de
+    modelos ni una asertividad suelta. La confiabilidad va como ganancia."""
     _onnx(models_dir, "alfa1")
-    filas = ([("sin eventos", "ACIERTO")] * 90
-             + [("SISMO_M4.6", "ACIERTO")] * 5
-             + [("sin eventos", "FALSO_POSITIVO")] * 5)
-    db = _db_con_veredictos(tmp_path, filas)
-
+    db = _db_con_veredictos(tmp_path, [("sin eventos", "ACIERTO")] * 90)
     vig = cv.ConsensoVigilante(db_path=db, dry_run=True)
     html, _subject = vig._build_digest({"fantasma": 2.1, "muro_n": 1}, [])
-
-    assert "Vara del Juez" in html
-    assert "Modelos ONNX" in html
-    assert "habilidad" in html.lower()
-    assert "✅ ALFA1" not in html
+    assert "✅" not in html
+    assert "asertividad" not in html.lower()
 
 
 def test_el_bloque_del_LAG_dice_que_son_solo_las_especificas(tmp_path, models_dir):

@@ -371,6 +371,25 @@ class GeodynamicPipeline:
                     if e["magnitude"] >= 4.0 and e["timestamp"] >= _corte
                 )
 
+        # El pedido de arriba dice 30 días pero USGS corta en MAX_RESULTS (500)
+        # por fecha: con réplicas cubre ~4 días, y el M7.4 de Attu se salió de
+        # la lista y apagó el muro oceánico a los 4.5 días de los 7 de su
+        # ventana (2026-12-04). Los grandes se piden aparte; `seismic_events`
+        # no se toca (persistencia y rasgos de beta1 dependen de él).
+        from sentinel_omega.core.precursor.scanner import TSUNAMI_VENTANA_DIAS
+        grandes = fetch_earthquakes(min_magnitude=7.0, days=TSUNAMI_VENTANA_DIAS)
+        if grandes is None:
+            logger.warning("USGS M7+ de %d días no disponible: el muro oceánico "
+                           "solo ve los últimos 500 sismos", TSUNAMI_VENTANA_DIAS)
+        elif {"time", "magnitude", "depth_km"}.issubset(grandes.columns):
+            result["sismos_grandes"] = [
+                {"timestamp": float(pd.Timestamp(r["time"]).timestamp()),
+                 "magnitude": float(r["magnitude"]),
+                 "depth_km": depth_km_o_null(r["depth_km"])}
+                for _, r in grandes.iterrows()
+                if not pd.isna(r["time"]) and not pd.isna(r["magnitude"])
+            ]
+
         # Schumann: CORTE DIARIO (2026-10-26). El espectrograma de Tomsk se
         # descarga UNA vez al día (el launcher hace el corte al empezar el
         # ciclo); aquí sólo se LEE el valor del día — sin red, sin las 288
@@ -713,9 +732,11 @@ class GeodynamicPipeline:
                     if _rv is not None:
                         result[_k] = _rv
             else:
+                # D4 (H-FETCH, 2026-12-10): el log muestra el valor crudo;
+                # con `float(... or 0.0)` un None se veía como 0.0 medido.
                 logger.warning(
-                    "Delta enriched completeness=%.2f — omitting coupling keys (no zero write)",
-                    float(enriched.data_completeness or 0.0),
+                    "Delta enriched completeness=%s — omitting coupling keys (no zero write)",
+                    enriched.data_completeness,
                 )
 
             if enriched.geophysical:
@@ -954,12 +975,23 @@ class GeodynamicPipeline:
 
             completeness = result.get("delta_data_completeness")
             if completeness is None:
+                # D3 (H-FETCH, 2026-12-10): 0.0 = 0/4 fuentes medidas, un
+                # valor medido (ratio de fuentes), no un default inventado.
+                # Justificación por escrito (alcance del fix): cuando
+                # `delta_data_completeness` es None se calcula como
+                # `len(sources_ok or []) / 4.0`; 0 de 4 fuentes OK es 0.0,
+                # la medida misma. El `or 0.0` era código muerto en ese
+                # camino (`0.0 or 0.0` = 0.0) y se quita.
                 completeness = len(result.get("sources_ok") or []) / 4.0
             try:
-                completeness = float(completeness or 0.0)
+                completeness = float(completeness)
             except (TypeError, ValueError):
                 completeness = 0.0
             if not math.isfinite(completeness):
+                logger.warning(
+                    "delta_data_completeness no finito (%s); cae a 0.0 ts=%s",
+                    result.get("delta_data_completeness"), ts,
+                )
                 completeness = 0.0
 
             couplings = [
@@ -991,11 +1023,32 @@ class GeodynamicPipeline:
                     repo._commit()
                 return
 
+            # D9 (H-FETCH, 2026-12-10): '' es el valor canónico de "sin
+            # régimen" en esta cadena (DDL repository.py:809
+            # `regime_label TEXT DEFAULT ''`, default :833, y el propio
+            # repositorio hace `(regime_label or "")` en :867). Se
+            # documenta, no se cambia.
             regime = result.get("delta_regime_label") or ""
-            conf = _f(result.get("delta_confidence")) or 0.0
+            # D1 (H-FETCH, 2026-12-10): falta de dato = NULL (regla 7 del
+            # repo). `delta_confidence` ausente ya no se escribe como 0.0.
+            conf = _f(result.get("delta_confidence"))
+            if conf is None:
+                logger.warning(
+                    "delta_confidence ausente (NULL) ts=%s", ts,
+                )
             if completeness < 0.5 and regime == "EQUILIBRIUM":
                 regime = "INCOMPLETE"
-                conf = min(conf, 0.2)
+                if conf is not None:
+                    conf = min(conf, 0.2)
+
+            # D2 (H-FETCH, 2026-12-10): falta de dato = NULL (regla 7 del
+            # repo). `delta_composite_score` ausente ya no se escribe como
+            # 0.0 (que parecía "correlación cero medida").
+            _composite = _f(result.get("delta_composite_score"))
+            if _composite is None:
+                logger.warning(
+                    "delta_composite_score ausente (NULL) ts=%s", ts,
+                )
 
             conn.execute(
                 "INSERT OR REPLACE INTO tbl_delta_cross "
@@ -1009,11 +1062,18 @@ class GeodynamicPipeline:
                     _f(result.get("geo_coupling")),
                     _f(result.get("schumann_coupling")),
                     None if result.get("fear_greed") is None else abs(float(result["fear_greed"]) - 50) / 50.0,
-                    _f(result.get("delta_composite_score")) or 0.0,
+                    _composite,
                     regime,
                     conf,
                     completeness,
                     _f(result.get("geo_kp_max_3d")),
+                    # D8 (H-FETCH, 2026-12-10): 0 = sin tormenta
+                    # detectada/medida, convención de toda la cadena (DDL
+                    # repository.py:813 `geo_storm_active INTEGER DEFAULT
+                    # 0`, default del parámetro :837). Cambiar solo aquí
+                    # a NULL sería inconsistente: cualquier INSERT por
+                    # `repository.py` sin el parámetro seguiría dando 0.
+                    # Se documenta, no se cambia.
                     int(result.get("geo_storm_active") or 0),
                     _f(result.get("geo_schumann_deviation")),
                 ),

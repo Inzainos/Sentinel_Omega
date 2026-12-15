@@ -12,6 +12,25 @@ import pytest
 from sentinel_omega.infrastructure.pipeline.data_pipeline import GeodynamicPipeline
 from sentinel_omega.infrastructure.pipeline.layer_runners import GeodynamicLayerRunner
 from sentinel_omega.infrastructure.pipeline.legacy_loader import LegacyDataLoader
+
+
+@pytest.fixture(autouse=True)
+def _sin_red_delta(monkeypatch):
+    """Dos fuentes de `fetch_delta_data` salían a la red sin mock (2026-12-14):
+    Yahoo BTC y el `fetch_all(days=14)` de delta_enriched — ~80 s por test.
+    Sin dato (None) y fallo de red (ConnectionError) son las rutas reales
+    fail-soft; ningún test de este archivo prueba esas fuentes.
+    """
+    def _sin_red(*_a, **_k):
+        raise ConnectionError("red deshabilitada en test_pipeline")
+
+    monkeypatch.setattr(
+        "sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_yahoo_quote",
+        lambda *a, **k: None,
+    )
+    monkeypatch.setattr(
+        "sentinel_omega.core.delta_enriched.fetchers.fetch_all", _sin_red
+    )
 from sentinel_omega.core.shared.agent_base import SignalType
 
 

@@ -15,8 +15,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PDOC_PATCH = ROOT.parent / "p-doc-01-paquete" / "PARCHE_P_DOC_01_CHANGELOG_2026-11-28.md"
-HCL12_DIR = ROOT.parent / "h-cl-12-paquete"
+PDOC_PATCH = ROOT / "_trabajo" / "paquetes" / "P-DOC-01" / "PARCHE_P_DOC_01_CHANGELOG_2026-11-28.md"  # reubicado 2026-12-14
+HCL12_DIR = ROOT / "_trabajo" / "paquetes" / "H-CL" / "12"  # reubicado 2026-12-14
 ANCHOR_CHANGELOG = "## [Unreleased] - 2026-11-13"
 ANCHOR_CLAUDE = "## Key formulas"
 BACKUP_ROOT = Path("/home/deamon/backups/Sentinel_Omega/doc-sequence-2026-12")

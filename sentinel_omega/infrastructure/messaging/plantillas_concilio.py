@@ -37,6 +37,8 @@ from sentinel_omega.core.nodos import (
     sitio_nodo_desde_fila,
 )
 
+from sentinel_omega.infrastructure.messaging import lenguaje_claro as claro
+
 logger = logging.getLogger(__name__)
 
 DIR_PLANTILLAS = Path(
@@ -88,6 +90,17 @@ def debidas(ahora_ts: Optional[float] = None, db_path: str = "") -> List[str]:
         if toca and estado.get(tipo, 0) != tramo:
             debidas.append(tipo)
     return debidas
+
+
+#: Corte que se MANDA → horas que resume. La P2H ya no se manda (2026-12-15):
+#: se guarda como eslabón y el reporte horario cubre esas horas.
+CORTES = {"p6h": 6, "p12h": 12, "p24h": 24}
+
+
+def corte_debido(db_path: str, ahora_ts: Optional[float] = None) -> Optional[str]:
+    """El corte más largo que toca ahora, o ``None``."""
+    tocan = [t for t in debidas(ahora_ts, db_path) if t in CORTES]
+    return max(tocan, key=CORTES.__getitem__) if tocan else None
 
 
 def marcar(db_path: str, tipo: str) -> None:
@@ -208,6 +221,11 @@ def snapshot_2h(conn: sqlite3.Connection) -> Dict[str, Any]:
                     "sitio": sitio_nodo_desde_fila(conn, m.get("id_nodo")),
                     "id_nodo": m.get("id_nodo"),
                     "evento": m.get("event_class"),
+                    "evento_txt": claro.evento_txt(m.get("event_class")),
+                    "exigible": claro.evento_exigible(m.get("event_class")),
+                    # Con cuántos casos se midió ese lag: 14 días sobre 3
+                    # casos no se lee igual que sobre 300.
+                    "lag_n": m.get("lag_n"),
                     "similitud": m.get("similitud"),
                     "recurrencia": m.get("recurrencia"),
                     "lag_inicial_h": vh,
@@ -261,7 +279,7 @@ def _render_p2h(snap: Dict[str, Any]) -> str:
     L.append("")
     L.append(f"👻 Fantasma <code>{_f(c.get('fantasma'))}</code> · "
              f"{str(c.get('nivel_riesgo') or '—').upper()} · "
-             f"muro <code>{c.get('muro_walls_active')}/5</code>"
+             f"muro <code>{c.get('muro_walls_active')}/4</code>"  # H-M3: 4 muros (D11)
              + (" 🚨 BREACH" if c.get("muro_breach") else ""))
     tel = []
     if t.get("bz_nT") is not None:
@@ -436,10 +454,30 @@ def _render_comparativo(titulo: str, emojí: str, previos: List[Dict],
     return "\n".join(L)
 
 
+def leer_previo(ts: float, max_atraso_s: float = 4 * 3600.0) -> Optional[Dict[str, Any]]:
+    """El último snapshot guardado ANTES de `ts` (cualquier corte), si no es viejo."""
+    mejor: Optional[tuple] = None
+    for a in DIR_PLANTILLAS.glob("p*h_*.json"):
+        try:
+            sello = datetime.strptime(a.stem.split("_", 1)[1], "%Y%m%d_%H%M").replace(
+                tzinfo=timezone.utc).timestamp()
+        except (ValueError, IndexError):
+            continue
+        if ts - max_atraso_s <= sello <= ts and (mejor is None or sello > mejor[0]):
+            mejor = (sello, a)
+    if mejor is None:
+        return None
+    try:
+        return json.loads(mejor[1].read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        logger.warning("plantillas: %s ilegible: %s", mejor[1].name, exc)
+        return None
+
+
 # ── Orquestación de una corrida ──────────────────────────────────────────────
 
-def generar_y_enviar(tipo: str, conn: sqlite3.Connection, db_path: str) -> bool:
-    """Genera la plantilla debida, la persiste y la encola (Telegram)."""
+def generar(tipo: str, conn: sqlite3.Connection) -> bool:
+    """Guarda la plantilla debida (JSON + MD): es la cadena de la cascada."""
     DIR_PLANTILLAS.mkdir(parents=True, exist_ok=True)
     snap = snapshot_2h(conn)
     ts_tag = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M")
@@ -470,27 +508,138 @@ def generar_y_enviar(tipo: str, conn: sqlite3.Connection, db_path: str) -> bool:
              .replace("<i>", "*").replace("</i>", "*"),
         encoding="utf-8")
 
+    return True
+
+
+def enviar_corte(tipo: str, conn: sqlite3.Connection, ahora: Optional[float] = None) -> bool:
+    """El corte con su gráfica, en UN mensaje. Sustituye al reporte de la hora."""
+    from sentinel_omega.infrastructure.api.telegram import send_alert, send_photo
+    from sentinel_omega.infrastructure.messaging import mensajes
+    from sentinel_omega.infrastructure.messaging.consenso_vigilante import (
+        get_vigilante, webapp_url)
+
+    ahora = time.time() if ahora is None else ahora
+    horas = CORTES[tipo]
+    desde = ahora - horas * 3600.0
+    texto = mensajes.texto_corte(
+        horas, conn, snapshot_miniapp(conn), leer_previo(desde + 1800.0),
+        ahora=ahora, url=webapp_url())
+    foto = None
     try:
-        from sentinel_omega.infrastructure.api.telegram import send_alert
-        ok = send_alert(texto)
-        logger.info("PLANTILLA %s %s (%d señales)", tipo.upper(),
-                    "enviada" if ok else "encolada/falló",
-                    len(snap.get("senales") or []))
-        # La marca SOLO después del envío exitoso (2026-11-10): antes se
-        # marcaba primero y un fallo de Telegram perdía la plantilla hasta
-        # el siguiente slot. Si no salió (ok False o excepción), la marca
-        # no se mueve y la siguiente corrida reintenta.
-        if ok:
-            marcar(db_path, tipo)
-        return ok
-    except Exception as exc:  # noqa: BLE001 — persistida aunque no vuele
-        logger.warning("PLANTILLA %s persistida pero no enviada: %s", tipo, exc)
-        return False
+        foto = mensajes.grafica_corte(conn, desde, ahora, DIR_PLANTILLAS / f"corte_{tipo}.png")
+    except Exception as exc:  # noqa: BLE001 — el texto sale aunque no haya gráfica
+        logger.warning("CORTE %s sin gráfica: %s", tipo, exc)
+    en_pie = foto is not None and len(texto) <= 990   # límite del pie de foto
+    ok = en_pie and send_photo(str(foto), caption=texto)
+    if not ok:
+        ok = send_alert(texto, alert_type="CORTE")
+        if ok and foto is not None and not en_pie:
+            send_photo(str(foto))
+    if ok:
+        get_vigilante().marcar_corte()
+    logger.info("CORTE %s %s", tipo, "enviado" if ok else "NO salió; se reintenta")
+    return ok
 
 
 # ── Snapshot para la MiniApp (fresco cada ciclo, ≤5 min) ─────────────────────
 
 MINIAPP_JSON = Path("/home/deamon/Sentinel_Omega/estado/miniapp_estado.json")
+
+
+def _bots_miniapp(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
+    """Lo último que dijo cada bot y lo que opina su modelo en sombra.
+
+    Un bot sin fila viva sale con `senal=None` (no desaparece), y un modelo de
+    sombra que no opinó sale `None`: callarse no es decir «calma».
+    """
+    from sentinel_omega.core.sombra import medir_sombra
+
+    salida: List[Dict[str, Any]] = []
+    for bot, info in claro.BOTS.items():
+        f = conn.execute(
+            "SELECT timestamp, prediccion, confianza, detalles_json "
+            "FROM viva_real WHERE COALESCE(en_vivo,1)=1 AND bot_name=? "
+            "ORDER BY id DESC LIMIT 1", (bot,)
+        ).fetchone()
+        try:
+            det = json.loads(f[3] or "{}") if f else {}
+        except ValueError:
+            det = {}
+        m = medir_sombra(conn, bot)
+        salida.append({
+            "bot": bot, **info,
+            "ts": f[0] if f else None,
+            "senal": f[1] if f else None,
+            "senal_txt": claro.senal_txt(f[1]) if f else None,
+            "confianza": f[2] if f else None,
+            "sombra_senal": det.get("sombra_senal"),
+            "sombra_txt": claro.senal_txt(det.get("sombra_senal")),
+            "sombra_conf": det.get("sombra_conf"),
+            "sombra_peso": det.get("sombra_peso"),
+            "sombra_n": m["n"],
+            "sombra_eventos": m["eventos"],
+            "sombra_ganancia": m["ganancia"],
+        })
+    return salida
+
+
+def _muros_miniapp(conn: sqlite3.Connection) -> Dict[str, Any]:
+    """Cada muro: si está activo, qué lo encendió y cuándo fue la última vez.
+
+    `max_24h` existe porque una perturbación dura horas: ver solo el instante
+    hace parecer que nunca pasó nada (el Capitán vio 2 muros a las 6:40 y a las
+    8:00 ya eran 0).
+    """
+    from sentinel_omega.core.precursor.muro_cinco_eventos import (
+        WALL_ATMOSFERICO, WALL_GEOFISICO, WALL_MEMBERS, WALL_OCEANICO, WALL_SOLAR)
+
+    miembros = {"wall_geofisico": WALL_GEOFISICO, "wall_atmosferico": WALL_ATMOSFERICO,
+                "wall_oceanico": WALL_OCEANICO, "wall_solar": WALL_SOLAR}
+    ult = conn.execute(
+        "SELECT * FROM TBL_MURO_EVENTOS ORDER BY id DESC LIMIT 1").fetchone()
+    if ult is None:
+        return {"ts": None, "lista": None, "max_24h": None, "max_24h_ts": None}
+
+    def causas(fila, col):
+        de_este = {t.value for t in WALL_MEMBERS[miembros[col]]}
+        return [claro.precursor_txt(t)
+                for t in json.loads(fila["active_types_json"] or "[]") if t in de_este]
+
+    lista = []
+    for col, (nombre, vigila) in claro.MUROS.items():
+        previa = conn.execute(
+            f"SELECT timestamp, active_types_json FROM TBL_MURO_EVENTOS "
+            f"WHERE {col}=1 ORDER BY id DESC LIMIT 1").fetchone()
+        lista.append({
+            "nombre": nombre, "vigila": vigila, "activo": bool(ult[col]),
+            "causas": causas(ult, col) if ult[col] else [],
+            "ultima_vez": previa["timestamp"] if previa else None,
+            "ultima_causa": causas(previa, col) if previa else [],
+        })
+    pico = conn.execute(
+        "SELECT walls_active, MAX(timestamp) FROM TBL_MURO_EVENTOS "
+        "WHERE timestamp >= ? GROUP BY walls_active ORDER BY walls_active DESC LIMIT 1",
+        (ult["timestamp"] - 86400,)).fetchone()
+    return {"ts": ult["timestamp"], "lista": lista,
+            "max_24h": pico[0], "max_24h_ts": pico[1]}
+
+
+def _volcanes_miniapp(conn: sqlite3.Connection, dias: int = 7) -> Dict[str, Any]:
+    """Volcanes con calor visto por satélite (FIRMS) en los últimos `dias`.
+
+    Contexto: todavía no entra al voto de Alfa-2. `hasta` dice hasta qué día
+    hay dato cargado, para que «ninguno» no se confunda con «sin descargar».
+    """
+    hasta = conn.execute("SELECT MAX(hasta) FROM tbl_firms_log").fetchone()[0]
+    filas = conn.execute(
+        "SELECT volcan, SUM(n_focos), COUNT(DISTINCT fecha), MAX(fecha) "
+        "FROM tbl_firms_volcan_dia "
+        "WHERE fecha >= date('now', ?) AND n_focos > 0 "
+        "GROUP BY volcan ORDER BY 2 DESC, 1", (f"-{int(dias)} days",)
+    ).fetchall()
+    return {"dias": dias, "hasta": hasta, "lista": [
+        {"volcan": r[0], "focos": r[1], "dias_con_calor": r[2], "ultimo": r[3]}
+        for r in filas]}
 
 
 def snapshot_miniapp(conn: sqlite3.Connection) -> Dict[str, Any]:
@@ -510,6 +659,8 @@ def snapshot_miniapp(conn: sqlite3.Connection) -> Dict[str, Any]:
     _mapa = {"ACIERTO": "aciertos", "FALLO": "fallos",
              "FALSO_POSITIVO": "falsos_positivos"}
     ganancia = asertividad = asertividad_muda = None
+    juzgadas = con_evento = None
+    juzgado_desde = None
     try:
         filas = conn.execute(
             "SELECT resultado, COUNT(*) n FROM viva_real "
@@ -531,6 +682,12 @@ def snapshot_miniapp(conn: sqlite3.Connection) -> Dict[str, Any]:
             ganancia = m.ganancia
             asertividad = m.asertividad
             asertividad_muda = m.asertividad_muda
+            con_evento = m.con_evento
+            juzgadas = m.ventanas
+        juzgado_desde = conn.execute(
+            "SELECT MIN(timestamp) FROM viva_real "
+            "WHERE COALESCE(en_vivo,1)=1 AND resultado != 'PENDIENTE'"
+        ).fetchone()[0]
     except Exception as exc:  # noqa: BLE001 — la MiniApp sirve lo que haya
         logger.warning("miniapp: auditoría ilegible: %s", exc)
     snap["auditoria"] = {
@@ -538,7 +695,34 @@ def snapshot_miniapp(conn: sqlite3.Connection) -> Dict[str, Any]:
         "ganancia": ganancia,
         "asertividad": asertividad,
         "asertividad_muda": asertividad_muda,
+        "juzgadas": juzgadas,
+        "con_evento": con_evento,
+        "desde": juzgado_desde,
     }
+
+    # Lo que el Capitán lee primero (2026-12-15): nivel en español con los
+    # umbrales del motor, la clase del Sol completa, cada bot con su sombra y
+    # los volcanes con calor. Cada bloque falla solo y deja None visible.
+    from sentinel_omega.core.precursor.risk_calculator import RISK_THRESHOLDS
+    snap["umbrales"] = dict(RISK_THRESHOLDS)
+    snap["nivel_txt"] = claro.nivel_txt(
+        (snap.get("ciclo") or {}).get("nivel_riesgo"))
+    snap["goes_txt"] = claro.clase_goes(snap.get("goes_flux_max_24h"))
+    from sentinel_omega.core.precursor.semaforo import semaforo
+    _c = snap.get("ciclo") or {}
+    snap["semaforo"] = semaforo(
+        _c.get("fantasma"), _c.get("muro_walls_active"), _c.get("muro_breach"),
+        max((s["similitud"] for s in snap.get("senales") or []
+             if s.get("similitud") is not None), default=None))
+    snap["semaforo"]["texto"] = claro.COLOR_TXT.get(snap["semaforo"]["color"])
+    for clave, calcular in (("bots", _bots_miniapp), ("muros", _muros_miniapp),
+                            ("volcanes", _volcanes_miniapp)):
+        try:
+            snap[clave] = calcular(conn)
+        except Exception as exc:  # noqa: BLE001 — la MiniApp sirve lo que haya
+            logger.warning("miniapp: %s ilegible: %s", clave, exc)
+            snap[clave] = None
+    snap["resumen"] = claro.resumen_ahora(snap)
 
     # Cimática
     try:
@@ -582,24 +766,56 @@ def snapshot_miniapp(conn: sqlite3.Connection) -> Dict[str, Any]:
     return snap
 
 
-def refrescar_miniapp(conn: sqlite3.Connection) -> None:
+def refrescar_miniapp(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
     """Persiste el snapshot de la MiniApp (lo llama el launcher cada ciclo)."""
     try:
         snap = snapshot_miniapp(conn)
         tmp = MINIAPP_JSON.with_suffix(".tmp")
         tmp.write_text(json.dumps(snap, default=str), encoding="utf-8")
         os.replace(tmp, MINIAPP_JSON)
+        return snap
     except Exception as exc:  # noqa: BLE001 — nunca tumba el ciclo
         logger.warning("miniapp: no se pudo refrescar el snapshot: %s", exc)
+        return None
+
+
+def avisos_del_ciclo(conn: sqlite3.Connection, db_path: str,
+                     snap: Optional[Dict[str, Any]]) -> int:
+    """Avisos inmediatos de color y de sismos M6+ (cada ciclo)."""
+    if snap is None:
+        return 0
+    from sentinel_omega.infrastructure.api.telegram import send_alert
+    from sentinel_omega.infrastructure.messaging import mensajes
+    from sentinel_omega.infrastructure.messaging.consenso_vigilante import webapp_url
+    pie = mensajes.pie_panel(webapp_url())
+    return mensajes.revisar_avisos(
+        conn, db_path, snap, lambda ts: leer_previo(ts, 12 * 3600.0),
+        lambda texto, alert_type: send_alert(texto + pie, alert_type=alert_type))
 
 
 def correr_debidas(conn: sqlite3.Connection, db_path: str) -> List[str]:
-    """Punto de entrada del ciclo: genera todo lo que toca."""
+    """Punto de entrada del ciclo: guarda lo que toca y manda UN solo corte.
+
+    La marca va después: si el corte no salió, sus plantillas quedan debidas y
+    el siguiente ciclo reintenta (2026-11-10).
+    """
+    tocan = debidas(db_path=db_path)
+    corte = corte_debido(db_path)
     hechas: List[str] = []
-    for tipo in debidas(db_path=db_path):
+    for tipo in tocan:
         try:
-            generar_y_enviar(tipo, conn, db_path)
+            generar(tipo, conn)
             hechas.append(tipo)
         except Exception as exc:  # noqa: BLE001
             logger.warning("plantilla %s falló: %s", tipo, exc)
+    enviado = True
+    if corte is not None:
+        try:
+            enviado = enviar_corte(corte, conn)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("CORTE %s falló: %s", corte, exc)
+            enviado = False
+    for tipo in hechas:
+        if enviado or tipo not in CORTES:
+            marcar(db_path, tipo)
     return hechas

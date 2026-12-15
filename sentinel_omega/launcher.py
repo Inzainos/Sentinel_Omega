@@ -95,6 +95,28 @@ def _signal_handler(signum, frame):
     _shutdown_requested = True
 
 
+def esperar_worker(worker, timeout_s: float, gracia_s: float, apagado,
+                   paso_s: float = 1.0) -> str:
+    """Espera al worker del ciclo atendiendo el apagado.
+
+    Devuelve "ok" (terminó), "timeout" (sigue vivo al vencer `timeout_s`) o
+    "apagado" (se pidió apagar y no terminó dentro de `gracia_s`).
+    """
+    limite = time.monotonic() + timeout_s
+    gracia_hasta = None
+    while worker.is_alive():
+        ahora = time.monotonic()
+        if ahora >= limite:
+            return "timeout"
+        if apagado():
+            if gracia_hasta is None:
+                gracia_hasta = ahora + gracia_s
+            elif ahora >= gracia_hasta:
+                return "apagado"
+        worker.join(timeout=min(paso_s, max(0.0, limite - ahora)))
+    return "ok"
+
+
 def _write_pid():
     PIDFILE.parent.mkdir(parents=True, exist_ok=True)
     PIDFILE.write_text(str(os.getpid()))
@@ -251,6 +273,7 @@ _START_TIME = time.time()
 # 3 fallos consecutivos, salida no-cero a los 5 para reinicio limpio por
 # systemd — `Restart=always` en `sentinel-omega.service`).
 CYCLE_TIMEOUT_S = int(os.environ.get("SENTINEL_CYCLE_TIMEOUT_S", "420"))
+SHUTDOWN_GRACE_S = int(os.environ.get("SENTINEL_SHUTDOWN_GRACE_S", "5"))
 HEALTH_STALE_S = int(os.environ.get("SENTINEL_HEALTH_STALE_S", "600"))
 MAX_CONSECUTIVE_FAILURES = 5
 ALERT_AFTER_FAILURES = 3
@@ -392,6 +415,24 @@ def run(args):
         os.environ.pop("TELEGRAM_CHAT_ID", None)
         config = load_config()
 
+    # Memoria a medias (2026-12-15): si el último entrenamiento no terminó, ni
+    # el ciclo ni los lotes que leen o castigan firmas corren sobre ella. Solo
+    # pasa quien la rehace (--entrenar) o no la toca (--backcast, --reporte).
+    # Va antes del pid y de la base: negarse no debe dejar rastro.
+    from sentinel_omega.core.marca_entrenamiento import (
+        SALIDA_MEMORIA_INCOMPLETA, entrenamiento_incompleto,
+    )
+    if not args.entrenar and (not tarea_batch or args.disciplina or args.barrido):
+        marca = entrenamiento_incompleto(
+            Path(__file__).parent / config.databases.geodynamic_db)
+        if marca:
+            logger.error(
+                "MEMORIA INCOMPLETA: el entrenamiento iniciado %s no terminó. "
+                "No arranco con firmas a medias. Corre `launcher.py --entrenar` "
+                "o, si restauraste un respaldo, borra %s",
+                marca.get("inicio", "(marca ilegible)"), marca["ruta"])
+            sys.exit(SALIDA_MEMORIA_INCOMPLETA)
+
     _print_banner(config)
     if not tarea_batch:
         _write_pid()
@@ -477,7 +518,7 @@ def run(args):
     _UMBRAL_WAL_MB = float(getattr(getattr(config, "wal", None), "umbral_mb", 800.0))
 
     try:
-        from sentinel_omega.core.juez.pesos import cargar_pesos
+        from sentinel_omega.core.juez.pesos import bots_sin_evidencia, cargar_pesos
         por_merito = bool(getattr(getattr(config, "juez", None), "peso_por_merito", False))
         minimo = int(getattr(getattr(config, "juez", None), "minimo_ventanas", 50))
         pesos = cargar_pesos(repo._conn, por_merito=por_merito, minimo_ventanas=minimo)
@@ -485,6 +526,9 @@ def run(args):
         competentes = int(pesos.pop("_competencias_aplicadas", 0))
         if pesos and orch._runner is not None:
             orch._runner.padre.set_pesos(pesos)
+            orch._runner.padre.set_bots_sin_evidencia(
+                bots_sin_evidencia(repo._conn, minimo_ventanas=minimo)
+            )
             if not por_merito:
                 origen = "paseo multiplicativo"
             elif aplicados:
@@ -626,7 +670,40 @@ def run(args):
                     target=_run_cycle_worker, daemon=True, name="cycle-worker"
                 )
                 _worker.start()
-                _worker.join(timeout=CYCLE_TIMEOUT_S)
+                # El join va en rebanadas de 1 s para atender SIGTERM: con un
+                # join(420) de una pieza la bandera de apagado no se miraba
+                # hasta acabar el ciclo y systemd terminaba matando con
+                # SIGKILL (medido el 2026-12-14 08:19, colgado en la búsqueda
+                # de Copernicus). Con apagado pedido se da una gracia corta y
+                # se sale: la transacción del worker (defer_commit) no se
+                # commitea, así que el ciclo a medias se descarta entero.
+                _espera = esperar_worker(
+                    _worker, CYCLE_TIMEOUT_S, SHUTDOWN_GRACE_S,
+                    lambda: _shutdown_requested,
+                )
+                if _espera == "apagado":
+                    try:
+                        import json
+                        hb_path = Path(db_path).parent / "sentinel_omega_heartbeat.json"
+                        hb_path.write_text(json.dumps({
+                            "ts": time.time(),
+                            "cycle": orch.get_status().cycle_count,
+                            "pid": os.getpid(),
+                            "phase": "shutdown_mid_cycle",
+                        }))
+                    except Exception as e:  # noqa: BLE001
+                        logger.debug("Heartbeat write failed (non-blocking): %s", e)
+                    logger.warning(
+                        "Apagado pedido a mitad de ciclo: el worker no terminó en "
+                        "%ss de gracia — se sale sin commitear el ciclo",
+                        SHUTDOWN_GRACE_S,
+                    )
+                    for _h in logger.handlers:
+                        try:
+                            _h.flush()
+                        except Exception:
+                            pass
+                    sys.exit(0)
                 if _worker.is_alive():
                     try:
                         import json
@@ -669,6 +746,7 @@ def run(args):
                 # snapshot de la MiniApp (fresco cada ciclo, ≤5 min).
                 try:
                     from sentinel_omega.infrastructure.messaging.plantillas_concilio import (
+                        avisos_del_ciclo,
                         correr_debidas,
                         refrescar_miniapp,
                     )
@@ -677,7 +755,11 @@ def run(args):
                     # en cada ciclo desde las 10:12 nació de eso).
                     _conn_pl = getattr(repo, "_conn", None)
                     if _conn_pl is not None:
-                        refrescar_miniapp(_conn_pl)
+                        _snap_app = refrescar_miniapp(_conn_pl)
+                        try:
+                            avisos_del_ciclo(_conn_pl, str(db_path), _snap_app)
+                        except Exception as _exc:
+                            logger.error("Avisos del ciclo: %s", _exc)
                         hechas = correr_debidas(_conn_pl, str(db_path))
                         if hechas:
                             logger.info(
@@ -1027,6 +1109,15 @@ def _log_cycle_summary(status, results, repo, config, runner=None):
                     cross_coupling=delta_cache.get("cross_coupling", 0.0),
                     geomagnetic_coupling=delta_cache.get("geo_coupling", 0.0),
                     schumann_coupling=delta_cache.get("schumann_coupling", 0.0),
+                    # H20-F4 (2026-11-27, rebase sobre el vivo 2026-12-14): el
+                    # sentiment lo escribe el otro escritor (data_pipeline.py,
+                    # INSERT OR REPLACE) como |FGI-50|/50 (o NULL sin FGI); el
+                    # launcher no lo pasaba y quedaba el default 0.0 inventado,
+                    # alternando por hora con el valor real. Misma fórmula aquí.
+                    sentiment_coupling=(
+                        None if delta_cache.get("fear_greed") is None
+                        else abs(float(delta_cache["fear_greed"]) - 50) / 50.0
+                    ),
                     composite_score=delta_cache.get("delta_composite_score", 0.0),
                     regime_label=delta_cache.get("delta_regime_label", ""),
                     confidence=delta_cache.get("delta_confidence", 0.0),
@@ -1771,7 +1862,8 @@ def _auditar_ciclo(geo, repo, runner, config=None) -> None:
                             event_class=ec_top,
                         )
                         svc.dispatch(msg, channels=["telegram", "log"], conn=conn,
-                                     extra={"es_nuevo": True, "frecuencia": frec})
+                                     extra={"unprecedented": False, "es_nuevo": True,
+                                            "frecuencia": frec, "patron_id": pid_c})
                     elif frec == FRECUENCIA_CONSISTENTE and ec and dispara_alerta(ec):
                         svc = AlertService()
                         msg = AlertTemplates.cimatica_consistente(
@@ -1783,7 +1875,7 @@ def _auditar_ciclo(geo, repo, runner, config=None) -> None:
                             id_nodo=id_nodo,
                         )
                         svc.dispatch(msg, channels=["telegram", "log"], conn=conn,
-                                     extra={"frecuencia": frec})
+                                     extra={"frecuencia": frec, "patron_id": pid_c})
         except Exception as e:
             logger.warning(f"Cimática falló (non-blocking): {e}")
 
@@ -1817,7 +1909,7 @@ def _auditar_ciclo(geo, repo, runner, config=None) -> None:
             # asertividades se recargan para el SIGUIENTE ciclo (mismo
             # calculo que en el arranque). Non-blocking.
             try:
-                from sentinel_omega.core.juez.pesos import cargar_pesos
+                from sentinel_omega.core.juez.pesos import bots_sin_evidencia, cargar_pesos
                 from sentinel_omega.core.juez.juez import Juez
                 if runner is not None and getattr(runner, "padre", None):
                     # H09: mismo calculo que en el arranque — por_merito
@@ -1828,6 +1920,9 @@ def _auditar_ciclo(geo, repo, runner, config=None) -> None:
                     pesos = cargar_pesos(conn, por_merito=por_merito, minimo_ventanas=minimo)
                     if pesos:
                         runner.padre.set_pesos(pesos)
+                        runner.padre.set_bots_sin_evidencia(
+                            bots_sin_evidencia(conn, minimo_ventanas=minimo)
+                        )
                     resumen = Juez(conn).resumen_por_bot()
                     ao = float((resumen.get("omega") or {}).get("asertividad") or 0)
                     bots_c = [b for b in resumen if b not in ("omega", "padre", "padre_geo")]

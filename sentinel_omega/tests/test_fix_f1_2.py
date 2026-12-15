@@ -24,7 +24,7 @@ from unittest.mock import patch
 
 import pytest
 
-PAQ = Path("/home/deamon/paquetes-sentinel/f1-2")
+PAQ = Path("/home/deamon/Sentinel_Omega/_trabajo/paquetes/UNIFICACION-2026-11-26/paquetes-sentinel/f1-2")  # reubicado 2026-12-14
 VIVO = Path("/home/deamon/Sentinel_Omega")  # raiz viva (antes: staging, borrado en la unificacion)
 
 

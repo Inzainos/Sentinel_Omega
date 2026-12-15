@@ -4,13 +4,19 @@ Sentinel Omega — Network & Agent Watchdog
 Levanta el sistema si ve desconexiones o fallos de red/servicio.
 
 - Chequea conectividad cada 60s (ping 8.8.8.8 + 1.1.1.1 + http google)
-- Chequea health del agente (ollama + DB) via agent_bridge si existe
+- Chequea health del agente (Ollama + dos modelos Sentinel) via agent_bridge si existe
 - Reinicio por umbral (FAIL_THRESHOLD fallos seguidos), en TRES ramas
   (F-C-7; el texto anterior —"si falla N veces seguidas => reinicia"—
   era falso: sin red NUNCA reinicia):
   (1) SIN RED: no reinicia, espera; avisa una vez al llegar al umbral y
       deja `fails` en umbral-1 para re-evaluar rápido.
-  (2) red OK + agente mal: reinicia `sentinel-omega` + notifica.
+  (2) red OK + agente mal: si Ollama NO responde, reinicia
+      `sentinel-omega` + notifica. Si Ollama responde pero falta un
+      modelo, SOLO AVISA (una vez por episodio, con la acción
+      `ollama pull <modelo>`) y NO reinicia: un reinicio no instala
+      el modelo (P-RET-2, decisión del Vigía §9.1, revisión
+      2026-12-08; el bucle anterior reiniciaba cada ~3 min sin
+      arreglar nada).
   (3) red OK + agente OK + heartbeat stale: reinicia `sentinel-omega` +
       notifica UNA SOLA VEZ por episodio (flag `heartbeat_stale_notified`,
       que se resetea al sanar el ciclo).
@@ -197,12 +203,78 @@ def try_restart(services):
             logger.error(f'restart {svc} fail: {e}')
 
 
-def agent_ok() -> bool:
+# Modelos Sentinel (re-apunte 2026-12-08): ligero para preguntas, pesado
+# para tareas / auditoría. El chequeo exige que Ollama responda y que los
+# DOS estén instalados (en /api/tags). NO exige que estén CARGADOS: por
+# diseño solo un modelo vive en VRAM a la vez (load -> run -> unload).
+MODELOS_SENTINEL = ("nemotron-mini", "gemma3:4b")
+
+
+def _modelo_instalado(nombre: str, modelos, ollama_models) -> bool:
+    """True si el modelo está instalado según agent_health().
+
+    Vía 1: health["modelos"] con instalado=True. Vía 2 (fallback): el
+    nombre en health["ollama_models"] (puede llevar ":latest"). Sin
+    ninguna de las dos fuentes, False (desconocido = no instalado).
+    """
+    for m in modelos or []:
+        if isinstance(m, dict) and str(m.get("modelo", "")).startswith(nombre):
+            instalado = m.get("instalado")
+            if instalado is not None:
+                return bool(instalado)
+    return any(str(n).startswith(nombre) for n in (ollama_models or []))
+
+
+def _modelos_instalados(h: dict) -> bool:
+    modelos = h.get("modelos")
+    ollama_models = h.get("ollama_models")
+    if not modelos and not ollama_models:
+        return False
+    return all(
+        _modelo_instalado(nombre, modelos, ollama_models)
+        for nombre in MODELOS_SENTINEL
+    )
+
+
+def _modelos_faltantes_con_ollama_ok() -> list:
+    """Modelos Sentinel faltantes cuando Ollama responde (P-RET-2).
+
+    Devuelve la lista de modelos faltantes si Ollama OK; [] si Ollama
+    no responde, si no falta ninguno, o si el bridge falla. Un modelo
+    faltante es un estado persistente que un reinicio no arregla (no
+    instala el modelo): el watchdog solo avisa, no reinicia (decisión
+    del Vigía P-RET-2, revisión 2026-12-08 §9.1). La acción es
+    `ollama pull <modelo>`, que el aviso del main() consigna.
+    """
     try:
         from sentinel_omega.infrastructure.messaging.agent_bridge import agent_health
-        h = agent_health()
-        # ok si ollama responde o al menos DB existe
-        return bool(h.get('db_exists') or h.get('ollama_ok'))
+        h = agent_health() or {}
+        if not h.get("ollama_ok"):
+            return []
+        return list(h.get("modelos_faltantes") or [])
+    except Exception:
+        return []
+
+
+def agent_ok() -> bool:
+    """Salud del agente: Ollama arriba + los dos modelos Sentinel instalados.
+
+    Re-apuntado 2026-12-08: antes pedía la DB del agente anterior
+    (db_exists) u Ollama; ahora exige ollama_ok y los dos modelos
+    (nemotron-mini ligero, gemma3:4b pesado). Con Ollama caído reporta
+    no-ok. Si el bridge no está o falla, no bloquea (True, como antes).
+    """
+    try:
+        from sentinel_omega.infrastructure.messaging.agent_bridge import agent_health
+        h = agent_health() or {}
+        if not h.get("ollama_ok"):
+            logger.warning("agent_ok: Ollama no responde")
+            return False
+        ok = _modelos_instalados(h)
+        if not ok:
+            logger.warning("agent_ok: falta al menos un modelo Sentinel "
+                           f"({', '.join(MODELOS_SENTINEL)})")
+        return ok
     except Exception:
         return True  # no bloquear por agente si no esta
 
@@ -413,6 +485,7 @@ def main():
     fails = 0
     was_down = False
     heartbeat_stale_notified = False
+    modelo_faltante_notified = False  # P-RET-2: aviso único por episodio
     while True:
         net = has_network()
         ag = agent_ok()
@@ -428,6 +501,7 @@ def main():
             fails = 0
             was_down = False
             heartbeat_stale_notified = False
+            modelo_faltante_notified = False
             logger.info('OK net+agent+heartbeat')
         else:
             fails += 1
@@ -436,8 +510,29 @@ def main():
                 was_down = True
                 # si no hay red, no intentar restart inmediato (esperar red), pero si hay red y agente mal, restart
                 if net and not ag:
-                    try_restart(['sentinel-omega'])  # scheduler disabled: duplicate launcher fought omega
-                    notify('[SENTINEL] Watchdog reinicio agente', f'Agente no OK, reiniciado. fails={fails}')
+                    # P-RET-2 (Vigía §9.1): distinguir la causa. Si Ollama
+                    # responde pero falta un modelo, SOLO AVISO (una vez
+                    # por episodio) y NO reinicio: un reinicio no instala
+                    # el modelo; la acción es `ollama pull <modelo>`.
+                    # Si Ollama no responde, comportamiento actual.
+                    faltantes = _modelos_faltantes_con_ollama_ok()
+                    if faltantes:
+                        if not modelo_faltante_notified:
+                            logger.warning(
+                                f'P-RET-2: Ollama responde pero falta(n) '
+                                f'modelo(s) Sentinel: {", ".join(faltantes)}; '
+                                f'solo aviso, sin reinicio')
+                            notify('[SENTINEL] Watchdog modelo faltante',
+                                   f'Ollama responde pero falta(n) modelo(s) '
+                                   f'Sentinel: {", ".join(faltantes)}. Un '
+                                   f'reinicio no lo instala; instalar con: '
+                                   f'ollama pull {" ".join(faltantes)}. '
+                                   f'fails={fails}')
+                            modelo_faltante_notified = True
+                        # ya avisado: ni reinicio ni re-aviso
+                    else:
+                        try_restart(['sentinel-omega'])  # scheduler disabled: duplicate launcher fought omega
+                        notify('[SENTINEL] Watchdog reinicio agente', f'Agente no OK, reiniciado. fails={fails}')
                 elif net and ag and not hb and not heartbeat_stale_notified:
                     # Red y agente OK pero heartbeat stale -> launcher colgado
                     logger.warning('Heartbeat stale con red/agent OK -> reiniciando sentinel-omega')

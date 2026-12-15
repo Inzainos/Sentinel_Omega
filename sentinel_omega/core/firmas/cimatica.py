@@ -80,6 +80,29 @@ def _ensure_tabla(conn: sqlite3.Connection) -> None:
     )
 
 
+def _preparar_reentrenamiento(conn: sqlite3.Connection) -> int:
+    """Descuenta lo que contó el entrenamiento ANTERIOR, para no sumarlo dos veces.
+
+    Medido el 2026-12-15: reentrenar sin vaciar la tabla (A5 tras A2) daba «0
+    patrones nuevos, 338.000 incrementos» a los 169.000 eventos: cada víspera histórica contaba dos
+    veces y los patrones cruzaban solos FRECUENCIA_CONSISTENTE, que es lo que
+    alerta y lo que Beta-2 compara.
+
+    `frec_entrenada` guarda la parte de `frecuencia` que puso el entrenamiento;
+    el resto es de ciclos vivos y no se toca. Sobrevive a una corrida cortada:
+    lo que alcanzó a sumar está en `frec_entrenada` y la siguiente lo descuenta.
+    Devuelve cuántas filas descontó."""
+    _ensure_tabla(conn)
+    if "frec_entrenada" not in {f[1] for f in conn.execute(
+            "PRAGMA table_info(tbl_cimatica_patrones)")}:
+        conn.execute("ALTER TABLE tbl_cimatica_patrones ADD COLUMN frec_entrenada INTEGER")
+    n = conn.execute(
+        "UPDATE tbl_cimatica_patrones SET frecuencia = frecuencia - frec_entrenada, "
+        "frec_entrenada = 0 WHERE frec_entrenada > 0").rowcount
+    conn.commit()
+    return n
+
+
 def registrar_snapshot(
     conn: sqlite3.Connection,
     features: Dict[str, Any],
@@ -87,12 +110,15 @@ def registrar_snapshot(
     event_class: Optional[str] = None,
     commit: bool = True,
     silencioso: bool = False,
+    entrenamiento: bool = False,
 ) -> Tuple[int, bool, int]:
     """Registra el snapshot: alta con telemetría completa si es nuevo,
     frecuencia+1 si ya existe. Devuelve (patron_id, es_nuevo, frecuencia).
 
     commit=False y silencioso=True para barridos masivos (entrenamiento
     histórico): el llamador controla el commit y no se inunda el log.
+    entrenamiento=True anota además el conteo en `frec_entrenada`
+    (exige `_preparar_reentrenamiento` antes).
     """
     clave = clave_patron(features)
     if not clave:
@@ -114,6 +140,9 @@ def registrar_snapshot(
             (clave, ambito, id_nodo, event_class,
              json.dumps(features, default=float)),
         )
+        if entrenamiento:
+            conn.execute("UPDATE tbl_cimatica_patrones SET frec_entrenada = 1 "
+                         "WHERE patron_id = ?", (cur.lastrowid,))
         if commit:
             conn.commit()
         if not silencioso:
@@ -130,7 +159,9 @@ def registrar_snapshot(
                     msg,
                     channels=["telegram", "log"],
                     conn=conn,
-                    extra={"es_nuevo": True, "frecuencia": 1, "patron_id": pid, "clave": clave},
+                    # Contada en el reporte horario, no como aviso suelto.
+                    extra={"unprecedented": False, "es_nuevo": True, "frecuencia": 1,
+                           "patron_id": pid, "clave": clave},
                 )
             except Exception as _e:
                 logger.debug("cimatica NUEVO ingest failed: %s", _e)
@@ -144,6 +175,9 @@ def registrar_snapshot(
         "event_class = ?, ultima_vez = datetime('now') WHERE patron_id = ?",
         (nueva_ec, patron_id),
     )
+    if entrenamiento:
+        conn.execute("UPDATE tbl_cimatica_patrones SET frec_entrenada = "
+                     "COALESCE(frec_entrenada, 0) + 1 WHERE patron_id = ?", (patron_id,))
     if commit:
         conn.commit()
     frecuencia += 1
@@ -190,7 +224,7 @@ def entrenar_cimatica(
     )
 
     conn = _sq.connect(db_path)
-    _ensure_tabla(conn)
+    descontados = _preparar_reentrenamiento(conn)
     eventos = conn.execute(
         "SELECT timestamp_blk, id_nodo, sismo_max_mag "
         "FROM tbl_historico_sismico_raw WHERE sismo_max_mag >= ? "
@@ -214,6 +248,9 @@ def entrenar_cimatica(
         f"{len(no_sismicos)} no sísmicos ==="
     )
 
+    if descontados:
+        logger.info("  Cimática: descontado el entrenamiento anterior en %d patrones", descontados)
+
     def _procesar(ts, id_nodo, clase):
         features = extraer_features_ventana(conn, ts, id_nodo)
         if features is None:
@@ -223,7 +260,7 @@ def entrenar_cimatica(
         for nodo_reg in (None, id_nodo):     # general + por nodo
             _, es_nuevo, _ = registrar_snapshot(
                 conn, features, id_nodo=nodo_reg, event_class=clase,
-                commit=False, silencioso=True,
+                commit=False, silencioso=True, entrenamiento=True,
             )
             stats["patrones_nuevos" if es_nuevo else "incrementos"] += 1
         if stats["eventos"] % 1000 == 0:
@@ -239,6 +276,10 @@ def entrenar_cimatica(
     for ts, id_nodo, clase in no_sismicos:
         _procesar(ts, id_nodo, clase)
 
+    # Patrones que solo existían por un entrenamiento anterior (cambió la
+    # extracción o el nodo): nadie los vio ni en la historia ni en vivo.
+    stats["retirados"] = conn.execute(
+        "DELETE FROM tbl_cimatica_patrones WHERE frecuencia <= 0").rowcount
     conn.commit()
     # La biblioteca de figuras es DERIVADA de los mismos eventos: se
     # reconstruye al final de cada entrenamiento para no divergir de

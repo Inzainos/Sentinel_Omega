@@ -615,12 +615,28 @@ def alertas(limit: int = Query(50, ge=1, le=200)) -> Dict[str, Any]:
 
 @app.get("/api/agente")
 def agente() -> Dict[str, Any]:
+    """Salud del agente: los dos modelos Sentinel + Ollama + últimas tareas.
+
+    Re-apuntado 2026-12-08: sigue llamando agent_health() sin cambio de
+    interfaz, pero la respuesta expone SOLO el esquema nuevo (modelos /
+    ollama / ultimas_tareas del almacén JSONL) y no propaga ningún campo
+    del agente anterior. Dato ausente = null ("sin dato"), nunca 0.
+    """
     try:
         from sentinel_omega.infrastructure.messaging.agent_bridge import agent_health
 
         data = agent_health() or {}
-        data["available"] = True
-        return _jsonable(data)
+        return _jsonable(
+            {
+                "available": True,
+                "ollama_ok": data.get("ollama_ok"),
+                "ollama_models": data.get("ollama_models"),
+                "ollama_error": data.get("ollama_error"),
+                "modelos": data.get("modelos"),
+                "ultimas_tareas": data.get("ultimas_tareas"),
+                "task_store": data.get("task_store"),
+            }
+        )
     except Exception as exc:
         return {"available": False, "reason": str(exc)}
 

@@ -3,6 +3,18 @@
 **Plataforma de Detección de Anomalías Multi-Dominio** (pivote estratégico, 2026-10-11).
 Author: Elan Zainos Corona (Fractal Core Research)
 
+> **Estado 2026-12-13 (leer antes de auditar):** paquetes Delta 1–6 cerrados
+> en cadena el 2026-12-09 (H11 solo en el clon, no desplegado; H12 NO-GO / GO
+> CONDICIONAL; compuerta H10 negando, AUC 0.4630, Delta apagado); ingesta
+> sísmica recuperada el 2026-12-10 (timer de mantenimiento 00:45 diario);
+> fix H-FETCH D1–D6 desplegado el 2026-12-11 10:13 CST (dato faltante = NULL;
+> hallazgo grave D-FIX-AUD-1 corregido: el artefacto de migración original
+> recreaba la tabla con 3 columnas, la viva tiene 8 — no usar el artefacto
+> anterior); vigilancia de 24 h firmada cumplida el 2026-12-13 (0 filas con
+> la firma); reinicios del servicio por diseño (guarda CYCLE TIMEOUT 420 s).
+> Detalle completo: `CHANGELOG.md` de la raíz, entrada 2026-12-13, y
+> `AGENTS.md` de la raíz, sección "Estado medido 2026-12-13".
+
 ## ⛔ REGLA #0 — nunca asumas, siempre revisa
 
 No des nada por hecho ni por "conectado" sin verificarlo contra el código y,
@@ -269,6 +281,11 @@ python sentinel_omega/launcher.py --backcast
 # correlaciones → cimática histórica → sesgo POST)
 python sentinel_omega/launcher.py --entrenar
 
+# Preentrenamiento (definición del Capitán, 2026-12-07): Fase 1
+# reconocimiento sin castigo. El segundo es el entrenamiento
+# (Fase 2, disciplina con castigo, en adelante). Antes de esta
+# definición el término no existía en el vocabulario del repo (H-CL-02).
+
 # Disciplina de trasfondo (menores M3.3-4.49) y barrido diario
 python sentinel_omega/launcher.py --disciplina
 python sentinel_omega/launcher.py --barrido
@@ -525,6 +542,10 @@ Telegram; los JSON de la cadena viven en `estado/plantillas/`:
   tendencias del fantasma, señales que entran/salen/persisten.
 - **P12H** (múltiplo de 12): comparativo de medio día. **P24H** (medianoche):
   comparativo del día.
+
+Desde el 2026-12-15 las cuatro se GUARDAN, pero a Telegram va un solo corte
+(el más largo que toca, nunca la P2H), con texto y gráfica de
+`infrastructure/messaging/mensajes.py`, y sustituye al reporte de esa hora.
 
 Y en CADA ciclo el launcher escribe `estado/miniapp_estado.json`
 (≤5 min de frescura): TODO lo que sirve la MiniApp del Concilio

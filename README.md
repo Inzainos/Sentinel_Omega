@@ -22,6 +22,47 @@ detalle.
 - **Firmas**: 23.274 consolidadas, 11.377 exigibles (49%) — lift relativo ≥2.0 + suelo aciertos.
 - **Familias**: space_weather (alfa1/alfa2), schumann_cymatics (beta1/beta2), financial_sentiment (delta). Consenso: ≥2 familias + ≥2 alertas + corroboración schumann_cymatics > 0.3. (3 familias SNT en el cómputo; omega/loki son 2 familias de referencia — `cosmic_correlation` y `unified_field` — fuera del conteo familiar pero con efecto en techo y confianza; B-13.)
 
+## Estado 2026-12-13 — cadena Delta, fix H-FETCH D1–D6 y vigilancia cumplida
+
+- **Paquetes Delta 1–6 cerrados en cadena el 2026-12-09** (Programación →
+  Vigía → Datos → Auditor → Capitán): H07/H08 resync del clon PASA;
+  H01/H04/H05 ya corregidos en vivo, verificados; H20 diagnosticado (fix vivo
+  desde el 2026-11-26); H11 marcado del hueco de psique **desplegado el 2026-12-14**
+  (GO del Capitán); H12 trial **NO-GO /
+  GO CONDICIONAL** con 9 condiciones (la decisión sobre el historial es del
+  Capitán); H17/H18 PASA; **H18 aplicado el 2026-12-14** (`archive/2026-12-09-snt_delta/`).
+- **Delta sigue apagado por compuerta**: vector 18 vivo, sin modelo en el
+  vivo, última medición 2026-12-08 **AUC 0.4630, ganancia −0.3807** (cuarta
+  consecutiva que niega; compuerta AUC ≥ 0.55 y ganancia ≥ 0.02). El fósil
+  archivado no se restaura; nada se reenciende por decreto ni con
+  `--sin-compuerta`. Delta: 954 firmas, 0 exigibles (2026-12-10).
+- **Ingesta sísmica recuperada el 2026-12-10** (~16:49 CST): estaba parada
+  desde el 2026-12-05 porque el puente de memoria solo corría en el barrido
+  diario y su timer estaba deshabilitado. Timer
+  `sentinel-omega-mantenimiento.timer` habilitado, 00:45 diario. Fuente:
+  222,773 filas, MAX 2026-12-12 12:38 UTC (medido 2026-12-14 00:24 CST); el
+  barrido del 2026-12-14 00:45 CST debe avanzarla tras el reinicio.
+- **Fix H-FETCH D1–D6 desplegado el 2026-12-11 10:13 CST** (firmado por el
+  Vigía): dato faltante = NULL en la cadena Delta, nunca default benigno;
+  `volatilidad_24h` sin `DEFAULT 0.0` en la DB viva. Incluye el hallazgo
+  grave D-FIX-AUD-1 corregido en cadena (el artefacto de migración original
+  recreaba la tabla con 3 columnas; la viva tiene 8 — **no usar el artefacto
+  anterior**). Despliegue con cero pérdida de datos (conteos antes/después
+  idénticos, integrity ok).
+- **Vigilancia de 24 h cumplida y firmada el 2026-12-13**: 0 filas nuevas con
+  la firma fixture (VIX 18.0 / FGI 50.0 / spread 0.8 / dominancia 0.54) en la
+  ventana, incluida la ventana ciega por la caída de la máquina
+  (2026-12-12 ~07:04 → 2026-12-13 08:24 CST).
+- **Reinicios del servicio el 2026-12-13 (10:29 y 10:37 CST): por diseño**
+  (guarda `CYCLE TIMEOUT` 420 s del launcher ante red degradada), sin pérdida
+  de escritura. La máquina reinició de nuevo el 2026-12-13 23:45 CST y el
+  servicio arrancó al boot.
+- **Estado medido 2026-12-14 00:24 CST**: servicio active/running (MainPID
+  651), psique 4,719 filas, firma 0, timer de mantenimiento activo (próximo
+  barrido 00:45 CST). Decisiones abiertas del Capitán: trial H12, P1
+  (sutura Delta), despliegue H11. Detalle y números en `CHANGELOG.md`
+  (entrada 2026-12-13).
+
 ## Estado 2026-12-02 — integridad de datos e instrumentos
 
 - Schumann separa WPC Tomsk de `resonanceone_index`, guarda timestamp/atraso y

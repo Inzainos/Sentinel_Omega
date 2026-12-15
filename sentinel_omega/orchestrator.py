@@ -304,9 +304,17 @@ class SentinelOrchestrator:
                     # Fotos por ciclo desactivadas (ruido). Van en el digest / Mini App.
 
         muro_msg = None
+        muro_walls_active = None
+        muro_total_walls = None
+        muro_breach = False
         if self._runner and getattr(self._runner, "last_muro", None):
             muro = self._runner.last_muro
             self._status.last_muro = muro
+            # D-CRIT-3: el Muro va en la alerta CRITICO (y en GRIETA/
+            # TORMENTA/ADVERTENCIA); se pasa por dispatch_cycle_alerts.
+            muro_walls_active = getattr(muro, "walls_active", None)
+            muro_total_walls = getattr(muro, "total_walls", None)
+            muro_breach = bool(getattr(muro, "muro_breach", False))
             if getattr(muro, "muro_breach", False):
                 muro_msg = format_muro_report(muro)
 
@@ -383,6 +391,9 @@ class SentinelOrchestrator:
             xray_max=xray_max,
             goes_flare=goes_flare,
             alfa2_thermal=alfa2_thermal,
+            muro_walls_active=muro_walls_active,
+            muro_total_walls=muro_total_walls,
+            muro_breach=muro_breach,
         )
         self._status.alerts_dispatched += n
 

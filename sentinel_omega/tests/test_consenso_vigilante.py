@@ -20,7 +20,11 @@ from sentinel_omega.infrastructure.messaging.consenso_vigilante import (
 
 
 @pytest.fixture(autouse=True)
-def _isolated_env(monkeypatch):
+def _isolated_env(monkeypatch, tmp_path):
+    # La URL viva sale del log REAL del túnel: las pruebas no lo leen.
+    monkeypatch.setattr(
+        "sentinel_omega.infrastructure.messaging.consenso_vigilante."
+        "LOG_TUNEL_EXPERTO", tmp_path / "sin-tunel.log")
     monkeypatch.setenv("SENTINEL_DRY_RUN", "1")
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
@@ -142,11 +146,11 @@ def test_hourly_digest_always_even_if_empty(vig):
     )
     assert rec.sent is True
     assert rec.kind == "digest"
-    assert "REPORTE HORARIO" in rec.html
-    assert "Hora calma" in rec.html
-    assert "pronóstico" in rec.html or "epicentro" in rec.html
-    assert "Fantasma" in rec.html
-    assert "vivo" in rec.html.lower()
+    assert "REPORTE HORARIO" in rec.subject
+    assert "muros 0 de 4" in rec.html
+    assert "Índice 2.1" in rec.html
+    assert "no pronóstico" in rec.html
+    assert "dejó de medir" not in rec.html
 
 
 def test_digest_includes_buffered_precursors(vig):
@@ -156,7 +160,6 @@ def test_digest_includes_buffered_precursors(vig):
     assert vig.pending_count() == 0
     assert "Schumann" in rec.html
     assert "Enjambre" in rec.html
-    assert "agruparon" in rec.html
 
 
 def test_maybe_flush_respects_timer(vig):

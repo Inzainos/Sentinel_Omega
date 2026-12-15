@@ -51,9 +51,10 @@ def _cov(pasadas=8, nubes=(5.0, 10.0, 60.0), revisita=1.0):
 
 
 def test_las_zonas_salen_de_la_malla_y_son_globales():
-    """Los 50 nodos `real` son la referencia global del sistema."""
+    """Los nodos `real` son la referencia global del sistema: 50 + Baikal
+    (126, A2 2026-12-14)."""
     m = zonas_de_la_malla()
-    assert len(m) == 50, len(m)
+    assert len(m) == 51, len(m)
     lats = [(b[1] + b[3]) / 2 for b in m.values()]
     lons = [(b[0] + b[2]) / 2 for b in m.values()]
     assert min(lats) < -30 and max(lats) > 60, (min(lats), max(lats))
@@ -68,7 +69,7 @@ def test_las_diez_zonas_historicas_sobreviven():
               "jalisco_colima", "michoacan", "puebla_tlaxcala",
               "ring_of_fire_japan", "ring_of_fire_chile", "turkey_anatolia"):
         assert z in t, f"desapareció la zona histórica {z}"
-    assert len(t) == 60, len(t)
+    assert len(t) == 61, len(t)  # 51 de la malla (A2: +Baikal) + 10 históricas
 
 
 def test_la_rotacion_empieza_por_las_nunca_medidas(base):

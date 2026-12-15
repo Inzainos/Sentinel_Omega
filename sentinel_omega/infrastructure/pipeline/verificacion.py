@@ -185,7 +185,11 @@ def verificar_juez(
                 nuevo = castigar(conn, bot, es_padre=es_padre, gravedad=gravedad)
                 castigos.append({"bot": bot, "peso": nuevo, "motivo": "FALLO"})
             elif res == "FALSO_POSITIVO":
-                nuevo = castigar(conn, bot, es_padre=es_padre, gravedad=1.0)
+                # P2-A (M3-M32, GO del Capitán 2026-12-04): un falso
+                # positivo castiga la mitad que fallar un M5 (gravedad 0.5,
+                # no 1.0). El clamp de castigar() se relajó a max(0.0, ...)
+                # para que el 0.5 llegue entero; el FALLO sigue en [1.0, 3.0].
+                nuevo = castigar(conn, bot, es_padre=es_padre, gravedad=0.5)
                 castigos.append({"bot": bot, "peso": nuevo, "motivo": "FALSO_POSITIVO"})
             elif res == "ACIERTO":
                 # NO todo acierto refuerza. Medido el 2026-09-25/26: el 98,9 %

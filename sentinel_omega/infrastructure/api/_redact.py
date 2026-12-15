@@ -50,6 +50,11 @@ _HEADER_RE = re.compile(
     r"|(x-cg-demo-api-key['\"]?\s*:\s*['\"]?)[^\s'\",}\]]+"
 )
 
+# NASA FIRMS (2026-12-15) lleva la llave en la RUTA, no en un query-param:
+# `/api/area/csv/<MAP_KEY>/MODIS_NRT/…`. Son 32 hexadecimales entre barras.
+# `map_key=` cubre `/mapserver/mapkey_status/?MAP_KEY=…`.
+_FIRMS_RE = re.compile(r"(?i)(/csv/|[?&]map_key=)[0-9a-f]{32}(?![0-9a-f])")
+
 
 def sin_credenciales(texto: object) -> str:
     """El texto con toda credencial enmascarada.
@@ -63,5 +68,6 @@ def sin_credenciales(texto: object) -> str:
     s = _BOT_TOKEN_RE.sub("<TOKEN>", s)
     s = _BOT_PATH_RE.sub("/bot<TOKEN>/", s)
     s = _PARAM_RE.sub(r"\1=<REDACTADO>", s)
+    s = _FIRMS_RE.sub(r"\1<REDACTADO>", s)
     s = _HEADER_RE.sub(lambda m: (m.group(1) or m.group(2)) + "<REDACTADO>", s)
     return s

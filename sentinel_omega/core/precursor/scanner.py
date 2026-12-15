@@ -120,6 +120,7 @@ class PrecursorScanner:
         hurricane_data: Optional[Dict[str, Any]] = None,
         financial_data: Optional[Dict[str, Any]] = None,
         risk: Optional[Any] = None,
+        rayos_data: Optional[Dict[str, Any]] = None,
     ) -> List[PrecursorDetection]:
         detections: List[PrecursorDetection] = []
 
@@ -183,8 +184,8 @@ class PrecursorScanner:
                 kp_max = float(_skp[-2:].max())
                 kp_max_2h = float(_skp[-1:].max())
 
-        detections.extend(self._scan_blue_jets(atmospheric))
-        detections.extend(self._scan_sprites_rojos(atmospheric))
+        detections.extend(self._scan_rayos(rayos_data, PrecursorType.BLUE_JET))
+        detections.extend(self._scan_rayos(rayos_data, PrecursorType.SPRITE_ROJO))
         detections.extend(self._scan_niebla_tule(atmospheric))
         detections.extend(self._scan_silent_trigger(kp_series))
         detections.extend(
@@ -211,39 +212,42 @@ class PrecursorScanner:
 
         return detections
 
-    def _scan_blue_jets(
-        self, atmospheric: List[Dict[str, Any]]
+    def _scan_rayos(
+        self, rayos_data: Optional[Dict[str, Any]], tipo: "PrecursorType"
     ) -> List[PrecursorDetection]:
+        """Condiciones favorables a TLE desde la densidad de rayos GOES GLM.
+
+        Reemplaza (2026-12-14, decisión del Capitán) las reglas de clima OWM
+        de 4 estaciones que nunca dispararon. Sin datos GLM o sin umbral
+        calibrado (P99 con >= 7 días) no hay detección: se dice, no se inventa.
+        """
+        if not rayos_data or not rayos_data.get("calibrado"):
+            return []
+        es_jet = tipo == PrecursorType.BLUE_JET
+        umbral = rayos_data.get("umbral_densidad" if es_jet else "umbral_energia")
         results = []
-        for reading in atmospheric:
-            # Sin dato → sin detección (regla 7/8): un campo ausente ya no
-            # simula tormenta despejada (weather_id 800) ni 20 °C.
-            temp_c = reading.get("temp_c")
-            weather_id = reading.get("weather_id")
-            pressure = reading.get("pressure_hpa")
-            if temp_c is None or weather_id is None:
+        for nodo, d in (rayos_data.get("nodos") or {}).items():
+            valor = d.get("densidad" if es_jet else "energia_max")
+            disparo = (detect_blue_jet(valor, umbral) if es_jet
+                       else detect_sprite_rojo(valor, umbral))
+            if not disparo:
                 continue
-
-            if detect_blue_jet(temp_c, weather_id, pressure):
-                confidence = 0.7
-                if pressure is not None and pressure < 1008:
-                    confidence += 0.1
-                if temp_c > 30:
-                    confidence += 0.1
-
-                results.append(PrecursorDetection(
-                    tipo=PrecursorType.BLUE_JET,
-                    display_name=PRECURSOR_DISPLAY_NAMES[PrecursorType.BLUE_JET],
-                    station=reading.get("station", "unknown"),
-                    lat=reading.get("lat"),
-                    lon=reading.get("lon"),
-                    confidence=min(confidence, 0.95),
-                    values={
-                        "temp_c": temp_c,
-                        "weather_id": weather_id,
-                        "pressure_hpa": pressure,
-                    },
-                ))
+            results.append(PrecursorDetection(
+                tipo=tipo,
+                display_name=PRECURSOR_DISPLAY_NAMES[tipo],
+                station=f"nodo_{nodo}",
+                lat=d.get("lat"),
+                lon=d.get("lon"),
+                # Confianza fija y moderada: es una condición, no una
+                # observación del fenómeno.
+                confidence=0.6,
+                values={
+                    ("densidad_rayos_s" if es_jet else "energia_max_j"): valor,
+                    "umbral_p99": umbral,
+                    "n_archivos": d.get("n_archivos"),
+                    "fuente": "GOES GLM L2 LCFA",
+                },
+            ))
         return results
 
     def _scan_niebla_tule(
@@ -557,43 +561,6 @@ class PrecursorScanner:
             },
         )]
 
-    def _scan_sprites_rojos(
-        self, atmospheric: List[Dict[str, Any]]
-    ) -> List[PrecursorDetection]:
-        results = []
-        for reading in atmospheric:
-            weather_id = reading.get("weather_id")
-            temp_c = reading.get("temp_c")
-            pressure = reading.get("pressure_hpa")
-            clouds = reading.get("clouds_pct")
-            # Sin dato → sin evaluación de sprite (regla 7/8): antes
-            # weather_id 800/20 °C simulaban cielo despejado medido.
-            if None in (weather_id, temp_c, pressure, clouds):
-                continue
-
-            if detect_sprite_rojo(weather_id, temp_c, pressure, clouds):
-                confidence = 0.65
-                if pressure < 1000:
-                    confidence += 0.15
-                if temp_c > 32:
-                    confidence += 0.1
-
-                results.append(PrecursorDetection(
-                    tipo=PrecursorType.SPRITE_ROJO,
-                    display_name=PRECURSOR_DISPLAY_NAMES[PrecursorType.SPRITE_ROJO],
-                    station=reading.get("station", "unknown"),
-                    lat=reading.get("lat"),
-                    lon=reading.get("lon"),
-                    confidence=min(confidence, 0.95),
-                    values={
-                        "weather_id": weather_id,
-                        "temp_c": temp_c,
-                        "pressure_hpa": pressure,
-                        "clouds_pct": clouds,
-                    },
-                ))
-        return results
-
     def _scan_hurricanes(
         self, hurricane_data: Dict[str, Any]
     ) -> List[PrecursorDetection]:
@@ -664,7 +631,12 @@ class PrecursorScanner:
         # profundidad. Sin esa lista (llamadores viejos / tests) se conserva
         # el comportamiento anterior y se deja un warning.
         edad_max_dias = None
-        events = beta1_data.get("seismic_events") if isinstance(beta1_data, dict) else None
+        # `sismos_grandes`: M7+ de toda la ventana, que el tope de 500 de
+        # `seismic_events` puede dejar fuera cuando hay réplicas.
+        events = None
+        if isinstance(beta1_data, dict):
+            events = (list(beta1_data.get("seismic_events") or [])
+                      + list(beta1_data.get("sismos_grandes") or []))
         if events:
             ahora = time.time()
             recientes = []

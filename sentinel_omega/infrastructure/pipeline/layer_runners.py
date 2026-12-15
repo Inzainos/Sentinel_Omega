@@ -407,17 +407,36 @@ class GeodynamicLayerRunner:
                 "WHERE fuente IS NULL"
             )
 
+            # Forward-only (2026-12-14): minutos que respaldan cada hora.
+            # Con INSERT OR IGNORE la hora EN CURSO se guardaba con los
+            # minutos que llevaba al primer ciclo y nunca se completaba:
+            # contra GOES científico (NCEI, 278 h en común) el vivo decía B
+            # donde hubo C en 37 h y perdió 2 llamaradas M. Ahora la hora se
+            # reescribe solo si la lectura nueva trae MÁS minutos; las filas
+            # viejas quedan con n_min NULL (no se sabe cuántos tenían).
+            try:
+                repo._execute("ALTER TABLE tbl_xray_vivo ADD COLUMN n_min INTEGER")
+            except Exception:  # noqa: BLE001 — columna ya presente
+                pass
             fuente = atencion_data.get("trends_fuente") or "trends"
             xray = atencion_data.get("xray_df")
             if xray is not None and len(xray) and "time_tag" in xray.columns:
                 x = xray.copy()
                 x["blk"] = x["time_tag"].dt.strftime("%Y-%m-%d %H:00")
-                agg = x.groupby("blk")["flux"].agg(["max", "mean"]).reset_index()
+                agg = (x.dropna(subset=["flux"]).groupby("blk")["flux"]
+                       .agg(["max", "mean", "count"]).reset_index())
                 banda = str(x["energy"].iloc[0]) if "energy" in x.columns else ""
                 repo._executemany(
-                    "INSERT OR IGNORE INTO tbl_xray_vivo "
-                    "(timestamp_blk, flux_max, flux_avg, banda) VALUES (?,?,?,?)",
-                    [(r["blk"], float(r["max"]), float(r["mean"]), banda)
+                    "INSERT INTO tbl_xray_vivo "
+                    "(timestamp_blk, flux_max, flux_avg, banda, n_min) "
+                    "VALUES (?,?,?,?,?) "
+                    "ON CONFLICT(timestamp_blk) DO UPDATE SET "
+                    " flux_max=excluded.flux_max, flux_avg=excluded.flux_avg,"
+                    " banda=excluded.banda, n_min=excluded.n_min "
+                    "WHERE excluded.banda = tbl_xray_vivo.banda "
+                    "  AND excluded.n_min > COALESCE(tbl_xray_vivo.n_min, 0)",
+                    [(r["blk"], float(r["max"]), float(r["mean"]), banda,
+                      int(r["count"]))
                      for _, r in agg.iterrows()
                      if pd.notna(r["max"]) and pd.notna(r["mean"])],
                 )
@@ -434,6 +453,12 @@ class GeodynamicLayerRunner:
                      for _, r in trends.iterrows()
                      if pd.notna(r["solar_interest"])],
                 )
+            # Sin esto, con GOES/Trends vacíos solo corrían `_execute`
+            # (CREATE/ALTER/UPDATE) y la transacción de escritura quedaba
+            # ABIERTA: otra conexión esperaba el candado ESPERA_CANDADO_S
+            # (120 s medidos en test_runner_risk_with_empty_data, 2026-12-14).
+            # `_commit` respeta defer_commit: dentro del ciclo no adelanta nada.
+            repo._commit()
         except Exception as e:  # noqa: BLE001
             logger.warning("No se pudo persistir la telemetría GOES/Trends: %s", e)
 
@@ -613,6 +638,45 @@ class GeodynamicLayerRunner:
         logger.info(f"Precursor risk: fantasma={risk.fantasma:.2f} level={risk.risk_level}")
         return risk
 
+    def _rayos_glm(self) -> Optional[Dict]:
+        """Rayos GOES GLM: muestra de 20 s por satélite, persistida y calibrada.
+
+        Fuente nueva del 2026-12-14 (decisión del Capitán: un archivo por
+        ciclo por satélite). Fail-soft: sin GLM el escáner no evalúa las
+        condiciones TLE, y lo dice el log. `SENTINEL_GLM_ENABLED=0` lo apaga
+        (la suite de tests lo hace: un test unitario no sale a la red).
+        """
+        import os
+
+        if os.environ.get("SENTINEL_GLM_ENABLED", "1") == "0":
+            logger.info("GLM deshabilitado (SENTINEL_GLM_ENABLED=0): sin condiciones TLE")
+            return None
+        try:
+            from sentinel_omega.core.shared.geometria_uvg import MATRIZ_UVG_125
+            from sentinel_omega.infrastructure.api.goes_glm import fetch_glm
+            from sentinel_omega.infrastructure.pipeline import rayos_glm
+
+            repo = self._get_repo()
+            conn = repo._conn
+            resultados = fetch_glm()
+            nuevos = rayos_glm.persistir(conn, resultados)
+            repo._commit()  # respeta defer_commit; fuera del ciclo no deja candado
+            cal = rayos_glm.umbrales(conn)
+            coords = {int(n["id"]): (n["lat"], n["lon"]) for n in MATRIZ_UVG_125}
+            nodos = rayos_glm.densidad_reciente(conn)
+            for nodo, d in nodos.items():
+                d["lat"], d["lon"] = coords.get(int(nodo), (None, None))
+            logger.info(
+                "GLM: %d archivo(s) nuevo(s), %d rayos en la muestra, %d nodos con dato; %s",
+                nuevos, sum(r["n_flashes"] for r in resultados), len(nodos),
+                (f"umbral P99 densidad={cal['umbral_densidad']} energía={cal['umbral_energia']}"
+                 if cal.get("calibrado") else f"sin calibrar ({cal.get('motivo')})"),
+            )
+            return {**cal, "nodos": nodos}
+        except Exception as e:  # noqa: BLE001 — fail-soft, el ciclo sigue
+            logger.warning("GLM falló (non-blocking): %s", e)
+            return None
+
     def _fetch_hurricane_data(self) -> Dict:
         try:
             from sentinel_omega.infrastructure.api.noaa_hazards import (
@@ -663,6 +727,10 @@ class GeodynamicLayerRunner:
             return
         if not rasgos:
             return
+        # Para el meta-modelo del Padre en sombra (`_sombra_padre`): los
+        # rasgos del ciclo y los hijos callados por una guarda del vector.
+        self._sombra_rasgos = rasgos
+        self._sombra_callados = set()
 
         SIN_ALERTA = {"delta"}     # su techo es WATCH, por diseño
         for sig in signals:
@@ -682,7 +750,33 @@ class GeodynamicLayerRunner:
                         "fuga:" + ETIQUETA_FUGA.get(bot, fuga[0]) if fuga
                         else "falta:" + falta)
                 logger.debug("%s: modelo callado (fuga=%s, falta=%s)", bot, fuga, falta)
+                self._sombra_callados.add(bot)
                 continue
+            # ── Sombra (GO del Capitán 2026-12-14): el modelo SIEMPRE opina ──
+            # Su opinión se anota en la fila del Juez para que la califique;
+            # vota solo con el peso que le da su ganancia medida en vivo
+            # (core/sombra.py: 1 − 1/G con G > 1 significativa; si no, 0).
+            sombra, peso_s = None, 0.0
+            try:
+                from sentinel_omega.core.sombra import peso_sombra, senal_sombra
+                sombra = senal_sombra(bot, rasgos,
+                                      permitir_alerta=bot not in SIN_ALERTA)
+                if sombra is not None:
+                    try:
+                        conn_s = self._get_repo()._conn
+                    except Exception:  # noqa: BLE001 — sin base, peso 0
+                        conn_s = None
+                    peso_s, _ = peso_sombra(conn_s, bot)
+                    datos_s = getattr(sig, "data", None)
+                    if isinstance(datos_s, dict):
+                        datos_s.update({
+                            "sombra_senal": sombra[2],
+                            "sombra_conf": round(float(sombra[1]), 4),
+                            "sombra_peso": peso_s,
+                        })
+            except Exception as e:  # noqa: BLE001 — la sombra no tumba el ciclo
+                logger.debug("%s: sombra no utilizable (%s)", bot, e)
+                sombra, peso_s = None, 0.0
             try:
                 salida = senal_desde_rasgos(
                     bot, rasgos, permitir_alerta=bot not in SIN_ALERTA)
@@ -692,6 +786,11 @@ class GeodynamicLayerRunner:
             datos = getattr(sig, "data", None)
             if not isinstance(datos, dict):
                 continue
+            if salida is None and sombra is not None and peso_s > 0:
+                # Producción calla y la sombra se ganó voto en vivo: compite
+                # con la regla con su confianza escalada por el peso medido.
+                salida = (sombra[0], float(sombra[1]) * peso_s, sombra[2])
+                datos["onnx_origen"] = "sombra"
             if salida is None:
                 datos["onnx"] = False
                 continue
@@ -761,6 +860,63 @@ class GeodynamicLayerRunner:
                 f"modelo ONNX: {nombre} ({conf:.0%}) "
                 f"[regla: {regla_senal} ({regla_conf:.0%}) — {regla_texto}]"
             )
+
+    def _sombra_padre(self, consensus) -> None:
+        """Meta-modelo del Padre en sombra: opina, se registra y vota con lo ganado.
+
+        El Padre ES el Árbitro / Meta-Core (doc. de diseño «8 pasos», paso 8, y
+        «sentinel Omega 2»: «Padre produce el consenso final y encuentra
+        patrones dentro de patrones»): recibe la salida de los hijos y emite el
+        veredicto. Mismo trato que los hijos (GO del Capitán 2026-12-14, «no
+        discriminar los modelos»): su voto pesa 1 − 1/G con G su ganancia
+        medida en vivo por el Juez (`core/sombra.peso_sombra(conn, "padre")`),
+        0 mientras no sea significativa. Con peso > 0 compite con el consenso de
+        reglas por confianza (conf × peso), simétrico como en
+        `_aplicar_modelos`. Un veto del Padre («exigir mayor evidencia») no se
+        pisa. Todo queda en `consensus.metadata["sombra_padre"]` y en la fila
+        del Juez del Padre (`juez_cycle_register`).
+        """
+        rasgos = getattr(self, "_sombra_rasgos", None)
+        if not rasgos:
+            return
+        try:
+            from sentinel_omega.core.sombra import senal_padre_meta
+            try:
+                conn_s = self._get_repo()._conn
+            except Exception:  # noqa: BLE001 — sin base, peso 0
+                conn_s = None
+            opinion = senal_padre_meta(
+                rasgos, getattr(self, "_sombra_callados", set()), conn_s)
+        except Exception as e:  # noqa: BLE001 — la sombra no tumba el ciclo
+            logger.debug("padre_meta: sombra no utilizable (%s)", e)
+            return
+        finally:
+            self._sombra_rasgos = None
+        if opinion is None:
+            return
+        if not isinstance(getattr(consensus, "metadata", None), dict):
+            consensus.metadata = {}
+        peso = float(opinion.get("sombra_peso") or 0.0)
+        if peso > 0:
+            conf_meta = float(opinion["sombra_conf"]) * peso
+            if getattr(consensus, "veto_active", False):
+                opinion["sombra_gano"] = "veto"
+            elif conf_meta >= float(consensus.confidence or 0.0):
+                opinion["consenso_senal"] = consensus.final_signal.value
+                opinion["consenso_conf"] = round(float(consensus.confidence or 0.0), 4)
+                consensus.final_signal = SignalType(str(opinion["sombra_senal"]).lower())
+                consensus.confidence = round(conf_meta, 4)
+                opinion["sombra_gano"] = "meta"
+                logger.info("padre_meta: MANDA el meta %s (%.2f × peso %.3f) sobre "
+                            "el consenso %s (%.2f)", opinion["sombra_senal"],
+                            opinion["sombra_conf"], peso, opinion["consenso_senal"],
+                            opinion["consenso_conf"])
+            else:
+                opinion["sombra_gano"] = "consenso"
+        consensus.metadata["sombra_padre"] = opinion
+        logger.info("padre_meta (sombra): %s %.2f con hijos %s",
+                    opinion["sombra_senal"], opinion["sombra_conf"],
+                    ",".join(opinion["sombra_hijos"]))
 
     def _rasgos_del_ciclo(self) -> Dict[str, float]:
         """Los rasgos con los nombres canónicos, desde la misma función que
@@ -985,6 +1141,7 @@ class GeodynamicLayerRunner:
         risk = self._compute_precursor_risk(alfa1_data, beta1_data, beta2_data)
 
         hurricane_data = self._fetch_hurricane_data()
+        rayos_data = self._rayos_glm()
         # D-01 (bloque B): fail-soft — el scanner es el único paso del
         # ciclo sin try/except (todos los fetch de arriba lo tienen). Si
         # scan revienta (p. ej. el TypeError del clon: detect_silent_trigger
@@ -999,6 +1156,7 @@ class GeodynamicLayerRunner:
                 hurricane_data=hurricane_data,
                 financial_data=delta_data,
                 risk=risk,
+                rayos_data=rayos_data,
             )
         except Exception as e:  # noqa: BLE001 — D-01: fail-soft, el ciclo sigue
             logger.warning("Scanner failed (fail-soft, sin detecciones): %s", e)
@@ -1159,6 +1317,7 @@ class GeodynamicLayerRunner:
         consensus.precursor_detections = detections
         # Exponer señales por bot para registrar_prediccion en launcher
         consensus.agent_signals = signals
+        self._sombra_padre(consensus)
 
         logger.info(
             f"Consensus: {consensus.final_signal.value} "

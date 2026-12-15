@@ -220,10 +220,15 @@ class SentinelRepository:
         region: str = "",
     ) -> None:
         self._execute(
-            """INSERT OR REPLACE INTO TBL_NODOS_TOPOLOGIA
+            """INSERT INTO TBL_NODOS_TOPOLOGIA
             (node_id, nombre, lat, lon, tipo, conductividad_telurica,
              energia_acumulada, saturacion, region, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))""",
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+            ON CONFLICT(node_id) DO UPDATE SET
+              nombre=excluded.nombre, lat=excluded.lat, lon=excluded.lon,
+              tipo=excluded.tipo, conductividad_telurica=excluded.conductividad_telurica,
+              energia_acumulada=excluded.energia_acumulada, saturacion=excluded.saturacion,
+              region=excluded.region, updated_at=excluded.updated_at""",
             (node_id, nombre, lat, lon, tipo, conductividad,
              energia, saturacion, region),
         )
@@ -231,10 +236,15 @@ class SentinelRepository:
 
     def bulk_upsert_nodos(self, nodos: List[Dict]) -> int:
         self._executemany(
-            """INSERT OR REPLACE INTO TBL_NODOS_TOPOLOGIA
+            """INSERT INTO TBL_NODOS_TOPOLOGIA
             (node_id, nombre, lat, lon, tipo, conductividad_telurica,
              energia_acumulada, saturacion, region, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))""",
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+            ON CONFLICT(node_id) DO UPDATE SET
+              nombre=excluded.nombre, lat=excluded.lat, lon=excluded.lon,
+              tipo=excluded.tipo, conductividad_telurica=excluded.conductividad_telurica,
+              energia_acumulada=excluded.energia_acumulada, saturacion=excluded.saturacion,
+              region=excluded.region, updated_at=excluded.updated_at""",
             [
                 (n["node_id"], n["nombre"], n["lat"], n["lon"],
                  n.get("tipo", "real"), n.get("conductividad", 0.0),

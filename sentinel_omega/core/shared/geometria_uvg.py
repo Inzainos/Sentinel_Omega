@@ -58,12 +58,15 @@ def _generar_matriz_125() -> list:
 
     seed_por_id = {n["node_id"]: n for n in SEED_NODOS}
 
-    if len(seed_por_id) != 125:
+    # 125 (malla base) o 129 (con los nodos A2 de uvg.docx activados en
+    # seed_nodos.ACTIVAR_NODOS_A2). Los ids deben ser contiguos 1..N.
+    n_nodos = len(seed_por_id)
+    if n_nodos not in (125, 129):
         raise ValueError(
-            f"SEED_NODOS debe tener exactamente 125 nodos, encontrados: {len(seed_por_id)}"
+            f"SEED_NODOS debe tener 125 o 129 nodos, encontrados: {n_nodos}"
         )
 
-    for i in range(1, 126):
+    for i in range(1, n_nodos + 1):
         if i not in seed_por_id:
             raise KeyError(f"Falta node_id={i} en SEED_NODOS — matriz de topologia incompleta.")
         nodo = seed_por_id[i]

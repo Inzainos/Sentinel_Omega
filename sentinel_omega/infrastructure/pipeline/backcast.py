@@ -20,13 +20,14 @@ Protocol:
 import json
 import logging
 import os
+import re
 import sqlite3
 import sys
 import time
 from datetime import datetime
 from io import StringIO
 from pathlib import Path
-from typing import Optional
+from typing import Dict, Optional
 
 import numpy as np
 import pandas as pd
@@ -79,7 +80,10 @@ CREATE TABLE IF NOT EXISTS tbl_historico_sismico_raw (
 CREATE TABLE IF NOT EXISTS tbl_psique_financiera (
     timestamp_blk    TEXT PRIMARY KEY,
     btc_precio_usd  REAL,
-    volatilidad_24h REAL DEFAULT 0.0
+    -- sin medir = NULL (D6, H-FETCH 2026-12-10); el DEFAULT 0.0 fabricaba
+    -- una "volatilidad cero medida" en cada INSERT que omitía la columna
+    -- (backcast.py:666, antes del fix). Mismo retiro que schumann_hz 7.83.
+    volatilidad_24h REAL
 );
 
 CREATE TABLE IF NOT EXISTS tbl_enjambre_telemetria (
@@ -148,6 +152,95 @@ def _init_backcast_tables(conn: sqlite3.Connection):
     conn.executescript(BACKCAST_SCHEMA)
     asegurar_columnas(conn)
     conn.commit()
+
+
+def migrar_psique_sin_default_volatilidad(conn: sqlite3.Connection) -> bool:
+    """D6 (H-FETCH, 2026-12-10; corrección D-FIX-AUD-1, 2026-12-11):
+    quita el DEFAULT 0.0 de `tbl_psique_financiera.volatilidad_24h` en
+    una DB ya creada, preservando TODAS las columnas de la tabla.
+
+    SQLite no tiene ALTER COLUMN DROP DEFAULT: la vía forward-only es la
+    reconstrucción de tabla en 12 pasos (renombrar, crear sin DEFAULT,
+    copiar, borrar la vieja). La tabla viva tiene 8 columnas (base de
+    backcast.py + PSIQUE_EXTRA_COLS de historico.py vía ensure_schema),
+    así que el CREATE nuevo se deriva del DDL guardado en sqlite_master
+    quitando SOLO el `DEFAULT 0.0` de volatilidad_24h: cualquier columna
+    que la tabla tenga (hoy o mañana) sobrevive. La versión anterior
+    recreaba la tabla con las 3 columnas base y destruía las otras 5
+    con sus datos (hallazgo GRAVE del Auditor, D-FIX-AUD-1).
+
+    Idempotente: si la columna ya no tiene DEFAULT, no hace nada y
+    devuelve False. Preserva los datos tal cual (incluido un 0.0 ya
+    fabricado: la migración no reescribe historia, solo quita la trampa
+    para el próximo escritor). No hay índices, triggers ni FKs sobre
+    esta tabla en el DDL (verificado contra el DDL central), así que la
+    reconstrucción no pierde objetos dependientes. NO se corre sola: la
+    aplica el aplicador con el launcher parado y respaldo previo
+    (bundle MIGRACION_D6_QUITAR_DEFAULT_VOLATILIDAD.sql, mismo
+    procedimiento). Devuelve True si migró.
+    """
+    info = conn.execute(
+        "PRAGMA table_info(tbl_psique_financiera)"
+    ).fetchall()
+    cols = {r[1]: r[4] for r in info}
+    if "volatilidad_24h" not in cols:
+        logger.warning(
+            "D6: tbl_psique_financiera.volatilidad_24h no existe; nada que migrar"
+        )
+        return False
+    if cols["volatilidad_24h"] is None:
+        return False
+    fila_ddl = conn.execute(
+        "SELECT sql FROM sqlite_master"
+        " WHERE type = 'table' AND name = 'tbl_psique_financiera'"
+    ).fetchone()
+    if not fila_ddl or not fila_ddl[0]:
+        raise RuntimeError(
+            "D6: no se encontró el DDL de tbl_psique_financiera en "
+            "sqlite_master; migración abortada sin tocar la tabla"
+        )
+    ddl_viejo = fila_ddl[0]
+    # Quitar SOLO el DEFAULT de volatilidad_24h; el resto del DDL (todas
+    # las columnas, tipos, PK) se conserva tal cual está guardado.
+    ddl_nuevo, n = re.subn(
+        r"(volatilidad_24h\s+REAL)\s+DEFAULT\s+0(?:\.0+)?\b",
+        r"\1",
+        ddl_viejo,
+        flags=re.IGNORECASE,
+    )
+    if n != 1:
+        raise RuntimeError(
+            "D6: no se localizó 'volatilidad_24h REAL DEFAULT 0.0' en el "
+            f"DDL guardado ({ddl_viejo!r}); migración abortada sin tocar "
+            "la tabla"
+        )
+    nombres = [r[1] for r in info]
+    lista = ", ".join(nombres)
+    conn.execute("PRAGMA foreign_keys=OFF")
+    try:
+        conn.execute("BEGIN TRANSACTION")
+        conn.execute(
+            "ALTER TABLE tbl_psique_financiera "
+            "RENAME TO tbl_psique_financiera_old"
+        )
+        conn.execute(ddl_nuevo)
+        conn.execute(
+            f"INSERT INTO tbl_psique_financiera ({lista})"
+            f" SELECT {lista} FROM tbl_psique_financiera_old"
+        )
+        conn.execute("DROP TABLE tbl_psique_financiera_old")
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys=ON")
+    logger.info(
+        "D6: tbl_psique_financiera reconstruida sin DEFAULT 0.0 "
+        "(%d columnas preservadas)",
+        len(nombres),
+    )
+    return True
 
 
 def verificar_ejecucion_previa(conn: sqlite3.Connection) -> bool:
@@ -411,6 +504,107 @@ def extraer_btc_yahoo(year_ini: int = 2014, year_end: int = YEAR_END) -> pd.Data
         return pd.DataFrame()
 
 
+def ingerir_desgasificacion(conn: sqlite3.Connection, df_so2: pd.DataFrame) -> Dict:
+    """Ingesta idempotente del catálogo NASA MSVOLSO2L4.
+
+    Extraída de `run_backfill_secundario` (2026-12-14) para que el barrido
+    diario la reuse: antes solo corría en el backcast manual y la cascada
+    `--refetch` (que además purga firmas, así que no se programa).
+    INSERT OR IGNORE en `tbl_desgasificacion_raw` y en
+    `tbl_eventos_volcanicos_fuente`; los duplicados con SO2 distinto van a
+    `tbl_desgasificacion_conflictos` (P3, ninguna medición se descarta).
+    """
+    from sentinel_omega.infrastructure.pipeline.topologia_cascada import (
+        calcular_version_topologia,
+    )
+
+    version = calcular_version_topologia()
+    con_fuente = bool(conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' "
+        "AND name='tbl_eventos_volcanicos_fuente'"
+    ).fetchone())
+    if not con_fuente:
+        logger.warning("Ingesta desgasificación: falta tbl_eventos_volcanicos_fuente "
+                       "— solo se escribe raw")
+    if df_so2 is None or df_so2.empty:
+        logger.warning("Ingesta desgasificación: catálogo NASA vacío — nada que insertar")
+        return {"claves": 0, "dedup_exactos": 0, "conflictos": 0, "nuevas": 0}
+    antes = conn.execute("SELECT COUNT(*) FROM tbl_desgasificacion_raw").fetchone()[0]
+    grupos = {}
+    for _, row in df_so2.iterrows():
+        nodo = nodo_mas_cercano(float(row["lat"]), float(row["lon"]))
+        blk = row["fecha"].strftime("%Y-%m-%d %H:%M")
+        clave = (blk, nodo["id"], str(row["volcano"]))
+        grupos.setdefault(clave, []).append(row)
+
+    n_so2 = 0
+    dedup_exactos = 0
+    conflictos = 0
+    for (blk, id_nodo, volcan), filas in grupos.items():
+        row = filas[0]
+        vei = _safe_float(row.get("vei"))
+        conn.execute(
+            "INSERT OR IGNORE INTO tbl_desgasificacion_raw "
+            "(timestamp_blk, id_nodo, volcan, tipo_erupcion, vei, so2_kt) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (blk, id_nodo, volcan, str(row.get("type", "")),
+             vei if vei is not None and vei >= 0 else None,
+             _safe_float(row.get("so2_kt"))),
+        )
+        n_so2 += 1
+        # La tabla fuente de la cascada también la lleva: si una fila existe
+        # en raw y no en fuente, la reconstrucción por cambio de topología la
+        # borraría (hallazgo 2026-12-14: 26 filas en esa situación).
+        lat, lon = _safe_float(row.get("lat")), _safe_float(row.get("lon"))
+        if con_fuente and lat is not None and lon is not None:
+            conn.execute(
+                "INSERT OR IGNORE INTO tbl_eventos_volcanicos_fuente "
+                "(evento_id, volcan, fecha, lat, lon, tipo_erupcion, vei, so2_kt, "
+                " id_nodo, topologia_version) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (f"{volcan}_{blk[:10]}", volcan, blk[:10], lat, lon,
+                 str(row.get("type", "")),
+                 vei if vei is not None and vei >= 0 else None,
+                 _safe_float(row.get("so2_kt")), id_nodo, version),
+            )
+        if len(filas) == 1:
+            continue
+        valores = [_safe_float(fila.get("so2_kt")) for fila in filas]
+        if all(valor == valores[0] for valor in valores[1:]):
+            dedup_exactos += 1
+            continue
+        # La PK no admite dos observaciones del mismo volcán/día/nodo. La
+        # primera queda en la tabla principal; TODAS quedan en el registro de
+        # conflicto para que ninguna medición desaparezca en INSERT OR IGNORE.
+        observaciones = [
+            {
+                "type": str(fila.get("type", "")),
+                "vei": _safe_float(fila.get("vei")),
+                "so2_kt": _safe_float(fila.get("so2_kt")),
+            }
+            for fila in filas
+        ]
+        conn.execute(
+            "INSERT OR REPLACE INTO tbl_desgasificacion_conflictos "
+            "(timestamp_blk, id_nodo, volcan, observaciones_json, motivo) "
+            "VALUES (?,?,?,?,?)",
+            (blk, id_nodo, volcan, json.dumps(observaciones),
+             "valores_so2_distintos"),
+        )
+        conflictos += 1
+        logger.warning(
+            "Conflicto NASA %s %s: SO2=%s conservado en tbl_desgasificacion_conflictos",
+            blk, volcan, valores,
+        )
+    conn.commit()
+    logger.info(
+        "Ingesta desgasificación: %d claves, %d duplicados exactos, %d conflictos",
+        n_so2, dedup_exactos, conflictos,
+    )
+    despues = conn.execute("SELECT COUNT(*) FROM tbl_desgasificacion_raw").fetchone()[0]
+    return {"claves": n_so2, "dedup_exactos": dedup_exactos,
+            "conflictos": conflictos, "nuevas": despues - antes}
+
+
 def run_backfill_secundario(db_path: Optional[str] = None):
     """Backfill Beta-2 (volcanic SO2) and Delta (BTC) historical tables.
 
@@ -444,63 +638,7 @@ def run_backfill_secundario(db_path: Optional[str] = None):
         );"""
     )
 
-    df_so2 = extraer_desgasificacion_volcanica()
-    grupos = {}
-    for _, row in df_so2.iterrows():
-        nodo = nodo_mas_cercano(float(row["lat"]), float(row["lon"]))
-        blk = row["fecha"].strftime("%Y-%m-%d %H:%M")
-        clave = (blk, nodo["id"], str(row["volcano"]))
-        grupos.setdefault(clave, []).append(row)
-
-    n_so2 = 0
-    dedup_exactos = 0
-    conflictos = 0
-    for (blk, id_nodo, volcan), filas in grupos.items():
-        row = filas[0]
-        vei = _safe_float(row.get("vei"))
-        conn.execute(
-            "INSERT OR IGNORE INTO tbl_desgasificacion_raw "
-            "(timestamp_blk, id_nodo, volcan, tipo_erupcion, vei, so2_kt) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (blk, id_nodo, volcan, str(row.get("type", "")),
-             vei if vei is not None and vei >= 0 else None,
-             _safe_float(row.get("so2_kt"))),
-        )
-        n_so2 += 1
-        if len(filas) == 1:
-            continue
-        valores = [_safe_float(fila.get("so2_kt")) for fila in filas]
-        if all(valor == valores[0] for valor in valores[1:]):
-            dedup_exactos += 1
-            continue
-        # La PK no admite dos observaciones del mismo volcán/día/nodo. La
-        # primera queda en la tabla principal; TODAS quedan en el registro de
-        # conflicto para que ninguna medición desaparezca en INSERT OR IGNORE.
-        observaciones = [
-            {
-                "type": str(fila.get("type", "")),
-                "vei": _safe_float(fila.get("vei")),
-                "so2_kt": _safe_float(fila.get("so2_kt")),
-            }
-            for fila in filas
-        ]
-        conn.execute(
-            "INSERT OR REPLACE INTO tbl_desgasificacion_conflictos "
-            "(timestamp_blk, id_nodo, volcan, observaciones_json, motivo) "
-            "VALUES (?,?,?,?,?)",
-            (blk, id_nodo, volcan, json.dumps(observaciones),
-             "valores_so2_distintos"),
-        )
-        conflictos += 1
-        logger.warning(
-            "Conflicto NASA %s %s: SO2=%s conservado en tbl_desgasificacion_conflictos",
-            blk, volcan, valores,
-        )
-    conn.commit()
-    logger.info(
-        "Backfill desgasificación: %d claves, %d duplicados exactos, %d conflictos",
-        n_so2, dedup_exactos, conflictos,
-    )
+    so2 = ingerir_desgasificacion(conn, extraer_desgasificacion_volcanica())
 
     df_btc = extraer_btc_yahoo()
     n_btc = 0
@@ -516,10 +654,10 @@ def run_backfill_secundario(db_path: Optional[str] = None):
     logger.info(f"Backfill BTC: {n_btc} días insertados")
     conn.close()
     return {
-        "so2_eventos": n_so2,
+        "so2_eventos": so2["claves"],
         "btc_dias": n_btc,
-        "dedup_exactos": dedup_exactos,
-        "conflictos": conflictos,
+        "dedup_exactos": so2["dedup_exactos"],
+        "conflictos": so2["conflictos"],
     }
 
 
@@ -662,10 +800,18 @@ def ejecutar_bloque_anual(
             )
             agg_btc = df_btc.groupby("timestamp_blk")["precio"].mean().reset_index()
             for _, row in agg_btc.iterrows():
+                # D6 (H-FETCH, 2026-12-10): la volatilidad se pasa explícita
+                # como NULL. Este dataframe (CoinGecko, extraer_psique_
+                # financiera) NO trae volatilidad_24h — solo fecha/precio —,
+                # así que no hay valor real que pasar (la volatilidad
+                # medida vive en el backfill Yahoo de :510). Omitir la
+                # columna disparaba el DDL DEFAULT 0.0 y fabricaba una
+                # "volatilidad cero medida" en cada fila. Falta de dato =
+                # NULL (regla 7 del repo).
                 cursor.execute(
                     """INSERT OR IGNORE INTO tbl_psique_financiera
-                       (timestamp_blk, btc_precio_usd)
-                       VALUES (?, ?)""",
+                       (timestamp_blk, btc_precio_usd, volatilidad_24h)
+                       VALUES (?, ?, NULL)""",
                     (row["timestamp_blk"], float(row["precio"])),
                 )
 

@@ -74,19 +74,22 @@ PRECURSOR_PROFILES = {
     ),
     PrecursorType.BLUE_JET: PrecursorProfile(
         tipo=PrecursorType.BLUE_JET,
-        description="Ionospheric discharge — thunderstorm + temp > 25°C (pressure coupling)",
+        description=("CONDICIÓN favorable a Blue Jet: tasa de rayos GOES GLM del nodo "
+                     ">= P99 histórico. No es observación de un Blue Jet (2026-12-14)"),
         validation_window_hours=72.0,
         min_magnitude_usgs=4.5,
         radius_degrees=8.0,
-        variables=("temp_c", "pressure_hpa", "weather_id", "so2"),
+        variables=("densidad_rayos_s", "umbral_p99", "n_archivos"),
     ),
     PrecursorType.SPRITE_ROJO: PrecursorProfile(
         tipo=PrecursorType.SPRITE_ROJO,
-        description="Red Sprite — mesospheric discharge above intense thunderstorm (lightning rate > 100/hr)",
+        description=("CONDICIÓN favorable a sprite: energía óptica máxima de un rayo "
+                     "GOES GLM en el nodo >= P99 histórico. No es observación de un "
+                     "sprite (2026-12-14)"),
         validation_window_hours=72.0,
         min_magnitude_usgs=4.5,
         radius_degrees=10.0,
-        variables=("weather_id", "temp_c", "pressure_hpa", "clouds_pct"),
+        variables=("energia_max_j", "umbral_p99", "n_archivos"),
     ),
     PrecursorType.NIEBLA_TULE: PrecursorProfile(
         tipo=PrecursorType.NIEBLA_TULE,
@@ -188,8 +191,8 @@ PRECURSOR_DISPLAY_NAMES = {
     PrecursorType.SCHUMANN: "Resonancia Schumann",
     PrecursorType.SILENT_TRIGGER: "Patrón Silent Trigger (Calma)",
     PrecursorType.SEISMIC_CLUSTER: "Enjambre Sísmico Local",
-    PrecursorType.BLUE_JET: "Blue Jet (Fuga Ionosférica)",
-    PrecursorType.SPRITE_ROJO: "Sprite Rojo (Descarga Mesosférica)",
+    PrecursorType.BLUE_JET: "Condición favorable a Blue Jet (rayo intenso GLM)",
+    PrecursorType.SPRITE_ROJO: "Condición favorable a Sprite (rayo energético GLM)",
     PrecursorType.NIEBLA_TULE: "Niebla Tule (Anomalía)",
     PrecursorType.TORMENTA_SOLAR: "Tormenta Solar",
     PrecursorType.PERTURBACION_GEOMAGNETICA: "Perturbación Geomagnética",
@@ -209,16 +212,19 @@ def get_profile(tipo: PrecursorType) -> PrecursorProfile:
 
 
 def detect_blue_jet(
-    temp_c: Optional[float],
-    weather_id: Optional[int],
-    pressure_hpa: Optional[float] = None,
+    densidad_rayos_s: Optional[float],
+    umbral_p99: Optional[float],
 ) -> bool:
-    # Sin dato → False (regla 7/8). El viejo default pressure_hpa=1013.0
-    # (y weather_id=800 arriba en la cadena) inventaba cielo despejado.
-    if temp_c is None or weather_id is None:
+    """Condición favorable a Blue Jet: tasa de rayos GLM >= P99 calibrado.
+
+    Hasta el 2026-12-14 era una regla de clima OWM (código de tormenta +
+    temp > 25 °C) sin calibrar que nunca disparó en 4 estaciones. Ningún
+    satélite público ve Blue Jets: esto marca la TORMENTA que los produce.
+    Sin dato o sin umbral calibrado → False (regla 7/8).
+    """
+    if densidad_rayos_s is None or not umbral_p99:
         return False
-    is_thunderstorm = 200 <= weather_id <= 232
-    return is_thunderstorm and temp_c > 25.0
+    return densidad_rayos_s > 0 and densidad_rayos_s >= umbral_p99
 
 
 def detect_niebla_tule(
@@ -269,11 +275,18 @@ def detect_volcanic_precursor(so2_mass: float, seismic_count: int) -> bool:
 
 
 def detect_sprite_rojo(
-    weather_id: int, temp_c: float, pressure_hpa: float, clouds_pct: float = 100.0
+    energia_max_j: Optional[float],
+    umbral_p99: Optional[float],
 ) -> bool:
-    """Red Sprites occur above intense thunderstorms with low pressure and full cloud cover."""
-    is_severe_storm = 200 <= weather_id <= 232
-    return is_severe_storm and temp_c > 28.0 and pressure_hpa < 1005.0 and clouds_pct >= 80
+    """Condición favorable a sprite: rayo GLM de energía óptica >= P99 calibrado.
+
+    Los sprites siguen a rayos muy energéticos (típicamente +CG). GLM no
+    distingue polaridad; la energía óptica es el proxy medible. Antes era una
+    regla OWM sin calibrar (2026-12-14). Sin dato o sin umbral → False.
+    """
+    if energia_max_j is None or not umbral_p99:
+        return False
+    return energia_max_j >= umbral_p99
 
 
 def detect_hurricane_proximity(

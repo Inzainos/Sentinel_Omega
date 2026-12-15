@@ -250,6 +250,84 @@ def barrido_diario(db_path: str, dias_full: int = DIAS_RETENCION_FULL,
             except Exception as e:  # noqa: BLE001 — el barrido sigue sin esto
                 logger.warning("No se pudo guardar la competencia: %s", sin_credenciales(e))
 
+        # El catálogo volcánico NASA (MSVOLSO2L4, versión nueva cada pocas
+        # semanas) solo se bajaba en el backcast manual: erupciones nuevas
+        # nunca llegaban a la Fase 1b (hallazgo 2026-12-14). Idempotente.
+        if not dry_run:
+            try:
+                from sentinel_omega.infrastructure.pipeline.backcast import (
+                    extraer_desgasificacion_volcanica,
+                    ingerir_desgasificacion,
+                )
+                _c = conexion_de_lote(db_path)
+                try:
+                    stats["desgasificacion"] = ingerir_desgasificacion(
+                        _c, extraer_desgasificacion_volcanica()
+                    )
+                finally:
+                    _c.close()
+            except Exception as e:  # noqa: BLE001 — el barrido sigue sin esto
+                logger.warning("Ingesta volcánica NASA falló (non-blocking): %s", sin_credenciales(e))
+                stats["desgasificacion"] = {"error": f"{type(e).__name__}: {e}"}
+
+        # La tabla astronómica la sembraba solo el backcast (hasta 2025) y
+        # nadie la extendía: los eventos de 2026 quedaron sin rasgos
+        # astronómicos (hallazgo 2026-12-14). Se extiende antes de aprender.
+        try:
+            from sentinel_omega.core.astronomia_extension import extender_astronomia
+            stats["astronomia"] = extender_astronomia(db_path, dry_run=dry_run)
+        except Exception as e:  # noqa: BLE001 — el barrido sigue sin esto
+            logger.warning("Extensión astronómica falló (non-blocking): %s", sin_credenciales(e))
+            stats["astronomia"] = {"error": f"{type(e).__name__}: {e}"}
+
+        # A2 (2026-12-14): ficha UVG de cada nodo — ideal RTC-62, relieve
+        # ETOPO1 (solo si falta), clase, estado por actividad propia,
+        # intensidad 30 d (reemplaza la saturación congelada desde 2026-08-16)
+        # y enlaces hermano a 48 h. Tablas derivadas; no toca firmas.
+        if not dry_run:
+            try:
+                from sentinel_omega.infrastructure.pipeline.red_uvg import actualizar_red
+                _c = conexion_de_lote(db_path)
+                try:
+                    stats["red_uvg"] = actualizar_red(_c)
+                finally:
+                    _c.close()
+            except Exception as e:  # noqa: BLE001 — el barrido sigue sin esto
+                logger.warning("Red UVG falló (non-blocking): %s", sin_credenciales(e))
+                stats["red_uvg"] = {"error": f"{type(e).__name__}: {e}"}
+
+        # A3 (2026-12-14): deformación volcánica InSAR real (COMET-LiCSAR,
+        # Sentinel-1), pares de ~1 año por volcán con erupción desde 2014-10.
+        # Cadencia semanal interna (`insar_licsar.CADENCIA_DIAS`): LiCSAR
+        # publica con meses de rezago. Estado lento por volcán; no entra al
+        # vector de ningún bot hasta medir su habilidad (`habilidad` en stats).
+        if not dry_run:
+            try:
+                from sentinel_omega.infrastructure.pipeline.insar_licsar import actualizar_insar
+                _c = conexion_de_lote(db_path)
+                try:
+                    stats["insar"] = actualizar_insar(_c)
+                finally:
+                    _c.close()
+            except Exception as e:  # noqa: BLE001 — el barrido sigue sin esto
+                logger.warning("InSAR falló (non-blocking): %s", sin_credenciales(e))
+                stats["insar"] = {"error": f"{type(e).__name__}: {e}"}
+
+        # A4 (2026-12-15): focos térmicos MODIS (NASA FIRMS) en cada cumbre. Solo
+        # los días que falten; la historia 2001→ se carga una vez a mano
+        # (`firms_volcanes --historia`). Tampoco entra al vector de ningún bot.
+        if not dry_run:
+            try:
+                from sentinel_omega.infrastructure.pipeline.firms_volcanes import actualizar_firms
+                _c = conexion_de_lote(db_path)
+                try:
+                    stats["firms"] = actualizar_firms(_c)
+                finally:
+                    _c.close()
+            except Exception as e:  # noqa: BLE001 — el barrido sigue sin esto
+                logger.warning("FIRMS falló (non-blocking): %s", sin_credenciales(e))
+                stats["firms"] = {"error": f"{type(e).__name__}: {sin_credenciales(e)}"}
+
         # Promover en seco cuenta lo que entraría (promover_eventos_vivos ya
         # respeta dry_run y no escribe).
         stats["eventos_promovidos"] = promover_eventos_vivos(
@@ -271,6 +349,17 @@ def barrido_diario(db_path: str, dias_full: int = DIAS_RETENCION_FULL,
             except Exception as e:  # noqa: BLE001 — el barrido sigue sin esto
                 logger.warning("Aprendizaje incremental falló (non-blocking): %s", sin_credenciales(e))
                 stats["aprendizaje"] = {"error": f"{type(e).__name__}: {e}"}
+            # Erupciones y tormentas (Fase 1b): solo corrían en el rebuild
+            # completo y el catálogo se congeló el 2026-10-04 (hallazgo
+            # 2026-12-14).
+            try:
+                from sentinel_omega.infrastructure.pipeline.entrenamiento import (
+                    entrenar_incremental_no_sismico,
+                )
+                stats["aprendizaje_no_sismico"] = entrenar_incremental_no_sismico(db_path)
+            except Exception as e:  # noqa: BLE001 — el barrido sigue sin esto
+                logger.warning("Aprendizaje no sísmico falló (non-blocking): %s", sin_credenciales(e))
+                stats["aprendizaje_no_sismico"] = {"error": f"{type(e).__name__}: {e}"}
         stats["volcado_vivo"] = volcar_telemetria_viva(
             db_path, run_cascada=True, dry_run=dry_run
         )
@@ -519,7 +608,9 @@ def evaluar_sesgo_aprendizaje(
     import json as _json
     from sentinel_omega.core.firmas.signature_engine import (
         SIMILARITY_ALERT, _filtro_exigible, extraer_features_ventana, similitud,
+        umbral_para, evaluar_firma, _tiene_columna_bandas,
     )
+    from sentinel_omega.core.firmas import bandas as _bandas
     from sentinel_omega.infrastructure.pipeline.entrenamiento import BOT_FEATURES
     from sentinel_omega.core.juez.pesos import castigar
 
@@ -558,8 +649,15 @@ def evaluar_sesgo_aprendizaje(
     # El t0 (primer avistamiento) sale de MIN(ts_evento) en la tabla hija —
     # antes se parseaba el array eventos_json entero solo para el mínimo.
     firmas: Dict[str, list] = {}
-    for firma_id, bot, feats in conn.execute(
-        "SELECT firma_id, bot_name, features_json FROM TBL_FIRMAS "
+    # Bandas (2026-12-14): misma vara que el aviso. Sin bandas activas la
+    # banda viaja como None y `evaluar_firma` es la similitud relativa contra
+    # `umbral_para(bot)`, exactamente lo de antes.
+    con_b = _bandas.BANDAS_ACTIVAS and _tiene_columna_bandas(conn)
+    if con_b:
+        _bandas.cargar_si_hace_falta(conn)
+    for firma_id, bot, feats, banda_s in conn.execute(
+        "SELECT firma_id, bot_name, features_json, "
+        + ("bandas_json" if con_b else "NULL") + " FROM TBL_FIRMAS "
         # EXIGIBLES, no solo consolidadas (2026-10-08). Si esta medición usara
         # un conjunto distinto del que el sistema consulta por
         # `consolidadas()`, estaría midiendo ---y castigando por--- una memoria
@@ -577,7 +675,7 @@ def evaluar_sesgo_aprendizaje(
             t0 = row[0] if row else None
         except Exception:
             continue
-        firmas.setdefault(bot, []).append((f, t0))
+        firmas.setdefault(bot, []).append((f, t0, _bandas.banda_desde_json(banda_s)))
 
     # Muestra de eventos repartida por toda la línea de tiempo
     todos = conn.execute(
@@ -648,15 +746,17 @@ def evaluar_sesgo_aprendizaje(
             sub = feats if keys is None else {k: feats[k] for k in keys if k in feats}
             if not sub:
                 continue
-            best_all = max((similitud(sub, f) for f, _ in fs), default=0.0)
-            best_causal = max(
-                (similitud(sub, f) for f, t0 in fs if t0 and t0 < ts), default=0.0
-            )
+            u_bot = umbral_para(bot)
+
+            def _rec(f, banda):
+                s_, u_ = evaluar_firma(sub, f, banda, bot, u_bot)
+                return s_ >= u_
+
             c = conteo[bot]
             c["n"] += 1
-            if best_all >= SIMILARITY_ALERT:
+            if any(_rec(f, b) for f, _, b in fs):
                 c["insample"] += 1
-            if best_causal >= SIMILARITY_ALERT:
+            if any(_rec(f, b) for f, t0, b in fs if t0 and t0 < ts):
                 c["causal"] += 1
 
     # La misma pregunta, sobre ventanas que NO fueron seguidas de nada. Se usa
@@ -674,8 +774,10 @@ def evaluar_sesgo_aprendizaje(
                 continue
             c = conteo[bot]
             c["n_calma"] += 1
-            if max((similitud(sub, f) for f, t0 in fs if t0 and t0 < ts),
-                   default=0.0) >= SIMILARITY_ALERT:
+            u_bot = umbral_para(bot)
+            if any(s_ >= u_ for s_, u_ in (
+                    evaluar_firma(sub, f, b, bot, u_bot)
+                    for f, t0, b in fs if t0 and t0 < ts)):
                 c["falsa"] += 1
 
     resultado = {}
@@ -875,6 +977,70 @@ DISC_LIFT_MINIMO = 2.0
 DISC_MIN_ACIERTOS = 20
 
 
+def _ventanas_evento_calma(conn, n_evento: int, n_calma: int, horizonte_h: int):
+    """Las ventanas de EVENTO (M ≥ 4,5, repartidas por la línea de tiempo) y de
+    CALMA (ninguna seguida de evento en `horizonte_h`) como vectores
+    `_vector`. Extraída tal cual de `medir_discriminacion_firmas` (2026-12-14)
+    para que la calibración del quórum mida con la MISMA muestra.
+    Devuelve (vent_ev, vent_ca, motivo); motivo ≠ None = no hay con qué medir."""
+    import bisect as _bisect
+    import datetime as _dtm
+    import random as _rnd
+
+    from sentinel_omega.core.firmas.signature_engine import (
+        _vector, extraer_features_ventana,
+    )
+    from sentinel_omega.core.shared.geometria_uvg import MATRIZ_UVG_125
+
+    eventos_nodo = conn.execute(
+        "SELECT timestamp_blk, id_nodo FROM tbl_historico_sismico_raw "
+        "WHERE sismo_max_mag >= 4.5 ORDER BY timestamp_blk").fetchall()
+    if not eventos_nodo:
+        return [], [], "sin catálogo sísmico"
+    por_nodo: Dict[int, list] = {}
+    for _ts, _nd in eventos_nodo:
+        por_nodo.setdefault(int(_nd), []).append(str(_ts))
+    horas = [r[0] for r in conn.execute(
+        "SELECT timestamp_blk FROM tbl_clima_espacial_raw "
+        "ORDER BY timestamp_blk")]
+    reales = [int(nd["id"]) for nd in MATRIZ_UVG_125 if nd["tipo"] == "real"]
+    if not horas or not reales:
+        return [], [], "sin horas de clima o sin nodos"
+
+    # Ventanas de EVENTO, repartidas por toda la línea de tiempo.
+    paso = max(1, len(eventos_nodo) // n_evento)
+    vent_ev = []
+    for ts, nodo in eventos_nodo[::paso][:n_evento]:
+        f = extraer_features_ventana(conn, ts, int(nodo))
+        if f:
+            vent_ev.append(_vector(f))
+
+    # Ventanas de CALMA: ninguna seguida de evento en el horizonte.
+    _rng = _rnd.Random(DISC_MUESTRA_CALMA)
+    vent_ca = []
+    intentos = 0
+    while len(vent_ca) < n_calma and intentos < 15 * n_calma:
+        intentos += 1
+        ts = horas[_rng.randrange(len(horas))]
+        nodo = reales[_rng.randrange(len(reales))]
+        lista = por_nodo.get(nodo)
+        if lista:
+            i = _bisect.bisect_right(lista, ts)
+            if i < len(lista):
+                try:
+                    t0 = _dtm.datetime.strptime(ts[:16], "%Y-%m-%d %H:%M")
+                except ValueError:
+                    continue
+                tope = (t0 + _dtm.timedelta(hours=horizonte_h)
+                        ).strftime("%Y-%m-%d %H:%M")
+                if lista[i] <= tope:
+                    continue
+        f = extraer_features_ventana(conn, ts, nodo)
+        if f:
+            vent_ca.append(_vector(f))
+    return vent_ev, vent_ca, None
+
+
 def medir_discriminacion_firmas(
     db_path: str,
     n_evento: int = DISC_MUESTRA_EVENTO,
@@ -897,10 +1063,11 @@ def medir_discriminacion_firmas(
     import numpy as _np
 
     from sentinel_omega.core.firmas.signature_engine import (
-        SIMILARITY_ALERT, UMBRAL_DISCRIMINACION, _vector,
+        UMBRAL_DISCRIMINACION, _vector, umbral_para,
         asegurar_columnas_discriminacion, extraer_features_ventana,
-        similitudes_contra,
+        similitudes_contra, reconocimientos_contra, _tiene_columna_bandas,
     )
+    from sentinel_omega.core.firmas import bandas as _bandas
     from sentinel_omega.core.shared.geometria_uvg import MATRIZ_UVG_125
 
     conn = conexion_de_lote(db_path)
@@ -908,74 +1075,45 @@ def medir_discriminacion_firmas(
         if aplicar:
             asegurar_columnas_discriminacion(conn)
 
-        eventos_nodo = conn.execute(
-            "SELECT timestamp_blk, id_nodo FROM tbl_historico_sismico_raw "
-            "WHERE sismo_max_mag >= 4.5 ORDER BY timestamp_blk").fetchall()
-        if not eventos_nodo:
-            return {"firmas": 0, "motivo": "sin catálogo sísmico"}
-        por_nodo: Dict[int, list] = {}
-        for _ts, _nd in eventos_nodo:
-            por_nodo.setdefault(int(_nd), []).append(str(_ts))
-        horas = [r[0] for r in conn.execute(
-            "SELECT timestamp_blk FROM tbl_clima_espacial_raw "
-            "ORDER BY timestamp_blk")]
-        reales = [int(nd["id"]) for nd in MATRIZ_UVG_125 if nd["tipo"] == "real"]
-        if not horas or not reales:
-            return {"firmas": 0, "motivo": "sin horas de clima o sin nodos"}
-
-        # Ventanas de EVENTO, repartidas por toda la línea de tiempo.
-        paso = max(1, len(eventos_nodo) // n_evento)
-        vent_ev = []
-        for ts, nodo in eventos_nodo[::paso][:n_evento]:
-            f = extraer_features_ventana(conn, ts, int(nodo))
-            if f:
-                vent_ev.append(_vector(f))
-
-        # Ventanas de CALMA: ninguna seguida de evento en el horizonte.
-        _rng = _rnd.Random(DISC_MUESTRA_CALMA)
-        vent_ca = []
-        intentos = 0
-        while len(vent_ca) < n_calma and intentos < 15 * n_calma:
-            intentos += 1
-            ts = horas[_rng.randrange(len(horas))]
-            nodo = reales[_rng.randrange(len(reales))]
-            lista = por_nodo.get(nodo)
-            if lista:
-                i = _bisect.bisect_right(lista, ts)
-                if i < len(lista):
-                    try:
-                        t0 = _dtm.datetime.strptime(ts[:16], "%Y-%m-%d %H:%M")
-                    except ValueError:
-                        continue
-                    tope = (t0 + _dtm.timedelta(hours=horizonte_h)
-                            ).strftime("%Y-%m-%d %H:%M")
-                    if lista[i] <= tope:
-                        continue
-            f = extraer_features_ventana(conn, ts, nodo)
-            if f:
-                vent_ca.append(_vector(f))
+        vent_ev, vent_ca, motivo = _ventanas_evento_calma(
+            conn, n_evento, n_calma, horizonte_h)
+        if motivo:
+            return {"firmas": 0, "motivo": motivo}
         if len(vent_ev) < 30 or len(vent_ca) < 30:
             return {"firmas": 0,
                     "motivo": f"muestra insuficiente: {len(vent_ev)} eventos, "
                               f"{len(vent_ca)} calmas"}
 
+        con_b = _bandas.BANDAS_ACTIVAS and _tiene_columna_bandas(conn)
+        if con_b:
+            _bandas.cargar_si_hace_falta(conn)
         filas = conn.execute(
-            "SELECT firma_id, bot_name, features_json FROM TBL_FIRMAS "
+            "SELECT firma_id, bot_name, features_json, "
+            + ("bandas_json" if con_b else "NULL") + " FROM TBL_FIRMAS "
             "WHERE recurrencia >= ?", (min_recurrencia,)).fetchall()
         if not filas:
             return {"firmas": 0, "motivo": "sin firmas con esa recurrencia"}
         ids = [r[0] for r in filas]
         bots = [r[1] for r in filas]
         M = _np.vstack([_vector(_json.loads(r[2])) for r in filas])
+        # Bandas: (N, centro, M2) por firma, alineadas con M. Sin bandas
+        # activas `reconocimientos_contra` es `similitudes_contra >= umbrales`.
+        bandas_arr = None
+        if con_b:
+            _tr = [_bandas.arrays_de_banda(_bandas.banda_desde_json(r[3])) for r in filas]
+            bandas_arr = tuple(_np.vstack([t[j] for t in _tr]) for j in range(3))
+        # Umbrales por bot, alineados con las filas de M: la discriminación
+        # mide cada firma con la banda de SU bot (A.13, 2026-12-05).
+        umbrales = _np.array([umbral_para(b) for b in bots])
 
         # Por VENTANA contra todas las firmas: 600 pasadas sobre una matriz,
         # en vez de 40.000 pasadas sobre 600 filas.
         cuenta_ev = _np.zeros(len(ids), dtype=float)
         cuenta_ca = _np.zeros(len(ids), dtype=float)
         for v in vent_ev:
-            cuenta_ev += (similitudes_contra(v, M) >= SIMILARITY_ALERT)
+            cuenta_ev += reconocimientos_contra(v, M, umbrales, bots, bandas_arr)
         for v in vent_ca:
-            cuenta_ca += (similitudes_contra(v, M) >= SIMILARITY_ALERT)
+            cuenta_ca += reconocimientos_contra(v, M, umbrales, bots, bandas_arr)
         pe = cuenta_ev / len(vent_ev)
         pc = cuenta_ca / len(vent_ca)
         disc = pe - pc
@@ -1039,6 +1177,108 @@ def medir_discriminacion_firmas(
             stats["criterio"],
             "" if aplicar else " --- SOLO MEDIDO, no se escribió nada")
         return stats
+    finally:
+        conn.close()
+
+
+# ── Umbral de AVISO en la escala de quórum (bandas, 2026-12-14) ─────────────
+#
+# El mismo criterio que A.13 (`deploy/calibrar_umbral_similitud.py`), aplicado
+# al quórum: pares (firma consolidada × ventana), 120 firmas por bot en el
+# mismo orden determinista por hash, ventanas de evento y de calma de la
+# muestra compartida (`_ventanas_evento_calma`), y por bot el umbral de la
+# rejilla con MAYOR lift suavizado con pe ≥ 1 %. Solo cuentan los pares donde
+# la firma tiene banda utilizable: lo que no la tiene se juzga con la vara
+# relativa y su umbral calibrado de siempre. Un bot sin umbral medible no
+# guarda fila y avisa con el quórum de emparejamiento (binomial de Z).
+CAL_QUORUM_VENTANAS = 250
+CAL_QUORUM_FIRMAS = 120
+CAL_QUORUM_REJILLA = (0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95, 1.00)
+
+
+def calibrar_umbral_quorum(db_path: str, n_ventanas: int = CAL_QUORUM_VENTANAS,
+                           aplicar: bool = True) -> Dict:
+    import json as _json
+
+    import numpy as _np
+
+    from sentinel_omega.core.firmas import bandas as _bandas
+    from sentinel_omega.core.firmas.signature_engine import (
+        MIN_DIMENSIONES_COMPARABLES, _tiene_columna_bandas,
+    )
+    from sentinel_omega.core.firmas import signature_engine as _se
+
+    conn = conexion_de_lote(db_path)
+    try:
+        if not _tiene_columna_bandas(conn):
+            return {"motivo": "TBL_FIRMAS sin bandas_json"}
+        _bandas.cargar_si_hace_falta(conn)
+        vent_ev, vent_ca, motivo = _ventanas_evento_calma(
+            conn, n_ventanas, n_ventanas, SESGO_HORIZONTE_CALMA_H)
+        if motivo:
+            return {"motivo": motivo}
+        bots = [r[0] for r in conn.execute(
+            "SELECT DISTINCT bot_name FROM TBL_FIRMAS WHERE estado='consolidada' "
+            "AND bandas_json IS NOT NULL ORDER BY bot_name")]
+        resultado: Dict[str, Dict] = {}
+        for bot in bots:
+            def _olvidar_umbral(bot=bot):
+                # Sin umbral medible: fuera el calibrado viejo (de otra
+                # memoria); avisa con el quórum de emparejamiento.
+                _bandas.UMBRAL_QUORUM.pop(bot, None)
+                if conn.execute("SELECT name FROM sqlite_master WHERE name=?",
+                                (_bandas.TABLA_UMBRAL,)).fetchone():
+                    conn.execute(f"DELETE FROM {_bandas.TABLA_UMBRAL} WHERE bot=?", (bot,))
+                    conn.commit()
+
+            filas = conn.execute(
+                "SELECT bandas_json FROM TBL_FIRMAS WHERE bot_name=? AND "
+                "estado='consolidada' AND bandas_json IS NOT NULL "
+                "ORDER BY (firma_id * 2654435761) % 1000003 LIMIT ?",
+                (bot, CAL_QUORUM_FIRMAS)).fetchall()
+            arr = [_bandas.arrays_de_banda(_bandas.banda_desde_json(r[0])) for r in filas]
+            N = _np.vstack([a[0] for a in arr]); Mb = _np.vstack([a[1] for a in arr])
+            M2 = _np.vstack([a[2] for a in arr])
+            s2 = _bandas.dominio(bot).sigma2()
+            q_ev: List[float] = []
+            q_ca: List[float] = []
+            for vs, acc in ((vent_ev, q_ev), (vent_ca, q_ca)):
+                for v in vs:
+                    q, cuenta, _ = _bandas.similitudes_bandas_detalle(
+                        _bandas.transformar(v), Mb, N, M2, s2,
+                        _se._PESOS_DISCRIMINACION, MIN_DIMENSIONES_COMPARABLES)
+                    acc.extend(q[cuenta >= MIN_DIMENSIONES_COMPARABLES].tolist())
+            if not q_ev or not q_ca:
+                resultado[bot] = {"umbral": None, "motivo": "sin pares con banda",
+                                  "n_firmas": len(filas)}
+                if aplicar:
+                    _olvidar_umbral()
+                continue
+            a_ev, a_ca = _np.array(q_ev), _np.array(q_ca)
+            mejor = None
+            curva = {}
+            for u in CAL_QUORUM_REJILLA:
+                pe = float((a_ev >= u - 1e-12).mean())
+                pc = float((a_ca >= u - 1e-12).mean())
+                lift = (pe + 1 / len(vent_ev)) / (pc + 1 / len(vent_ca))
+                curva[f"{u:.2f}"] = {"pe": round(pe, 4), "pc": round(pc, 4),
+                                     "lift": round(lift, 3)}
+                if pe >= 0.01 and (mejor is None or lift > mejor[1]):
+                    mejor = (u, lift, pe, pc)
+            resultado[bot] = {"umbral": mejor[0] if mejor else None,
+                              "lift": round(mejor[1], 3) if mejor else None,
+                              "pares_evento": len(q_ev), "pares_calma": len(q_ca),
+                              "n_firmas": len(filas), "curva": curva}
+            logger.info("Quórum %s: umbral %s · lift %s · pares %d/%d",
+                        bot, resultado[bot]["umbral"], resultado[bot]["lift"],
+                        len(q_ev), len(q_ca))
+            if aplicar and mejor:
+                _bandas.guardar_umbral_quorum(conn, bot, mejor[0], mejor[1], mejor[2],
+                                              mejor[3], len(vent_ev), len(vent_ca))
+            elif aplicar:
+                _olvidar_umbral()
+        return {"ventanas_evento": len(vent_ev), "ventanas_calma": len(vent_ca),
+                "por_bot": resultado, "aplicado": aplicar}
     finally:
         conn.close()
 
@@ -1382,6 +1622,8 @@ def analizar_secuencia_nodos(db_path: str, muestra: int = SEC_NODOS_MUESTRA) -> 
 #   5) Topología en cascada --solo-recalcular (propaga id_nodo / raw)
 
 HORAS_RETENCION_VIVO = 24
+# Columnas de tbl_delta_cross (H06-3) que también se archivan.
+DELTA_HIST_EXTRA_COLS = ("trends_stress", "spy_close")
 
 
 def _ensure_hist_tables(conn: sqlite3.Connection) -> None:
@@ -1447,6 +1689,16 @@ def _ensure_hist_tables(conn: sqlite3.Connection) -> None:
             conn.execute(
                 f"ALTER TABLE tbl_volcado_vivo_log ADD COLUMN {col} {tipo}"
             )
+    # H06-3 hermano (2026-12-14): tbl_delta_cross ganó trends_stress y
+    # spy_close (H06-3), pero el histórico no, y el volcado de abajo los
+    # perdía a las 24 h — justo lo que H06-3 quería medir (p95 diario).
+    # Migración forward-only; las filas ya archivadas quedan NULL (honesto).
+    cols_hist = {r[1] for r in conn.execute(
+        "PRAGMA table_info(tbl_delta_cross_historico)").fetchall()}
+    for col in DELTA_HIST_EXTRA_COLS:
+        if col not in cols_hist:
+            conn.execute(
+                f"ALTER TABLE tbl_delta_cross_historico ADD COLUMN {col} REAL")
     conn.commit()
 
 
@@ -1663,11 +1915,17 @@ def volcar_telemetria_viva(
 
     # ── 2) delta_cross → histórico ──
     try:
-        cols = (
-            "timestamp_blk, cross_coupling, geomagnetic_coupling, schumann_coupling, "
-            "sentiment_coupling, composite_score, regime_label, confidence, "
-            "data_completeness, geo_kp_max_3d, geo_storm_active, geo_schumann_deviation"
-        )
+        cols_lista = [
+            "timestamp_blk", "cross_coupling", "geomagnetic_coupling", "schumann_coupling",
+            "sentiment_coupling", "composite_score", "regime_label", "confidence",
+            "data_completeness", "geo_kp_max_3d", "geo_storm_active", "geo_schumann_deviation",
+        ]
+        # H06-3 hermano: archivar también trends_stress/spy_close si la
+        # tabla viva los tiene (una DB vieja sin H06-3 no los trae).
+        _vivas = {r[1] for r in conn.execute("PRAGMA table_info(tbl_delta_cross)").fetchall()}
+        cols_lista += [c for c in DELTA_HIST_EXTRA_COLS if c in _vivas]
+        cols = ", ".join(cols_lista)
+        marcas = ",".join("?" * len(cols_lista))
         rows = conn.execute(
             f"SELECT {cols} FROM tbl_delta_cross WHERE timestamp_blk < ?",
             (corte_blk,),
@@ -1675,7 +1933,7 @@ def volcar_telemetria_viva(
         if rows and not dry_run:
             conn.executemany(
                 f"""INSERT OR IGNORE INTO tbl_delta_cross_historico
-                    ({cols}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    ({cols}) VALUES ({marcas})""",
                 rows,
             )
             conn.execute(

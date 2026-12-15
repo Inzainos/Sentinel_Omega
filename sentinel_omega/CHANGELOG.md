@@ -1,3 +1,18 @@
+## 2026-12-13 — Cadena Delta 1–6, recuperación sísmica, fix H-FETCH D1–D6 desplegado, vigilancia cumplida
+
+Entrada de puntero: el detalle completo con números medidos está en el
+`CHANGELOG.md` de la raíz del repo, entrada 2026-12-13. Resumen: paquetes
+Delta 1–6 cerrados en cadena el 2026-12-09 (H11 construido solo en el clon,
+no desplegado; H12 NO-GO / GO CONDICIONAL, decisión del Capitán; compuerta
+H10 sigue negando, AUC 0.4630, Delta apagado); ingesta sísmica recuperada el
+2026-12-10 (timer de mantenimiento habilitado, 00:45 diario); fix H-FETCH
+D1–D6 desplegado el 2026-12-11 10:13 CST con el hallazgo grave D-FIX-AUD-1
+corregido en cadena (artefacto de migración de 3 columnas vs 8 vivas; no
+usar el artefacto anterior); vigilancia de 24 h firmada cumplida el
+2026-12-13 con 0 filas con la firma; reinicios del servicio el 2026-12-13
+por diseño (guarda CYCLE TIMEOUT 420 s). Estado medido 2026-12-14 00:24 CST:
+servicio active/running, psique 4,719, firma 0.
+
 ## 2026-10-26 (madrugada +2) — Schumann: corte diario + el dato por evento
 
 Decisión del operador: «la Schumann solo la pedimos en un corte del día
@@ -1174,8 +1189,13 @@ Schumann que quedan están alineados, 0,0 en los dos lados). Reinicio del operad
 
 ### Pendiente (propuesto, no hecho)
 
-1. Rematerializar `tbl_juez_rasgos_reconstruidos` — raíz del 8,26; la purga es el
-   cinturón.
+1. ~~Rematerializar `tbl_juez_rasgos_reconstruidos` — raíz del 8,26; la purga es el
+   cinturón.~~ **RETIRADA 2026-12-04 (A.8, M3-M29/M31, GO del Capitán
+   2026-12-04):** la tabla (19.791 filas, 100 % huérfanas; 72 con Schumann
+   8,26) se eliminó tras respaldo verificado
+   (`/home/deamon/backups/tbl_juez_rasgos_reconstruidos-2026-12-04.dump`, md5
+   3d41b480054985b3262d389cb25069f3, 19.791 filas). No se rematerializa. La purga sigue siendo la defensa
+   del reentrenamiento (un solo camino: `detalles_json`).
 2. Codificar la ausencia aparte del valor (bandera «kp presente»). El fantasma
    sigue DENTRO del modelo —sin Kp responde WATCH 0,726— pero ya no tiene ruta.
    Mientras el vector no pueda decir «no lo sé», cada 0,0 es un fantasma esperando.

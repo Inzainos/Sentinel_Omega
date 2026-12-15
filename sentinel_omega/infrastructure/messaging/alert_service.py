@@ -49,20 +49,6 @@ def _strip_tags(html: str) -> str:
     )
 class AlertTemplates:
     @staticmethod
-    def centinela_critico(risk: float, bz: float, wind: float, schumann: Optional[float] = None, severity: Severity = Severity.ROJO) -> FormattedMessage:
-        subj = f"[SENTINEL] ALERTA CRITICA — Fantasma {risk:.2f}"
-        extra = f"\n🌐 Schumann: {schumann:.2f} Hz — latido electromagnético de la Tierra." if schumann else ""
-        html = (
-            f"🔴 <b>ALERTA CRITICA</b>\n\n"
-            f"⚠️ Fantasma: <b>{risk:.2f}</b> — índice 0–10 de estrés geofísico "
-            f"(Bz² + viento solar + Schumann). No es un pronóstico de sismo ni de epicentro.\n"
-            f"🧲 Bz: {bz:.1f} nT — componente norte-sur del campo; negativo profundo = grieta en el escudo.\n"
-            f"💨 Viento: {wind:.0f} km/s — flujo solar sobre la magnetosfera.{extra}\n"
-            f"<i>{_now_utc_str()}</i>"
-        )
-        md = f"**ALERTA CRITICA**\n\nFantasma: **{risk:.2f}** (estrés geofísico, no pronóstico)\nBz: {bz:.1f} nT | Viento: {wind:.0f} km/s{extra}"
-        return FormattedMessage(html=html, markdown=md, plain=_strip_tags(html), subject=subj, severity=severity, alert_type="CRITICO")
-    @staticmethod
     def centinela_grieta(bz: float) -> FormattedMessage:
         subj = f"[SENTINEL] GRIETA — Bz {bz:.1f} nT"
         html = (
@@ -274,12 +260,12 @@ class AlertTemplates:
     @staticmethod
     def muro_breach(muro_tipo: str, walls_active: Optional[int] = None, novel: bool = False) -> FormattedMessage:
         subj = f"[SENTINEL] MURO {'NUEVO ' if novel else ''}{muro_tipo}"
-        n = f"{walls_active}/5" if walls_active is not None else "n/d"
+        n = f"{walls_active}/4" if walls_active is not None else "n/d"  # H-M3: 4 muros (D11)
         kind = "MURO_BREACH_NUEVO" if novel else "MURO_BREACH"
         html = (
             f"🧱 <b>MURO {'SIN PRECEDENTES' if novel else 'BREACH'}</b>\n\n"
             f"<b>Tipo:</b> <code>{muro_tipo}</code>  <b>Activos:</b> <code>{n}</code>\n"
-            f"<b>Qué significa:</b> cuántas de las 5 barreras de precursores se encendieron. "
+            f"<b>Qué significa:</b> cuántas de las 4 barreras de precursores se encendieron. "
             f"{'Este tipo de rotura no tenía registro previo.' if novel else 'Ya se había visto este tipo; entra al reporte horario.'}\n"
             f"<i>{_now_utc_str()}</i>"
         )
@@ -310,7 +296,7 @@ class AlertTemplates:
         html = (
             f"<b>SENTINEL OMEGA - RESUMEN</b>\n"
             f"<b>Fantasma:</b> <code>{fantasma:.1f}</code> — estrés geofísico  "
-            f"<b>Muro:</b> <code>{muro}</code> — barreras 1–5  "
+            f"<b>Muro:</b> <code>{muro}</code> — barreras 1–4  "
             f"<b>Precursores:</b> <code>{n}</code>\n"
             f"{tabla}"
             f"<b>Consenso:</b> {consenso or ''}\n"
@@ -386,14 +372,3 @@ class AlertService:
         from sentinel_omega.infrastructure.messaging.consenso_vigilante import get_vigilante
         rec = get_vigilante(dry_run=self.dry_run).flush_digest(force=True, snapshot=snapshot)
         return bool(rec.sent)
-    def centinela_threat(self, risk: float, bz: float, wind: float, schumann: Optional[float]=None) -> Optional[FormattedMessage]:
-        th_warn = float(os.environ.get("TG_TH_RISK_WARN","0.60"))
-        th_crit = float(os.environ.get("TG_TH_RISK_CRIT","0.75"))
-        th_bz = float(os.environ.get("TG_TH_BZ_CRACK","-5.0"))
-        th_wind = float(os.environ.get("TG_TH_WIND_STORM","600"))
-        r = risk/10.0 if risk>1.5 else risk
-        if r >= th_crit: return AlertTemplates.centinela_critico(r, bz, wind, schumann)
-        if bz <= th_bz: return AlertTemplates.centinela_grieta(bz)
-        if wind >= th_wind: return AlertTemplates.centinela_tormenta(wind)
-        if r >= th_warn: return AlertTemplates.centinela_advertencia(r, bz, wind)
-        return None

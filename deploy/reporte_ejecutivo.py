@@ -85,23 +85,16 @@ def _estado_ejecutivo(fantasma, muros, breach, mejor_match):
     """Semáforo ejecutivo VERDE→ROJO + clasificación operativa.
 
     D1 2026-11-12: los cortes son las bandas del MOTOR (11.5/28.6/
-    77.7), leídas de RISK_THRESHOLDS. La semántica se conserva:
-    ROJO = breach + CRITICAL, NARANJA = breach o HIGH + firma,
-    AMARILLO = MODERATE o firma, AZUL = fantasma > 0 o muros sin
-    breach/firma, VERDE = todo en rango base. Los viejos 30/15/5 eran
-    V32. (Reparación 2026-11-12: la inserción del helper H3 había
+    77.7). La regla vive en `core.precursor.semaforo` desde el
+    2026-12-15: de AMARILLO para arriba exige al menos un muro. Los
+    viejos 30/15/5 eran V32. (Reparación 2026-11-12: la inserción del helper H3 había
     partido esta función y dejado la cola AZUL/VERDE como código muerto
     tras el `return` del helper; la cola vuelve aquí, donde estaba.)"""
-    sim = mejor_match or 0.0
-    if breach and (fantasma or 0) >= _UMB["CRITICAL"]:
-        return "ROJO", "ESCALAMIENTO"
-    if breach or ((fantasma or 0) >= _UMB["HIGH"] and sim >= 0.85):
-        return "NARANJA", "PRE-ESCALAMIENTO"
-    if (fantasma or 0) >= _UMB["MODERATE"] or sim >= 0.80:
-        return "AMARILLO", "VIGILANCIA REFORZADA"
-    if (fantasma or 0) > 0 or muros:
-        return "AZUL", "OBSERVACIÓN"
-    return "VERDE", "ESTABLE"
+    from sentinel_omega.core.precursor.semaforo import color_sistema
+    color = color_sistema(fantasma, muros or 0, breach, mejor_match)
+    return color, {"ROJO": "ESCALAMIENTO", "NARANJA": "PRE-ESCALAMIENTO",
+                   "AMARILLO": "VIGILANCIA REFORZADA", "AZUL": "OBSERVACIÓN",
+                   "VERDE": "ESTABLE"}[color]
 
 
 def _cobertura_schumann_lineas(conn, ahora) -> list:
@@ -368,7 +361,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     A("## 1. Lectura en 60 segundos")
     A("")
     resumen = (
-        f"Fantasma en {_num(fant)} ({nivel_txt}), {muros_act}/5 frentes del "
+        f"Fantasma en {_num(fant)} ({nivel_txt}), {muros_act}/4 frentes del "
         f"Muro activos{' con BREACH' if breach else ''}. "
         + (f"La memoria reconoce el momento con hasta {_pct(mejor_sim, 0)} de "
            f"parecido a vísperas de {matches[0].get('event_class', '—')}."
@@ -397,7 +390,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     A(f"| Consenso de bots | {_pct(conf, 0)} | 60% | "
       f"{'activo' if (conf or 0) >= 0.6 else 'sin consenso'} | "
       f"{(actual[5] or '—').upper() if actual else '—'} |")
-    A(f"| Muro de los 5 | {muros_act}/5 | 3/5 | "
+    A(f"| Muros | {muros_act}/4 | 3/4 | "
       f"{'🚨 BREACH' if breach else 'estable'} | "
       f"{'convergencia multi-dominio' if breach else 'sin convergencia crítica'} |")
     A(f"| Precursores activos | {actual[7] if actual else 0} | 2 | "
@@ -433,11 +426,16 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     A("")
     A("| Nivel | Condición mínima | Significado | Acción sugerida |")
     A("|---|---|---|---|")
-    A(f"| Verde | Fantasma <{_UMB['MODERATE']:.0f}, sin muros, sin firmas | Rutina normal | Monitoreo base |")
-    A(f"| Azul | Fantasma <{_UMB['MODERATE']:.0f} con detecciones aisladas | Variación leve | Seguimiento ampliado |")
-    A(f"| Amarillo | Fantasma {_UMB['MODERATE']:.0f}–{_UMB['HIGH']:.0f} o firma ≥80% | Precarga o carga silenciosa | Vigilancia reforzada |")
-    A(f"| Naranja | Breach 3/5 o fantasma ≥{_UMB['HIGH']:.0f} + firma ≥85% | Convergencia parcial entre dominios | Revisión manual inmediata |")
-    A(f"| Rojo | Breach + fantasma ≥{_UMB['CRITICAL']:.0f} | Convergencia crítica multisistema | Escalamiento interno |")
+    from sentinel_omega.core.precursor.semaforo import reglas_txt
+    _reglas = reglas_txt()
+    for _color, _significado, _accion in (
+        ("VERDE", "Rutina normal", "Monitoreo base"),
+        ("AZUL", "Variación leve", "Seguimiento ampliado"),
+        ("AMARILLO", "Precarga o carga silenciosa", "Vigilancia reforzada"),
+        ("NARANJA", "Convergencia parcial entre dominios", "Revisión manual inmediata"),
+        ("ROJO", "Convergencia crítica multisistema", "Escalamiento interno"),
+    ):
+        A(f"| {_color.capitalize()} | {_reglas[_color]} | {_significado} | {_accion} |")
     A("")
     A("---")
     A("")
@@ -885,9 +883,9 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     A("")
     A("| Condición observada | Acción técnica | Prioridad | Responsable |")
     A("|---|---|---|---|")
-    A("| Fantasma en amarillo y Muro 0/5 | Mantener vigilancia reforzada | Media | Operación |")
+    A("| Fantasma en amarillo y 1 muro activo | Mantener vigilancia reforzada | Media | Operación |")
     A("| Firma >90% en nodo consolidado | Revisión manual del nodo | Alta | Análisis |")
-    A("| 3/5 dominios activos | Escalamiento interno | Alta | Árbitro |")
+    A("| 3/4 muros activos | Escalamiento interno | Alta | Árbitro |")
     A("| Caída fuerte de asertividad viva | Auditoría de pesos y recall | Alta | Validación |")
     A("| Incremento de fallos | Recalibración de umbrales | Alta | Core |")
     A("")
@@ -989,20 +987,8 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     print(f"Reporte ejecutivo: {out}")
     print(f"Versión guardada: {vfile}")
 
-    # Enviar por Telegram (vía Consenso Vigilante)
-    try:
-        from sentinel_omega.infrastructure.messaging.alert_service import AlertService, AlertTemplates
-        svc = AlertService()
-        msg = AlertTemplates.reporte_resumen(
-            fantasma=float(actual[1]) if actual else 0.0,
-            muro=f"{muros_act}/5" if actual else "n/d",
-            precursores=[],
-            consenso=f"{color} ({clasif})",
-        )
-        out_tg = svc.dispatch(msg, channels=["telegram", "log"])
-        print(f"Telegram: {'enviado/buffered' if out_tg.get('telegram') else 'buffered/fail'}")
-    except Exception as e:
-        print(f"(aviso) no se pudo enviar por Telegram: {e}")
+    # Sin envío a Telegram: el aviso entraba a la espera de este proceso, que
+    # termina enseguida, y nunca salía. El corte de 6 h ya cubre lo mismo.
     return contenido
 
 

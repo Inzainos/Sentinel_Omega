@@ -1,5 +1,673 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-15 — Mensajes de Telegram: cortos, sin repetir, y el color exige muros
+
+Suite completa: exit 0 (2 archivos de `dash` saltados en `.venv`; pasan con
+`.venv_unified`). Mutaciones: 17/17 (mensajes) y 5/5 (muros). Sin commit.
+Respaldos: `_trabajo/respaldo_mensajes_20261215/` y `_trabajo/respaldo_muros_20261215/`.
+
+### Mensajes (pedido del Capitán; antes ~85 notificaciones en un día normal)
+
+- Nuevo `messaging/mensajes.py`. **Reporte de cada hora:** un mensaje corto en
+  hora de México. La foto que repetía el texto queda apagada
+  (`TG_TARJETA_HORARIA=1` la devuelve).
+- **Cortes:** P2H–P24H se siguen guardando, pero se manda UNO: el más largo que
+  toca a las 0, 6, 12 y 18 h, con gráfica, y sustituye al reporte de esa hora.
+  La P2H ya no se manda. El comparativo de las 0/12 h queda solo como archivo.
+- **Alertas por episodio** (`estado_episodios.json`): GRIETA, TORMENTA, CRITICO y
+  FULGURACION_M/X avisan al empezar, si empeoran o si vuelven tras 3 h. Antes,
+  cada ~30 min. Umbrales de disparo sin cambio.
+- **Cimática nueva:** contada en el reporte horario en vez de aviso suelto.
+- **Nuevo:** aviso al subir a «Aviso» o «Crítico», y uno por sismo M6+ que dice
+  si Sentinel traía esa zona, contra el corte ANTERIOR al sismo
+  (`estado_avisos.json`; la primera corrida solo marca).
+- **Avisos del watchdog:** se quedaban en la espera de un proceso que nunca manda
+  digesto (7 perdidos en 14 días). Ahora son inmediatos
+  (`sentinel-omega-watchdog` reiniciado con GO a las 09:13).
+- **Cola perdida:** sin `SENTINEL_DATA_DIR` (rutinas, watchdog), `alert_queue`
+  escribía en `messaging/data/`, que nadie lee, y daba el aviso por enviado. Ahí
+  quedaron 114 del 8 al 15 de diciembre (incluye los que dejó la suite; no se
+  reenvían ni se borran). El default es ahora la cola del despachador, y la suite
+  usa una temporal. Detectado con un aviso de prueba que no llegó. Confirmado
+  con fallas reales: 3 avisos del watchdog entregados en el corte de red de las 09:33.
+- **Doble reporte por hora:** el launcher leía la marca del digesto solo al
+  arrancar y no veía el que mandaban las rutinas. Ahora la relee.
+- `reporte_periodico`: sin títulos vacíos ni secciones técnicas en el teléfono.
+  `reporte_ejecutivo`: decía «/5» muros; son 4.
+- La suite ya no deja tarjetas en `estado/tarjetas-digesto/` de producción.
+
+### Muros y color
+
+- **AMARILLO o más exige al menos un muro activo** (regla del Capitán). Una sola
+  regla en `core/precursor/semaforo.py`, usada por la mini app y los reportes.
+- **El muro Océano se apagaba antes de tiempo:** la consulta al USGS trae 500
+  sismos como máximo y el M7.4 de Attu salió de la lista a los 4.5 de 7 días. Los
+  M7+ de 7 días se piden ahora aparte.
+- Mini app: tarjeta «Los cuatro muros» arriba, con causa, última vez y máximo de
+  24 h.
+
+## [Unreleased] - 2026-12-15 — Mini app en lenguaje claro y botón con URL viva
+
+Suite completa: exit 0 (siguen los 2 archivos de `dash` saltados en `.venv`).
+7 mutaciones, 7 atrapadas. Verificado por el túnel público. Sin commit.
+
+- **Botón muerto:** `consenso_vigilante.webapp_url()` leía una URL fija de
+  `.env.deamon` cuyo túnel ya no existe. Ahora toma la última URL del log del
+  túnel del experto en cada envío; sin log, la variable. El segundo botón iba a
+  `/mini/models` (404) y ahora abre la tarjeta de los bots (`?ver=bots`).
+- **`esc()` no escapaba** en `mini.html` (cambiaba «&» por «&»): corregido.
+- **Frescura:** 90 s o más se leían como «0 h». Ahora min/h/días, y aviso visible
+  si el snapshot pasa de 15 min.
+- **GOES:** un Sol en clase A o B salía «—». Nuevo `goes_txt` (p. ej. «B9.8»).
+- Nuevo `messaging/lenguaje_claro.py`: clases, niveles, señales, bots y resumen
+  en español, para reusar en alertas y reportes.
+- Snapshot: `resumen`, `umbrales`, `nivel_txt`, `goes_txt`, `bots` (con sombra),
+  `volcanes` (FIRMS 7 d, contexto), `lag_n`/`evento_txt`/`exigible` por señal,
+  `juzgadas`/`con_evento`/`desde` en auditoría.
+- Respaldos: `_trabajo/respaldo_miniapp_20261215/`.
+
+## [Unreleased] - 2026-12-15 — A3, A5, FIRMS térmico, doble conteo cimático, candado de entrenamiento
+
+Suite: 1,836 pasadas, 0 fallas, 2 archivos saltados en `.venv` (sin `dash`); esos
+2 pasan 13/13 con `.venv_unified`. Modelos de producción sin cambios (md5). Sin commit.
+
+### A5 — bloques de 3 meses mezclados: implementado, medido, y NO ayuda
+
+- `entrenamiento.mezclar_por_bloques` (semilla 20261214) en Fase 1 y 1b;
+  `primera_vista`/`ultima_vista` pasan a mínimo/máximo; validación cruzada por
+  bloques con purga de 526 h (`cv_bloques`) en el entrenador ONNX.
+- Primera corrida cortada por Windows Update (23:06, 192,000/194,254). Segunda:
+  01:25 → 04:51, completa, 0 tracebacks, 48,872 firmas, 24,427 consolidadas.
+- **Memoria A2 contra A5, mismas ventanas** (`_trabajo/comparar_memorias.py`;
+  beta1 n=1,500 por grupo, padre n=500; memoria causal, umbral de producción):
+
+| | reconoce víspera de evento | reconoce calma | ganancia |
+|---|---|---|---|
+| beta1 A2 | 0.970 | 0.709 | 0.261 |
+| beta1 A5 | 0.980 | 0.844 | 0.136 |
+| padre A2 | 0.944 | 0.910 | 0.034 |
+| padre A5 | 0.946 | 0.902 | 0.044 |
+
+  Con calmas en los mismos nodos que los eventos, beta1 pasa de 0.138 a 0.085.
+  Medido con UNA semilla: no prueba que toda mezcla dañe, sí que esta memoria no
+  mejora a la anterior. A2 completa en `TBL_FIRMAS_pre_a5_20261214` (48,861).
+- Los ONNX en sombra y el Padre-meta salen **idénticos** a los de A2: entrenan con
+  ventanas, no con firmas. A5 no podía cambiarlos.
+- `cv_bloques` (AUC media ± sd de 5 pliegues; nulo por nodo 0.837, delta 0.820, meta 0.835):
+  alfa1 0.489 ± 0.013 · beta1 0.747 ± 0.023 · beta2 0.508 ± 0.039 · delta 0.501 ± 0.054 ·
+  omega 0.455 ± 0.010 · loki 0.466 ± 0.018 · padre_meta 0.676 ± 0.032. Ninguno supera a su nulo.
+
+### A3 — InSAR volcánico (COMET-LiCSAR)
+
+`pipeline/insar_licsar.py`, en el barrido con cadencia semanal. Corregido tras la
+primera corrida real: rejillas unw/cc desfasadas un píxel (se alinean por el
+volcán), pares listados pero no publicados (403/404 → siguiente par, hasta 3) y
+descargas cortadas (`http.client.IncompleteRead` no es `OSError` y tumbaba la
+corrida). No entra al vector de ningún bot.
+
+Corrida real 2026-12-15: 40 pares (16 medidos, 24 NULL por coherencia, 17 listados
+sin publicar), 0 errores de red. Total 106 filas, 35 con dato, 12 volcanes.
+Habilidad a 180 d: n=28, 7 positivos, AUC 0.510 contra nulo por volcán 0.847:
+**sin habilidad**, con muestra chica. **Mayon sigue en NULL**: sus rejillas unw/cc
+difieren en paso (0.0010004 contra 0.001) o en fase de píxel, no solo en un píxel
+de extensión; el alineado las rechaza con motivo. Haría falta remuestrear.
+
+### A4 — focos térmicos NASA FIRMS (MODIS) en cumbres volcánicas
+
+`pipeline/firms_volcanes.py`; `FIRMS_MAP_KEY` en `.env.deamon`. Historia 2001–2025
+del archivo anual público, 2026 por API; 24,661 días-volcán, 92,271 focos. El
+barrido trae los días nuevos. No es comparable con `thermal_anomalies` (Sentinel-3).
+
+Habilidad para el INICIO de erupción, dentro de cada volcán, con 90 d de reposo
+previo y nulo por rotación circular: AUC 0.526 (30 d/30 d, p=0.0015) y 0.549
+(14 d/14 d, p=0.002). Con foco en los 14 d previos: 18.5 % antes de un inicio
+contra 6.3 % en calma. Con 7 d de brecha sigue: AUC 0.527, p=0.003. **Señal real y
+débil**: 4 de cada 5 inicios no traen foco previo. No entra a Alfa-2 todavía.
+La llave viaja en la ruta de la URL: `_redact.py` ya la enmascara.
+
+### Defecto: reentrenar contaba dos veces la cimática
+
+`entrenar_cimatica` sumaba la historia encima de la del entrenamiento anterior; los
+patrones cruzaban solos `FRECUENCIA_CONSISTENTE` (3). Ahora `frec_entrenada`
+(columna nueva) guarda lo que puso el entrenamiento y se descuenta al repetir,
+aunque la corrida se corte. Datos reparados con un recuento completo: patrones con
+frecuencia ≥ 3, general 29,203 → 18,872 y nodo 9,236 → 2,624. Respaldos:
+`tbl_cimatica_frec_pre_doble_20261215`, `tbl_cimatica_huerfanas_a2_20261215`.
+**Queda:** 172,101 patrones generales anteriores a A2 (suma 391,707, unas dos
+historias completas) con claves que la extracción actual ya no produce.
+
+### Candado: no se vigila con memoria a medias
+
+El reinicio de Windows levantó el launcher (unidad `enabled`) sobre firmas
+incompletas de 23:13 a 01:23 y despachó. `core/marca_entrenamiento.py`:
+`entrenar()` deja `data/entrenamiento_incompleto.json` y solo la borra al terminar;
+con ella, ciclo, disciplina y barrido salen con 75 (`RestartPreventExitStatus=75`).
+
+### Otros
+
+- `copia.db` (prueba de bandas) borrada: 6.3 GB.
+- **GO del Capitán (05:20):** memoria de vuelta a A2 (`TBL_FIRMAS`; A5 en
+  `TBL_FIRMAS_a5_20261215`) + 33 eventos nuevos aprendidos (5 firmas); 16 filas
+  vivas de la memoria parcial → fase `pre_memoria_parcial_20261215`; Sentinel arriba.
+  `MEZCLAR_AL_ENTRENAR = False`: los bloques quedan solo para validar. Pesos y
+  `tbl_lag_anticipacion` siguen siendo los que dejó A5.
+- `ultimo_bloque_aprendido` contaba eventos de firmas ya retiradas y el incremental
+  se saltaba sismos tras restaurar una memoria: ahora exige que la firma exista.
+- Cierre autónomo: `_trabajo/cierre_20261215.sh`, resultado en `estado/cierre-2026-12-15.log`.
+
+## [Unreleased] - 2026-12-14 — Despliegue del 2.º pase + M4-M09 + H11 + H18, fix del histórico Delta, rutas post-reorganización
+
+GO del Capitán (2026-12-14 ~07:47): "todo de una vez, arregla y ya él vigila".
+Cada cambio con respaldo, test contra el vivo y **mutación** (revertir el fix
+hace caer el test). Sin commit (árbol del repo ya traía cambios ajenos).
+
+| ítem | qué | estado |
+|---|---|---|
+| **O-ITEM5-6** (C15) | `deploy/rebuild_completo.py`: aborta si "Parar launcher" falla (antes seguía al wipe) | aplicado tal cual (vivo == orig `bd4ca903…` → `e517c086…`); aplicador con `PKG` actualizado a `_trabajo/paquetes/O-ITEM5-6`; test 2/2 en `sentinel_omega/tests/test_oitem56_parar_launcher.py` |
+| **M4-M09** (C20) | `beta2/agent.py`: `None` explícito en `atmospheric_readings` / `global_node_scan` tumbaba el ciclo | aplicador **rebasado** (el vivo cambió el 12-03, H-CL; los 3 textos viejos intactos); + hermano: nodo `None` en `_global_node_anomalies` se descarta; `test_m4_m09_beta2_none.py` 3/3 |
+| **H20-F4** (C14) | launcher no pasaba `sentiment_coupling` → 0.0 inventado alternando con el real | parche **rebasado** sobre el launcher vivo (bloque idéntico); `test_h20f4_sentiment.py` 3/3; **vivo:** fila 13:00 UTC = 0.88 (=\|6−50\|/50) tras el reinicio 07:52 CST |
+| **H11** | marcado del hueco psique (2026-01-02 → 2026-11-14) para Delta: cuenta y loguea ventanas descartadas | aplicado tal cual (vivo == orig); md5 `35b74433…`/`00dd809f…`; `test_h11_marcado_hueco.py` 9/9 |
+| **H18** | copias viejas `staging/snt_delta/` (no importadas) | archivadas en `archive/2026-12-09-snt_delta/` con `MANIFEST.md` (md5 3/3 == manifiesto); `staging/` ya no existe |
+
+### Defecto nuevo: el histórico Delta perdía `trends_stress` y `spy_close`
+
+H06-3 agregó las dos columnas a `tbl_delta_cross`, pero el volcado vivo →
+`tbl_delta_cross_historico` (`mantenimiento.volcar_telemetria_viva`, cada
+día) copiaba solo 12 columnas: a las 24 h los dos valores desaparecían, justo
+lo que H06-3 quería medir (p95 diario). Fix: migración forward-only de las dos
+columnas en el histórico (`_ensure_hist_tables` y `delta_enriched/historico.py`)
+y el volcado archiva las columnas que la tabla viva tenga. Lo ya archivado
+queda NULL (no se inventa). `test_volcado_delta_spy_trends.py` 2/2.
+
+### Delta: re-medición de la sutura (P1) con historia completa
+
+Ojo al medir: `tbl_delta_cross` solo guarda 24 h; la historia está en
+`tbl_delta_cross_historico` (329 filas desde el 26-nov). Con vivo+histórico,
+1,653 ciclos desde el cambio de código del 26-nov 11:30 UTC: composite medio
+WATCH 0.5657 vs NEUTRAL 0.5623 (Δ 0.003), AUC 0.620 global pero **inestable
+dentro del día** (0.08 a 1.0). El composite sigue sin separar ciclos: la
+sutura composite→voto no tiene base medida. El bot Delta **sí vota** por su
+miedo combinado (hoy 0.40 vs umbral WATCH moderado 0.35). El ONNX de Delta
+sigue negado por la compuerta (AUC 0.463, 12-08).
+
+### Delta — opción A del estudio H06 (decisión del Capitán, 2026-12-14)
+
+`layers/geodynamic/delta/agent.py`: el composite enriquecido
+(`delta_composite_score`, leído con `valor_medido`, solo si es finito) modula la
+confianza de las dos ramas WATCH: `conf = clamp(conf_regla × composite, 0, 1)`.
+Sin composite medido el voto queda con `conf_regla` y
+`signal_data["conf_modulada_opcion_a"] = False` (no se inventa composite).
+Se registran `conf_regla`, `delta_composite` y `conf_modulada_opcion_a` en el
+voto para poder medir el efecto. El techo sigue siendo WATCH y la compuerta
+ONNX no se toca (sin `--sin-compuerta`). Nota: con la medición de arriba el
+composite no separa ciclos (Δ 0.003); la opción A se aplica por decisión
+expresa y debe re-medirse con el histórico en 2–4 semanas.
+`tests/test_delta_opcion_a.py` 4/4 (mutación cae). Respaldo
+`_trabajo/delta_agent.py.bak-opcionA-*`.
+
+### `tbl_astronomia_cinematica` extendida a 2026
+
+La tabla terminaba el 2025-12-31 18:00 (`backcast.py YEAR_END = 2025`): los
+eventos de 2026 no tenían rasgos astronómicos (signature_engine, rasgos_juez,
+dashboard). Se insertaron 8,348 filas horarias 2025-12-31 19:00 → 2026-12-14
+14:00 con NULL explícito (no los DEFAULT benignos `lod_ms 0.0` /
+`distancia 384400`) y se corrieron `db_backfill_astronomia.py` (PyEphem,
+288,700 filas; sicigias 13.5 %) y `db_backfill_lod.py` (IERS finals2000A.all;
+solo filas `I` traen LOD — las 372 de predicción `P` vienen vacías, verificado).
+LOD medido hasta 2026-12-09; 111 horas (12-10 → 12-14) quedan NULL. En filas
+viejas solo cambió `lod_ms` en 2,323 horas (revisiones del IERS, máx. 0.024 ms,
++24 horas antes NULL); fase y sicigia idénticas. Respaldo
+`~/backups/Sentinel_Omega/astronomia-20261214-0820.db`. Paso diario nuevo:
+`core/astronomia_extension.extender_astronomia`, llamado por `barrido_diario`
+antes de aprender (horas nuevas con NULL → PyEphem → LOD solo IERS medido;
+IERS caído = NULL). `tests/test_astronomia_extension.py` 4/4 (mutación con
+DEFAULT benigno cae). Dry-run contra la DB real: 0 pendientes.
+
+### Fase 1b (erupciones/tormentas) dejó de aprender — ahora diaria
+
+`tbl_eventos_no_sismicos` terminaba en 2026-10-04 (tormentas) / 2026-08-31
+(erupciones) aunque `tbl_clima_espacial_raw` tiene 9 horas con Kp≥6 (máx 7)
+desde el 10-05. Dos causas: `entrenar_reconocimiento_no_sismico` solo derivaba
+el catálogo **si la tabla estaba vacía**, y la Fase 1b solo corría en el
+rebuild completo (el incremental diario es solo sísmico). Arreglo: derivación
+siempre (idempotente), parámetro `desde`, y `entrenar_incremental_no_sismico`
+(desde el último evento ERUPCION_/TORMENTA_ con firma) llamado por
+`barrido_diario` tras `entrenar_incremental`. `tests/test_fase1b_incremental.py`
+3/3 (mutación: 2 caen); H11 sigue 9/9. **Primera corrida real: barrido del
+2026-12-15 00:45 — verificar firmas nuevas en `tbl_firma_eventos`.**
+
+### Catálogo volcánico NASA en el barrido diario
+
+`tbl_desgasificacion_raw` (2,982 filas, último 2026-11-06) estaba al día con el
+último archivo NASA (`MSVOLSO2L4_20261113`), pero solo se bajaba en el backcast
+manual. La ingesta (con su registro de conflictos P3) se extrajo a
+`backcast.ingerir_desgasificacion` y `barrido_diario` la llama cada noche
+(idempotente). Además escribe `tbl_eventos_volcanicos_fuente`: había **26 filas
+en raw sin fuente** que una reconstrucción por cambio de topología habría
+borrado; repuestas (fuente 2,956 → 2,982, 0 huérfanas). La cascada diaria sigue
+en `--solo-recalcular` (`--refetch` purga firmas: no se programa).
+`tests/test_ingesta_desgasificacion.py` 4/4 (mutación cae). Respaldo
+`~/backups/Sentinel_Omega/volcanico-20261214-*.db`.
+
+### Rayos GOES GLM — nueva fuente; BLUE_JET/SPRITE_ROJO reetiquetados
+
+Decisión del Capitán (2026-12-14): GOES GLM L2 LCFA (buckets públicos NOAA
+`noaa-goes19`/`noaa-goes18`, sin llave), **un archivo de 20 s por ciclo por
+satélite** (~170 MB/día; muestra ~7 % del tiempo). `infrastructure/api/goes_glm.py`
+(h5py, `_Unsigned` de `flash_energy` respetado) agrega por nodo UVG con el mismo
+haversine del sistema; solo los nodos dentro del campo de visión (≤52°) llevan
+renglón — 0 rayos es medición, fuera de vista es NULL. Tablas nuevas
+`tbl_rayos_glm_archivos` (anti doble conteo) y `tbl_rayos_glm_hora`
+(`infrastructure/pipeline/rayos_glm.py`). Prueba real: 1.7 s ambos satélites,
+65/61 nodos visibles.
+
+Los detectores BLUE_JET y SPRITE_ROJO eran reglas OWM de 4 estaciones sin
+calibrar que nunca dispararon. Ahora son **condiciones favorables** (no
+observaciones: ningún satélite público ve TLE en tiempo real): Blue Jet = tasa
+de rayos del nodo ≥ P99 histórico; sprite = energía óptica máxima ≥ P99. Sin
+≥7 días y ≥2,000 horas-nodo no hay umbral y no disparan (regla 8); el log del
+ciclo dice cuánto falta. Tests: `test_rayos_glm.py` 7/7 (mutación cae),
+`test_precursor.py` reescrito para Blue Jet/sprite (la regla OWM se retiró a
+propósito y un test lo fija).
+
+### Candado SQLite colgado en el runner (defecto previo) + interruptor GLM
+
+`test_runner_risk_with_empty_data` tardaba **120 s** (= `ESPERA_CANDADO_S`) ya
+con el código anterior — medido en copia aislada con los archivos originales:
+con GOES/Trends vacíos `_persist_xray_trends` corría CREATE/ALTER/UPDATE sin
+commit y la conexión dejaba la escritura abierta. Arreglo: `repo._commit()` al
+final (respeta `defer_commit`); igual en `_rayos_glm`. 120 s → 0.18 s.
+`tests/test_persist_sin_candado.py` (mutación cae). Barrido de hermanos en
+`layer_runners`: `_persist_clima` ya commitea. Además `SENTINEL_GLM_ENABLED=0`
+apaga GLM; el `conftest` lo fija para que un test de runner no salga a la red
+(los tests de GLM prueban el módulo directo).
+
+### Tests sin red en `test_pipeline` + respaldo de tuning renovado
+
+- `test_delta_data` y `test_geodynamic_runner` tardaban ~80 s cada uno:
+  `fetch_delta_data` salía a la red por Yahoo BTC y `delta_enriched.fetch_all`
+  (sin mock). Fixture autouse en `test_pipeline.py` (sin dato / ConnectionError,
+  las rutas fail-soft reales): 80 s → 0.4 s, 51/51.
+- `respaldos-tuning` (WARN 33 días): nuevo
+  `sentinel_omega-despliegue-2026-12-14-sin-env.tar.xz` (los 20 archivos de
+  código tocados hoy + CHANGELOG; 0 coincidencias de patrón de token; 201,296 B,
+  sha256 `dff8616e…`) registrado en `SHA_RESPALDOS` de
+  `mantenimiento_respaldos.sh`. El verificador: todos OK, "más reciente hace 0
+  días". Su exit sigue en WARN por diseño (tarballs §19 AUSENTE_EN_DEAMONX:
+  viven en Drive, verificación de Mole).
+
+### Apagado a mitad de ciclo
+
+Al bajar el launcher (08:19) no atendió SIGTERM — el hilo principal estaba en
+`join(420)` de una pieza mientras el worker colgaba en Copernicus — y systemd
+lo mató con SIGKILL. Ahora `esperar_worker` hace el join en rebanadas de 1 s;
+con apagado pedido da `SENTINEL_SHUTDOWN_GRACE_S` (5 s) y sale 0 sin commitear
+el ciclo a medias (heartbeat `shutdown_mid_cycle`).
+`tests/test_launcher_apagado_ciclo.py` 4/4 (mutación cae).
+
+### Otros
+
+- `sentinel-omega-watchdog`: falso positivo "falta nemotron-mini" (la config
+  usa el nombre corto; Ollama reporta `:latest`) → `agent_bridge._con_tag()`;
+  `test_agent_bridge_tags.py` 4/4; watchdog reiniciado → `OK net+agent+heartbeat`.
+- Units del repo desfasadas del vivo: `deploy/sentinel-omega-mantenimiento.timer`
+  (repo `daily`, vivo 00:45) y `deploy/sentinel-omega.service` (faltaba
+  `SENTINEL_DATA_DIR`) → sincronizadas desde las instaladas.
+- Rutas rotas por la reorganización del home (2026-12-14): `scripts/doc_sequence_2026_12.py`
+  (P-DOC-01 y H-CL-12 → `_trabajo/paquetes/…`), `tests/test_fix_f1_2.py`
+  (f1-2 → `_trabajo/paquetes/UNIFICACION-2026-11-26/…`),
+  `sentinel_experto/scripts/mantenimiento_respaldos.sh` (respaldos-tuning →
+  `~/backups/Sentinel_Omega/respaldos-tuning`). Este último avisa (real): respaldos
+  sin renovar hace 33 días (> 30).
+
+### Tablero Dash 8128: vistas D1–D4 de la auditoría de documentos originales (2026-12-14)
+
+Fuente: `estado/AUDITORIA_DOCS_ORIGINALES_2026-12-14.md` (Doc(6), especificación del dashboard).
+Módulo nuevo `infrastructure/dashboard/dash/vistas_auditoria.py`; con él el Dash pasa de 17 a 21 pestañas.
+
+- **📑 REPORTES (D1):** muestra el estado de los reportes comparativo, ejecutivo, semanal y mensual con su fecha. El anual se declara «no se genera (sin dato)». Lector Markdown con lista blanca (path traversal cerrado); las gráficas PNG se nombran, no se sirven.
+- **🌀 GALERÍA CIMÁTICA (D2):** top 10 de `tbl_cimatica_patrones` por frecuencia. La figura es un puerto 1:1 de `CimaticaFigura.tsx` (fnv1a + mulberry32), verificado bit a bit contra node.
+- **⚖️ CARGA TERRESTRE (D3):** percentil de la energía sísmica liberada en 30 d (Gutenberg-Richter, M≥4.5 homogéneo 1994→hoy) contra 12,007 ventanas históricas. Un hueco de ingesta es NaN, no 0; con menos de 27 días medidos en la ventana, el resultado es «sin dato». Primer valor: percentil 63.7 (≈ Mw 7.58 equivalente). La energía «contenida» se declara no medible.
+- **🧭 TRAZABILIDAD (D4):** votos vivos del Juez (`fase='viva'`, `en_vivo=1`) por bot, antes/durante/después de un evento M≥5.5, en ±72 h.
+- **Hallazgo:** `TBL_NODOS_TOPOLOGIA.energia_acumulada/saturacion` están **congeladas desde 2026-08-16**: `repository.update_nodo_energy` no tiene llamadores y `tbl_nodo_estado_dinamico` tiene 0 filas. Barrido hermano: la RED UVG del Dash y el ranking de saturación del Streamlit ahora lo dicen con la fecha de la última escritura. Decidir quién la calcula queda para el Capitán.
+- **Tests:** `tests/test_dash_vistas_auditoria.py`, 7 tests. Validación por mutación: hueco→0 tumba 2 y quitar la lista blanca tumba 1.
+
+### Decisiones A1–A7 del Capitán (2026-12-14)
+
+Mandato: «deja ese SQLite para A1 … Lo de red de nodos sí necesitamos hacerlo …
+integrar las imágenes de A3 … pruébalo … con datos reales. Lo de A4 … hacer lo de
+la recomendación. Déjalo así para A6. Y para A7, reorganízalo». A5 no se tocó.
+
+- **A1 — SQLite se queda.** Decisión: no migrar a PostgreSQL mientras funcione.
+- **A6 — cadencia del Juez** sin cambio (4 h).
+- **A7 — Dash por módulo** (`dash/vistas_por_bot.py`): 29 pestañas en 11 secciones en
+  orden Doc(6) (Inicio, Operación, Red VG 3D, SNT, Beta, Alfa, Delta, Padre,
+  Reportes, Auditoría, Laboratorio); ninguna pestaña se pierde (las no mapeadas
+  van a «Otras»). Pestañas nuevas: operación, red 3D (globo ortográfico con
+  estado de nodo, enlaces y ficha), SNT, Beta, Alfa, Delta, Padre (asertividad
+  30 d/7 d **con** ganancia de Molchan, consenso, carga, mapa de calor Spearman)
+  y Auditoría (línea de tiempo + FP/FALLO con la verdad del Juez). Defecto
+  corregido en el camino: un componente Dash sin hijos es *falsy*, así que
+  `if graf:` tiraba gráficas en silencio → `is not None` (test de regresión).
+  `tests/test_dash_vistas_por_bot.py` 6/6.
+- **A2 — red de nodos UVG** (`pipeline/red_uvg.py`, en el barrido diario):
+  ficha por nodo (malla ideal RTC-62 con su distancia, relieve ETOPO1 vía
+  opentopodata, clase geográfica, estado por actividad contra su propio P25,
+  intensidad = percentil mid-rank de la energía de 30 d contra su historia,
+  NULL sin historia) y `tbl_enlaces_nodos` (saltos M≥4,5 a 48 h contra el nulo
+  marginal, binomial con Bonferroni; «fuerte» exige lift ≥ 2 en LAS DOS mitades).
+  **Medido:** los 7 enlaces fuertes son vecinos < 260 km (Chiapas/Guatemala/
+  Tehuantepec, Nankai) → réplicas tipo Omori, **cero** transferencia a distancia.
+  `repository.upsert_nodo/bulk_upsert_nodos`: `INSERT OR REPLACE` →
+  `ON CONFLICT DO UPDATE` (el REPLACE borraba la ficha). La saturación ya no
+  está congelada: los avisos del Dash y del Streamlit muestran el último
+  recálculo y avisan si pasa de 48 h. `tests/test_red_uvg.py` 9/9.
+  - **Nodos 126–129 activados** (ventana controlada, GO «dale, sigue con la
+    ventana de activación A2»): Baikal (53,5 N 108,0 E), Clarion-Clipperton
+    (11,4543 N −135,76346), polos magnéticos 2025 de NOAA NCEI (N 85,778/138,057;
+    S −63,851/135,061; migración 2015→2025 medida 453,3 / 88,6 km). Respaldo
+    completo previo: `_trabajo/SENTINEL_OMEGA_PRO.db.pre_a2_20261214`
+    (quick_check ok). Cascada `--solo-recalcular` rc=0: 3.861 sismos + 1 volcán
+    cambian de nodo; purga respaldada en `*_pre_3ba862b45a4a54ce_20261214_155016`
+    (TBL_FIRMAS 52.212, cimática de nodo 180.106, no sísmicos 1.256); 6.336 filas
+    vivas del Juez marcadas `pre_…` (la asertividad viva arranca limpia).
+    Reentrenamiento completo: ver abajo.
+- **Medidos y NO integrados:** el RandomForest de `02_entrenar_uvg_model.py`
+  (holdout temporal 80/20) acierta 5,8 % (M≥2,5) y 6,6 % (M≥4,5), PEOR que la
+  moda (6,3 / 7,1 %) → sin habilidad. El radar euclidiano v28 da 0 diferencias de
+  nodo contra haversine en 222.875 eventos (equivalente), y su `mV = mag×10` es
+  sintético.
+
+### A3 — InSAR real (prueba, no integrado) y A4 — histórico de rayos X de Alfa-2
+
+Detalle: `estado/A3_A4_PRUEBA_SATELITAL_2026-12-14.md`.
+
+- **A3:** COMET-LiCSAR (Sentinel-1, espejo `.public`), Campi Flegrei. Pares de
+  6 días = ruido troposférico (σ 10,3 mm; cadena de 31 pares no significativa).
+  Par anual 2024-06→2025-06: **+124 mm LOS** en Pozzuoli con campana radial
+  (+9 mm a 10–15 km): deformación real medida. Rezago LiCSAR ~5 meses → sirve
+  como estado lento por nodo volcánico, no como precursor de 72 h. Integración
+  pendiente de GO.
+- **A4 rayos X:** `pipeline/xray_historico.py` → `tbl_xray_historico`, NOAA NCEI
+  XRS L2 avg1m científico GOES-08…19: **278.154 h** 1995-01-03 → 2026-12-13
+  (35 archivos, 0 fallos). Validado con llamaradas conocidas (2001-04-15 X14,4 =
+  2,07e-3 = X14,4/0,7 exacto: el científico no lleva el factor 0,7 de SWPC;
+  2015-05-05 X2,7). `signature_engine._rasgos_xray`: el científico manda hora por
+  hora y el vivo cubre lo que falta. Antes, toda firma de Alfa-2 previa a
+  2026-12-02 llevaba `xray_*` en NULL. `tests/test_xray_historico.py` 3/3.
+- **Defecto corregido — hora parcial del xray vivo:** `_persist_xray_trends`
+  hacía `INSERT OR IGNORE`; la hora en curso se quedaba con los minutos del
+  primer ciclo. Contra el científico (278 h): 37 h marcadas B que fueron C y 2 M
+  perdidas. Fix: columna `n_min` + UPSERT solo con más minutos y misma banda.
+  `tests/test_xray_vivo_hora_completa.py` (mutación: cae).
+- **A4 térmico (MODIS/FIRMS): bloqueado** — FIRMS exige `MAP_KEY` (gratuita,
+  registro del Capitán); no existe en ningún `.env*`. No se inventa.
+
+### Reentrenamiento completo tras A2 (unit `sentinel-omega-entrenar-a2`)
+
+15:50 → 19:06 CST, «Training complete», 0 tracebacks. Las 6 líneas ERROR son el
+diagnóstico por diseño «consolidadas y NINGUNA exigible» (alfa1, beta2, delta,
+alfa2, omega, loki). Discriminación: 11.479 exigibles de 32.736.
+
+| bot | total | consolidadas | exigibles |
+|---|---|---|---|
+| padre | 34.765 | 14.598 | 8.125 |
+| beta1 | 5.135 | 3.529 | 3.354 |
+| beta2 | 2.470 | 1.819 | 0 |
+| loki | 2.436 | 1.480 | 0 |
+| alfa1 | 1.761 | 1.308 | 0 |
+| omega | 1.322 | 983 | 0 |
+| delta | 898 | 593 | 0 |
+| alfa2 | 74 | 50 | 0 |
+
+`mejora_causal` = None en todos (PRE n = 0, porque la cascada marcó `pre_…`
+las filas vivas). beta1 POST: causal 0,975, falsa alarma 0,725.
+
+### Modelos de sombra: siempre arriba, el voto lo gana la ganancia en vivo
+
+GO del Capitán: «no discriminar los modelos … siempre tienen que estar
+aprendiendo». La regla de «no reencender» venía de IAs previas, no de él.
+
+- `models/sombra/` (nuevo): `train_onnx_from_db --sombra` reentrena con todo
+  el histórico y **escribe siempre**, apruebe o no la compuerta. Los `.onnx`
+  de producción no se tocan (md5 verificados antes y después).
+- `core/sombra.py`: cada ciclo el modelo de sombra opina y se anota
+  `sombra_senal/conf/peso` en la fila del Juez. `medir_sombra` califica
+  contra la verdad por fila. Peso del voto = 1 − 1/G si G > 1 con binomial
+  p < 0,05; si no, 0. Las guardas de fuga y de rasgo ausente siguen callando
+  al modelo (eso corrige el vector, no discrimina).
+- AUC de los hijos de sombra (20:29): alfa1 0,466 · beta1 0,753 (nulo por
+  nodo 0,866, ganancia −0,112) · beta2 0,471 · delta 0,440 · omega 0,490 ·
+  loki 0,465 · alfa2 degenerado (77 muestras, todas calma).
+
+### Meta-modelo del Padre en sombra («patrones dentro de los patrones»)
+
+- `models/train_padre_meta.py`: la entrada es la salida cruda (conf, sig) de
+  cada hijo más un indicador de presencia, 18 columnas (`orden_meta()`). alfa2
+  queda fuera de la entrada (una sola clase). Para el apilado, las predicciones
+  de los hijos salen en cadena hacia adelante (K = 5 tramos temporales): el
+  meta nunca ve una predicción hecha sobre datos con que se entrenó el hijo.
+- **Medido (5.599 ventanas, corte temporal, 68 positivas en test):** AUC
+  **0,670** (inferior 0,559) contra el mejor hijo solo, beta1, con **0,678**
+  en el mismo corte, y nulo por nodo **0,860** (ganancia −0,189). **Hoy el
+  meta no le gana ni a beta1 solo ni al nulo.** Se escribe en sombra igual;
+  el Juez lo califica en vivo.
+- En vivo (`core/sombra.senal_padre_meta`, cableado en
+  `layer_runners._sombra_padre`): se anota en `consensus.metadata` y en la
+  fila del Juez del Padre (`sombra_senal/conf/peso/hijos`). **Vota con lo
+  ganado**, porque el Padre ES el Árbitro/Meta-Core según el diseño (Drive:
+  «8 pasos», paso 8; «sentinel Omega 2»). Su peso = 1 − 1/G medido en vivo
+  (0 hasta que G sea significativa, así que hoy no cambia nada). Con peso > 0
+  compite con el consenso de reglas por conf × peso. No pisa un veto del Padre.
+  La fila del Juez guarda `sombra_gano` (meta/consenso/veto) y lo que decía
+  el consenso.
+- Punta a punta, con los modelos reales y 200 vectores vivos reales: los 6
+  hijos presentes. Resultado: NEUTRAL 195 / WATCH 5, conf 0,32–0,63
+  (sd 0,084, no constante).
+- Suite completa tras el cableado y el voto: EXIT 0, **1.781 passed**, 0 fallos, 0
+  saltados; la guarda de `models/` pasó y el md5 de producción no cambió.
+- Tests: `test_padre_meta.py` 3/3 y `test_padre_meta_vivo.py` 13/13 (+5 del voto;
+  4 mutaciones más caen: veto ignorado, voto sin ponderar, voto sin peso
+  ganado y fila del Juez sin `sombra_gano`). Por
+  mutación caen, cada uno con su prueba:
+  - apilado con futuro;
+  - hijo callado contado como presente;
+  - dimensión no verificada;
+  - fuga de claves ajenas a la fila del Juez;
+  - rasgos reusados entre ciclos;
+  - columnas (conf, sig) invertidas.
+
+### Bandas por rasgo con quórum: implementadas, medidas y APAGADAS
+
+`core/firmas/bandas.py` (`BANDAS_ACTIVAS = False`). La banda se aprende en el
+preentrenamiento (Fase 1): Welford por firma en escala transformada; varianza
+de dominio DENTRO de la firma; episodios independientes ≥ 336 h; tope en el σ
+del dominio. Tiene quórum duro (binomial) y suave (B). Comparación justa
+(últimos 29.999 eventos, mismas 250/250 ventanas, criterio A.13), lift por bot:
+
+| bot | relativa | bandas duro | bandas suave |
+|---|---|---|---|
+| beta1 | **4,56** | 0,93 | 2,01 |
+| padre | **4,05** | 1,81 | 1,50 |
+| delta | **1,40** | 1,26 | 1,18 |
+| alfa1 | 1,13 | 1,13 | 1,11 |
+| beta2 | 1,11 | 1,05 | 1,05 |
+| loki | 1,10 | 1,22 | 1,17 |
+| omega | 1,06 | 1,13 | 1,11 |
+
+Las bandas pierden justo en los bots que discriminan, así que se quedan
+apagadas (decisión delegada por el Capitán: «la que quieres que sea más
+efectiva»). Con la bandera apagada, el motor es idéntico al anterior.
+`test_bandas_firma.py` 18/18; 6 mutaciones caen. Una primera muestra
+(1994–2001) dejaba fuera a beta2, loki, delta y alfa2 por no tener datos en
+ese rango: error de muestreo, rehecho.
+
+### Incidente de la suite: tests escribiendo en `models/` reales (corregido)
+
+`train_onnx_from_db` fijaba `_DESTINO = MODELS_DIR` al importar, así que el
+monkeypatch de los tests ya no lo alcanzaba. Una suite completa sobrescribió
+`alfa1_spaceweather_rf.onnx` y `models_meta.json` de producción y dejó 4
+archivos en `_archive/`.
+
+- Restaurado desde `_archive` con md5 = git HEAD = copia fiel de la mañana.
+  Los 4 sobrantes van a `_trabajo/cuarentena_suite_20261214/` (no se borraron).
+- Sin efecto vivo: Sentinel estaba abajo y los ONNX de producción apagados.
+- Fix: `_destino()` se resuelve en uso.
+- Guarda nueva en `tests/conftest.py`: una foto md5 de `models/` al inicio y
+  al final de la sesión; falla nombrando el archivo. Validada por mutación.
+
+### Sentinel ABAJO por decisión del Capitán
+
+«Pues yo diría que no lo levantes, porque al final vamos a volverlo a bajar.»
+Están parados `sentinel-omega` y el watchdog, y los timers rutinas,
+mantenimiento, onnx-retrain, autofix y autofix-full. Al levantar hay que
+rellenar el hueco de USGS, xray NCEI, OMNI y el catálogo volcánico.
+
+
+## [Unreleased] - 2026-12-13 — Cadena Delta (paquetes 1–6), recuperación sísmica, fix H-FETCH D1–D6 desplegado y vigilancia cumplida
+
+Trabajo del 2026-12-09 al 2026-12-13 ejecutado por la cadena interna
+(Programación → Vigía → Datos → Auditor → Capitán), con reportes firmados en
+`~/workspace/sentinel-omega/` y `~/workspace/auditoria/` (esta caja). Esta
+entrada pone el repo vivo al día para auditoría; los números son medidos, con
+fecha. Sin push a GitHub (decisión del Capitán pendiente).
+
+### Paquetes Delta 1–6 (cerrados en cadena el 2026-12-09)
+
+- **Paquete 1 — H07/H08 resync del clon: PASA.** Tres archivos divergentes
+  sincronizados vivo → clon en árbol de trabajo, sin commit (`pesos.py`,
+  `launcher.py`, `models_meta.json`); H08 resuelto por la sincronización
+  (cero `bearish` en el scanner del clon).
+- **Paquete 2 — H01+H04+H05: PASA (verificación).** Ya estaban corregidos en
+  el vivo; no se modificó código.
+- **Paquete 3 — H20 diagnosticado: PASA.** Causa: fórmula recta
+  `0.35·geo + 0.40·schu + 0.25·sent` envenenada por NaN; el fix
+  (`cross.py`, renormaliza sobre componentes finitos) ya estaba vivo y
+  medido desde el 2026-11-26.
+- **Paquete 4 — H11 marcado del hueco de psique: PASA en el clon, NO
+  desplegado.** El hueco 2026-01-02 → 2026-11-14 (0 filas) hacía que Delta
+  perdiera rasgos y el driver descartara ventanas en silencio; el paquete
+  marca el hueco, no cambia lo entrenado. **El despliegue de H11 sigue
+  pendiente de decisión del Capitán; no está en el vivo.**
+- **Paquete 5 — H12 precondiciones del trial: NO-GO / GO CONDICIONAL.**
+  NO-GO sobre historial consolidado (precondición 1 sin cumplirse: backfill
+  `--todo` nunca aplicado, OWM sin histórico, D-15/D-17/D-12 no construidos);
+  GO CONDICIONAL sobre el historial actual con 9 condiciones si el Capitán
+  lo acepta. Costo real del trial ~3.35 h (rebuild 2026-10-29), no 36 h.
+  **La decisión sobre el historial es del Capitán.**
+- **Paquete 6 — H17+H18 trazabilidad/archivo: PASA.** H17 documentado sin
+  cambio de comportamiento (`market_signal` es etiqueta de trazabilidad, no
+  voto); H18: copias viejas `staging/snt_delta/` archivadas en el clon con
+  manifiesto, sin borrar. **El movimiento H18 no se aplicó en el vivo** (el
+  staging vivo conserva los 3 archivos).
+- **Compuerta H10 (Delta ONNX): sigue negando.** Vector 18 vivo desde el
+  2026-11-26; lo ciego era el modelo, no el vector. Última medición
+  2026-12-08: **AUC 0.4630, ganancia −0.3807** sobre nulo-por-nodo 0.8438,
+  cuarta medición consecutiva que no aprueba (compuerta: AUC ≥ 0.55 y
+  ganancia ≥ 0.02). Delta sigue `enabled=false`, sin archivo de modelo en el
+  vivo; el fósil archivado (AUC 0.455) **no se restaura**. Nada se reenciende
+  por decreto ni con `--sin-compuerta`. H13: `TBL_FIRMAS` 52,179; Delta 954
+  firmas, **0 exigibles** (medido 2026-12-10).
+
+### Recuperación de la ingesta sísmica (2026-12-10)
+
+- La ingesta sísmica estaba parada desde el 2026-12-05 01:08 UTC (medido en
+  el addendum vivo H12). **Causa raíz:** el puente de memoria solo corría en
+  el barrido diario de mantenimiento y su timer estaba deshabilitado.
+- **Recuperada el 2026-12-10 ~16:49 CST:** timer
+  `sentinel-omega-mantenimiento.timer` habilitado (dispara 00:45 diario),
+  barrido de puesta al día con salida 0.
+- Números: `tbl_eventos_sismicos_fuente` 222,297 filas (MAX 2026-12-05
+  01:08 UTC, medido 2026-12-10) → **222,773 filas, MAX 2026-12-12 12:38 UTC**
+  (medido 2026-12-14 00:24 CST); `tbl_historico_sismico_raw` 193,787 → 194,145,
+  MAX 2026-12-12 12:00 UTC. La ingesta estaba al día hasta la caída de la
+  máquina el 2026-12-12; el barrido del 2026-12-14 00:45 CST es el que debe
+  avanzarla tras el reinicio — verificar el MAX después de ese barrido.
+
+### Fix H-FETCH D1–D6: construido, corregido y desplegado (2026-12-10/11)
+
+- **Evidencia (2026-12-10):** cinco filas fixture históricas en
+  `tbl_psique_financiera` con la firma VIX 18.0 / FGI 50.0 / spread 0.8 /
+  dominancia 0.54 / flags 5/5 y BTC real variable (borradas con GO del
+  Capitán el 2026-11-26 y el 2026-12-05). Mecanismo **no identificado con
+  evidencia positiva**: hipótesis LOCF, código vivo distinto y otro escritor
+  conocido descartadas por evidencia; el escritor real no está en el árbol
+  vivo, su historia, copias contemporáneas ni bytecode. La firma es real
+  (verificada en el backup del 2026-12-05 09:05 UTC).
+- **El fix (dato faltante = NULL en la cadena Delta, nunca default benigno):**
+  D1 `delta_confidence` faltante → NULL; D2 `delta_composite_score` faltante
+  → NULL; D3 completitud 0.0 es razón medida (0/4 fuentes), se quitó el
+  `or 0.0` muerto; D4 el log muestra el valor crudo (None se ve None); D5
+  compuesto de backfill sin componentes → NULL (el 0.0 numérico se conserva
+  solo para régimen/confianza); D6 `volatilidad_24h` sin `DEFAULT 0.0`
+  (INSERT con NULL explícito + DDL sin DEFAULT + migración). D8/D9
+  documentados sin cambio. Tests: 16 nuevos 16/16, regresión 57/57,
+  fail-without-fix 11/16; suite Kali 1,649/4/3 (4 fallos preexistentes,
+  verificados con y sin el fix).
+- **Hallazgo grave D-FIX-AUD-1 (Auditor, 2026-12-11):** el artefacto de
+  migración D6 original (bundle SQL y función) recreaba
+  `tbl_psique_financiera` con **3 columnas**; la tabla viva tiene **8**
+  (base + vix/fear_greed/yield_spread/btc_dominance/fetch_flags). Aplicado,
+  habría destruido las 5 columnas extra con todo su histórico medido. El
+  hueco: los scratch de verificación y el fixture del test modelaban solo
+  las 3 columnas base. **Lección registrada: un artefacto de migración se
+  verifica contra el esquema que la tabla viva realmente tiene, no contra el
+  DDL del repo.** La migración nunca se aplicó en esa forma.
+- **Corrección (2026-12-11):** la función reconstruye desde el DDL de
+  `sqlite_master` quitando solo el `DEFAULT 0.0` y copia todas las columnas
+  (sobrevive incluso una 9ª columna hipotética; aborta sin tocar si el DDL
+  no es el esperado); el bundle lista las 8 columnas con guarda CHECK que
+  aborta si el esquema no es el esperado; el test modela el esquema vivo de
+  8 columnas — **falla con el artefacto anterior y pasa con el corregido**.
+  Re-verificado en cadena: Vigía PASA → Datos CONCURRO → Auditor CONCURRO.
+  **NO usar el artefacto anterior.**
+- **Despliegue (2026-12-11 10:13 CST, ejecutado y firmado por el Vigía):**
+  respaldo previo de código y DB en
+  `/home/deamon/backups/despliegue-d1d6-2026-12-11/`; código desplegado con
+  md5 vivos = md5 del clon (`data_pipeline.py` `b32cc99f…`, `historico.py`
+  `5ec7c5ba…`, `backcast.py` `0aa2a311…`, `schema.py` `e5831dbb…`, test
+  `d5e29e0d…`); bundle corregido aplicado (md5 `63691370…`): **8 columnas
+  preservadas, conteos antes/después idénticos (4,681 filas; vix 3,396 /
+  FGI 556 / spread 556 / dominancia 555 / flags 556), `volatilidad_24h` sin
+  DEFAULT, firma 0, integrity ok — cero pérdida de datos.** Reporte:
+  `VERIFICACION_DESPLIEGUE_D1_D6_HFETCH_2026-12-11.md`.
+
+### Vigilancia de 24 h post-despliegue: cumplida y firmada (2026-12-13)
+
+- Ventana 2026-12-11 10:13 → 2026-12-12 10:13 CST, criterio 0 filas nuevas
+  con la firma. Cinco chequeos sanos hasta el 2026-12-12 04:15 CST; la
+  máquina cayó después (última escritura en DB ~07:04 CST del 12 dic, abajo
+  ~25 h, arranque 2026-12-13 08:24:47 CST). El cierre no se firmó sin
+  números: se verificó sobre la DB al volver el túnel.
+- **Chequeo final 2026-12-13 ~08:26 CST: firma 0 en toda la tabla** (cubre la
+  ventana ciega 04:15–10:13 CST del 12 dic), dflt NULL, psique 4,702,
+  integrity ok. Reporte: `CIERRE_VIGILANCIA_D1_D6_HFETCH_2026-12-13.md`.
+
+### Reinicios del servicio 2026-12-13: por diseño
+
+- Dos reinicios (salidas 10:29:50 y 10:37:06 CST, arranques 10:30:02 y
+  10:37:17) por la guarda del launcher `CYCLE TIMEOUT: run_cycle() superó
+  420s — salida no-cero para reinicio limpio por systemd`, ante red degradada
+  (DNS fallando desde 09:10, read timeouts toda la mañana). Apagado ordenado,
+  exit 1 por diseño; no crash, no OOM, no watchdog, no bucle. Sin pérdida de
+  escritura (filas horarias de psique continuas, firma 0). Reporte:
+  `REVISION_VIGIA_REINICIOS_SERVICIO_2026-12-13.md`.
+- La máquina reinició de nuevo el 2026-12-13 23:45:08 CST; el servicio
+  arrancó al boot (23:45:16 CST). Los reinicios del host/WSL2 son condición
+  conocida; el servicio se levanta solo.
+
+### Estado al 2026-12-14 00:24 CST (medido en vivo)
+
+- Servicio `sentinel-omega.service` active/running (unit de usuario; verlo
+  con `XDG_RUNTIME_DIR=/run/user/1000 systemctl --user ...`), MainPID 651
+  desde el arranque del 2026-12-13 23:45:16 CST, NRestarts 0.
+- Psique 4,719 filas, `MAX(timestamp_blk)` 2026-12-14 06:00 UTC; **firma 0**;
+  `volatilidad_24h` sin DEFAULT; 8 columnas.
+- Timer de mantenimiento active/waiting; próximo barrido 2026-12-14 00:45 CST.
+- Decisiones abiertas del Capitán: trial H12 (historial actual con 9
+  condiciones vs consolidado), P1 (sutura motor Delta del repo ↔ bot Delta),
+  despliegue de H11. Nada a GitHub/main/publicación sin su decisión.
+
 ## [Unreleased] - 2026-12-02 — Plan P0–P6: E2E reproducible, archivo 2026-10-28 y NASA
 
 ### P0 — Resguardo e inventario

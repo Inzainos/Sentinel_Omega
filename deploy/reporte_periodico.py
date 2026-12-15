@@ -14,6 +14,7 @@ Cada reporte:
 
 import argparse
 import sqlite3
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -711,16 +712,37 @@ def _resumen_rango(conn, n_dias, titulo, archivo, prefijo_grafica):
     return ruta, lineas, adjuntos
 
 
+#: Secciones de mantenimiento: quedan en el .md, no en el teléfono.
+_SECCIONES_SOLO_MD = ("Cobertura Schumann",)
+
+
 def _texto_telegram(lineas: list) -> str:
-    """Resumen plano para Telegram: sin tablas, imágenes ni glosario largo."""
-    out = []
-    for ln in lineas:
+    """Resumen para Telegram: sin tablas, imágenes, glosario ni secciones
+    técnicas, y sin títulos que quedaron vacíos al quitar su tabla."""
+    from html import escape
+    bloques: list = [[]]
+    for ln in "\n".join(lineas).split("\n"):
         if ln.startswith("![") or ln.startswith("|"):
             continue
         if ln.startswith("## ℹ️"):        # corta antes del glosario
             break
-        out.append(ln)
-    txt = "\n".join(out).replace("**", "").replace("`", "").replace("> ", "")
+        if ln.startswith("#"):
+            bloques.append([ln])
+        else:
+            bloques[-1].append(ln)
+    out = []
+    for i, b in enumerate(bloques):
+        titulo = b[0].lstrip("# ").strip() if b and b[0].startswith("#") else ""
+        cuerpo = "\n".join(b[1:] if titulo else b).strip()
+        es_portada = bool(titulo) and not b[0].startswith("##")
+        if not cuerpo and not es_portada:
+            continue
+        if any(x in titulo for x in _SECCIONES_SOLO_MD):
+            continue
+        cuerpo = escape(re.sub(r"[*`]|^> ", "", cuerpo, flags=re.M), quote=False)
+        cab = f"<b>{escape(titulo.replace('*', ''), quote=False)}</b>\n" if titulo else ""
+        out.append((cab + cuerpo).strip())
+    txt = "\n\n".join(out)
     while "\n\n\n" in txt:
         txt = txt.replace("\n\n\n", "\n\n")
     return txt.strip()[:3900]
@@ -865,7 +887,11 @@ def main():
         ap.error("indica --comparativo, --semanal o --mensual")
     print(f"Reporte generado: {ruta}")
 
-    if not args.no_telegram:
+    if args.comparativo:
+        # Corre a las 0 y 12 h, junto con el corte de Telegram que ya trae lo
+        # mismo con su gráfica (2026-12-15): aquí solo queda el archivo.
+        print("Telegram: lo cubre el corte de las 0/12 h")
+    elif not args.no_telegram:
         _enviar_telegram(lineas, adj, ruta, conn)
     else:
         print("Telegram: deshabilitado (--no-telegram)")

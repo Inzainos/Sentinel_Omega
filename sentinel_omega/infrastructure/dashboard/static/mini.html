@@ -61,7 +61,7 @@
     <div class="card">
       <div class="k">Muro</div>
       <div class="v" id="muro">—</div>
-      <div class="hint">Cuántas de las 5 barreras de precursores están encendidas.</div>
+      <div class="hint">Cuántas barreras de precursores están encendidas.</div>
     </div>
     <div class="card">
       <div class="k">Loop del Padre</div>
@@ -72,19 +72,27 @@
       <div class="k">Telemetría (última)</div>
       <div class="row"><span>Bz</span><span id="bz">—</span></div>
       <div class="row"><span>Viento solar</span><span id="wind">—</span></div>
-      <div class="row"><span>Schumann</span><span id="sch">—</span></div>
+      <div class="row"><span>Schumann (actividad)</span><span id="sch">—</span></div>
       <div class="row"><span>Kp</span><span id="kp">—</span></div>
     </div>
   </div>
   <script>
+    // Miniapp actualizada 2026-12-08 (H-M2/H-M3/H-M4, spec Diseño U-M1..U-M4):
+    // pill por texto del motor (no por número), denominador del payload,
+    // Schumann actividad en %, vivo por health.stale.
     const tg = window.Telegram && window.Telegram.WebApp;
     if (tg) { try { tg.ready(); tg.expand(); } catch (e) {} }
     const $ = (id) => document.getElementById(id);
-    function nivelClass(v) {
-      if (v == null || Number.isNaN(v)) return "mid";
-      if (v >= 6) return "bad";
-      if (v >= 3) return "mid";
-      return "ok";
+    // U-M1 (H-M2): el color sigue al texto del nivel que el motor ya calculó.
+    // LOW -> ok, MODERATE -> mid, HIGH/CRITICAL -> bad, desconocido -> mid.
+    // La escala por número (3/6) se retira: no se mantiene una tercera escala.
+    function pillClass(nivel) {
+      switch (String(nivel || "").toUpperCase()) {
+        case "LOW": return "ok";
+        case "MODERATE": return "mid";
+        case "HIGH": case "CRITICAL": return "bad";
+        default: return "mid";
+      }
     }
     async function load() {
       try {
@@ -94,21 +102,29 @@
         const f = (d.fantasma || {});
         const fv = f.value;
         $("fantasma").innerHTML = (fv == null ? "n/d" : Number(fv).toFixed(1))
-          + ' <span class="pill ' + nivelClass(Number(fv)) + '">'
+          + ' <span class="pill ' + pillClass(f.nivel_riesgo) + '">'
           + (f.nivel_riesgo || "n/d") + "</span>";
         const m = d.muro || {};
         const n = m.walls_active;
-        $("muro").textContent = (n == null ? "n/d" : n) + "/5"
+        // U-M2 (H-M3): el denominador sale del payload (muro.total_walls),
+        // con fallback 4 (el mismo que documenta api.py:420-423).
+        const denom = m.total_walls ?? 4;
+        $("muro").textContent = (n == null ? "n/d" : n) + "/" + denom
           + (m.muro_breach ? " · breach" : "");
-        const ciclo = d.ciclo || {};
-        const ts = ciclo.ts || ciclo.timestamp || d.ts;
-        $("ciclo").textContent = "último ciclo: " + (ts ? String(ts) : "n/d");
-        const alive = Boolean(ciclo) && Object.keys(ciclo).length > 0;
+        // U-M4 (H-M4): "vivo" solo cuando health.stale === false.
+        // La edad se calcula desde health.last_cycle_ts (stale_seconds es
+        // el UMBRAL, no lo transcurrido).
+        const h = d.health || {};
+        const alive = h.stale === false;
         $("loop").textContent = alive ? "vivo" : "sin pulso";
         $("loop").className = "pill " + (alive ? "ok" : "bad");
+        const lts = h.last_cycle_ts;
+        $("ciclo").textContent = (lts == null ? "último ciclo: n/d"
+          : "último ciclo: hace " + Math.max(0, Math.round((Date.now() / 1000 - Number(lts)) / 60)) + " min");
         $("bz").textContent = f.bz_nT == null ? "—" : Number(f.bz_nT).toFixed(1) + " nT";
         $("wind").textContent = f.viento_km_s == null ? "—" : Number(f.viento_km_s).toFixed(0) + " km/s";
-        $("sch").textContent = f.schumann_hz == null ? "—" : Number(f.schumann_hz).toFixed(2) + " Hz";
+        // U-M3 (H-M4): Schumann actividad viva en %, no Hz muerto (NULL desde 2026-10-09).
+        $("sch").textContent = f.schumann_activity == null ? "—" : Number(f.schumann_activity).toFixed(1) + " %";
         $("kp").textContent = f.kp == null ? "—" : String(f.kp);
         $("err").hidden = true;
       } catch (e) {

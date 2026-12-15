@@ -491,21 +491,22 @@ class TestPrecursorTypes:
 
 
 class TestBlueJetDetection:
+    """Condición favorable a Blue Jet desde GOES GLM (2026-12-14)."""
 
-    def test_thunderstorm_hot(self):
-        assert detect_blue_jet(temp_c=30.0, weather_id=210) is True
+    def test_densidad_sobre_umbral(self):
+        assert detect_blue_jet(densidad_rayos_s=2.0, umbral_p99=1.5) is True
 
-    def test_thunderstorm_cold(self):
-        assert detect_blue_jet(temp_c=15.0, weather_id=210) is False
+    def test_densidad_bajo_umbral(self):
+        assert detect_blue_jet(densidad_rayos_s=1.0, umbral_p99=1.5) is False
 
-    def test_clear_sky_hot(self):
-        assert detect_blue_jet(temp_c=35.0, weather_id=800) is False
+    def test_sin_umbral_calibrado_no_dispara(self):
+        assert detect_blue_jet(densidad_rayos_s=50.0, umbral_p99=None) is False
 
-    def test_boundary_weather_id(self):
-        assert detect_blue_jet(temp_c=30.0, weather_id=200) is True
-        assert detect_blue_jet(temp_c=30.0, weather_id=232) is True
-        assert detect_blue_jet(temp_c=30.0, weather_id=199) is False
-        assert detect_blue_jet(temp_c=30.0, weather_id=233) is False
+    def test_sin_dato_no_dispara(self):
+        assert detect_blue_jet(densidad_rayos_s=None, umbral_p99=1.5) is False
+
+    def test_densidad_cero_no_dispara_aunque_umbral_sea_cero(self):
+        assert detect_blue_jet(densidad_rayos_s=0.0, umbral_p99=0.0) is False
 
 
 class TestNieblaTuleDetection:
@@ -571,21 +572,17 @@ class TestVolcanicPrecursor:
 
 
 class TestSpriteRojoDetection:
+    """Condición favorable a sprite desde energía GLM (2026-12-14)."""
 
-    def test_severe_storm_hot_low_pressure_cloudy(self):
-        assert detect_sprite_rojo(weather_id=211, temp_c=32.0, pressure_hpa=1000.0, clouds_pct=100) is True
+    def test_energia_sobre_umbral(self):
+        assert detect_sprite_rojo(energia_max_j=3e-12, umbral_p99=1e-12) is True
 
-    def test_no_thunderstorm(self):
-        assert detect_sprite_rojo(weather_id=800, temp_c=32.0, pressure_hpa=1000.0, clouds_pct=100) is False
+    def test_energia_bajo_umbral(self):
+        assert detect_sprite_rojo(energia_max_j=5e-13, umbral_p99=1e-12) is False
 
-    def test_too_cold(self):
-        assert detect_sprite_rojo(weather_id=211, temp_c=25.0, pressure_hpa=1000.0, clouds_pct=100) is False
-
-    def test_pressure_too_high(self):
-        assert detect_sprite_rojo(weather_id=211, temp_c=32.0, pressure_hpa=1010.0, clouds_pct=100) is False
-
-    def test_not_enough_clouds(self):
-        assert detect_sprite_rojo(weather_id=211, temp_c=32.0, pressure_hpa=1000.0, clouds_pct=50) is False
+    def test_sin_umbral_o_sin_dato(self):
+        assert detect_sprite_rojo(energia_max_j=3e-12, umbral_p99=None) is False
+        assert detect_sprite_rojo(energia_max_j=None, umbral_p99=1e-12) is False
 
 
 class TestHurricaneDetection:
@@ -788,16 +785,31 @@ class TestPrecursorScanner:
 
     def test_blue_jet_detection(self):
         scanner = self._make_scanner()
+        rayos = {"calibrado": True, "umbral_densidad": 1.0, "umbral_energia": 1e-11,
+                 "nodos": {0: {"densidad": 2.5, "energia_max": 1e-13, "n_archivos": 12,
+                               "lat": 19.3, "lon": -98.2}}}
+        detections = scanner.scan({}, {}, {}, rayos_data=rayos)
+        assert len(detections) == 1
+        assert detections[0].tipo == PrecursorType.BLUE_JET
+        assert detections[0].station == "nodo_0"
+        assert detections[0].values["fuente"] == "GOES GLM L2 LCFA"
+
+    def test_clima_owm_de_tormenta_ya_no_dispara_blue_jet(self):
+        # La regla OWM se retiró (2026-12-14): sin GLM no hay condición.
+        scanner = self._make_scanner()
         delta = {"atmospheric_readings": [
             {"station": "tlaxcala", "lat": 19.31, "lon": -98.24,
              "temp_c": 30.0, "weather_id": 211, "pressure_hpa": 1005.0,
              "humidity_pct": 60.0, "visibility_m": 8000},
         ]}
         detections = scanner.scan({}, {}, delta)
-        assert len(detections) == 1
-        assert detections[0].tipo == PrecursorType.BLUE_JET
-        assert detections[0].station == "tlaxcala"
-        assert detections[0].confidence >= 0.7
+        assert not [d for d in detections if d.tipo == PrecursorType.BLUE_JET]
+
+    def test_sin_calibrar_no_dispara(self):
+        scanner = self._make_scanner()
+        rayos = {"calibrado": False, "motivo": "faltan datos",
+                 "nodos": {0: {"densidad": 99.0, "energia_max": 1.0, "n_archivos": 12}}}
+        assert scanner.scan({}, {}, {}, rayos_data=rayos) == []
 
     def test_niebla_tule_detection(self):
         scanner = self._make_scanner()
@@ -1016,7 +1028,9 @@ class TestPrecursorScanner:
              "temp_c": 30.0, "weather_id": 211, "pressure_hpa": 1005.0,
              "humidity_pct": 60.0, "visibility_m": 8000},
         ]}
-        detections = scanner.scan(alfa1, beta1, delta)
+        rayos = {"calibrado": True, "umbral_densidad": 1.0, "umbral_energia": 1e-11,
+                 "nodos": {0: {"densidad": 2.5, "energia_max": 1e-13, "n_archivos": 12}}}
+        detections = scanner.scan(alfa1, beta1, delta, rayos_data=rayos)
         types = {d.tipo for d in detections}
         assert PrecursorType.TORMENTA_SOLAR in types
         assert PrecursorType.SCHUMANN in types
@@ -1032,24 +1046,19 @@ class TestScannerSpriteRojo:
 
     def test_sprite_rojo_detected(self):
         scanner = self._make_scanner()
-        delta = {"atmospheric_readings": [
-            {"station": "guerrero", "lat": 17.55, "lon": -99.50,
-             "temp_c": 33.0, "weather_id": 211, "pressure_hpa": 998.0,
-             "humidity_pct": 70.0, "visibility_m": 5000, "clouds_pct": 95},
-        ]}
-        detections = scanner.scan({}, {}, delta)
+        rayos = {"calibrado": True, "umbral_densidad": 10.0, "umbral_energia": 1e-12,
+                 "nodos": {88: {"densidad": 0.5, "energia_max": 3e-12, "n_archivos": 12}}}
+        detections = scanner.scan({}, {}, {}, rayos_data=rayos)
         sprites = [d for d in detections if d.tipo == PrecursorType.SPRITE_ROJO]
         assert len(sprites) == 1
-        assert sprites[0].station == "guerrero"
+        assert sprites[0].station == "nodo_88"
+        assert not [d for d in detections if d.tipo == PrecursorType.BLUE_JET]
 
-    def test_sprite_not_detected_clear_sky(self):
+    def test_sprite_not_detected_bajo_umbral(self):
         scanner = self._make_scanner()
-        delta = {"atmospheric_readings": [
-            {"station": "guerrero", "lat": 17.55, "lon": -99.50,
-             "temp_c": 33.0, "weather_id": 211, "pressure_hpa": 998.0,
-             "humidity_pct": 70.0, "visibility_m": 5000, "clouds_pct": 30},
-        ]}
-        detections = scanner.scan({}, {}, delta)
+        rayos = {"calibrado": True, "umbral_densidad": 10.0, "umbral_energia": 1e-12,
+                 "nodos": {88: {"densidad": 0.5, "energia_max": 5e-13, "n_archivos": 12}}}
+        detections = scanner.scan({}, {}, {}, rayos_data=rayos)
         sprites = [d for d in detections if d.tipo == PrecursorType.SPRITE_ROJO]
         assert len(sprites) == 0
 

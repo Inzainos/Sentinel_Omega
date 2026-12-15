@@ -6,9 +6,11 @@ Policy (Elán, 2026-09-03):
   1. ALWAYS send one hourly REPORT (digest). Never skip the hour because
      things look calm. Content is a concentrado of precursors, fantasma,
      muro and telemetry — not a pile of "precursores revisar" pings.
-  2. Immediate Telegram ONLY if is_unprecedented(event): no prior record
-     in the system (sin precedentes). Qualifies:
-       - cimática patrón NUEVO (frecuencia == 1)
+  2. Immediate Telegram ONLY if is_unprecedented(event). Qualifies:
+       - GRIETA / TORMENTA / CRITICO / FULGURACION_M/X: one per episode
+         (again only if it worsens or returns after 3 h) — 2026-12-15
+       - WATCHDOG (caídas y reinicios)
+       - cimática patrón NUEVO va contada en el reporte horario (2026-12-15)
        - firma never seen (TBL_FIRMAS estado='nueva' / recurrencia <= 1)
        - novel muro breach type (first time that breach kind is recorded)
        - SYSTEM_DEAD (loop died — no healthy cycle recently)
@@ -23,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sqlite3
 import time
 # `escape` con alias: varias funciones de este paquete tienen una variable
@@ -38,10 +41,20 @@ from sentinel_omega.infrastructure.messaging.alert_service import (
     FormattedMessage,
 )
 
+from sentinel_omega.infrastructure.messaging import mensajes
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_DIGEST_MINUTES = 60
 IMMEDIATE_COOLDOWN_S = int(os.environ.get("TELEGRAM_COOLDOWN_S", "1800"))
+
+# Tarjeta-imagen D-7 del digesto (GO Capitán 2026-12-05 ~13:25): un PNG por
+# digesto en `estado/tarjetas-digesto/` (o `SENTINEL_TARJETA_DIR`); se
+# conservan los últimos N. El generador vive en
+# `sentinel_omega/infrastructure/messaging/construir_tarjeta_digesto_viva.py`
+# (copia byte-idéntica del revisado por el Vigía, md5 `4faa03cc…`).
+TARJETA_DIGESTO_DIR = "tarjetas-digesto"
+TARJETA_DIGESTO_KEEP = 24
 
 # Marca del último digesto, COMPARTIDA ENTRE PROCESOS.
 #
@@ -81,8 +94,12 @@ _ALWAYS_IMMEDIATE_TYPES = frozenset(
      # rojas/amarillas de centinela (riesgo>=0.75, Bz<=-5 nT, viento>=600);
      # el anti-spam lo pone el cooldown de _send (IMMEDIATE_COOLDOWN_S),
      # no el buffer.
-     "CRITICO", "GRIETA", "TORMENTA"}
+     "CRITICO", "GRIETA", "TORMENTA",
+     # El watchdog corre en su propio proceso, que nunca manda digesto: en
+     # espera, sus avisos se perdían (7 en 14 días, medido 2026-12-15).
+     "WATCHDOG"}
 )
+EPISODIOS_FILE = "estado_episodios.json"
 
 # Routine types that never page, even if severity is rojo/amarillo.
 # They belong in the hourly concentrado.
@@ -150,7 +167,32 @@ def tormenta_kp_min() -> float:
     return v
 
 
+#: Log del túnel del experto: es quien sabe la URL VIVA de la mini app.
+LOG_TUNEL_EXPERTO = (
+    Path(__file__).resolve().parents[3]
+    / "sentinel_experto" / "logs" / "cloudflared-experto.log"
+)
+_RE_TUNEL = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
+
+
 def webapp_url() -> str:
+    """La URL viva de la mini app.
+
+    El túnel rápido cambia de URL en cada arranque y solo la escribe en su
+    log; el launcher leía `TELEGRAM_WEBAPP_URL` de su propio entorno, fijada
+    meses atrás, y el botón del digesto abría un túnel muerto (medido el
+    2026-12-15). Se lee en cada envío, de la misma fuente que
+    `experto.vigilar_url_mini_app`. Sin log o sin URL → la variable.
+    """
+    try:
+        urls = _RE_TUNEL.findall(
+            LOG_TUNEL_EXPERTO.read_text(encoding="utf-8", errors="replace"))
+        if urls:
+            return f"{urls[-1]}/mini"
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.warning("mini app: log del túnel ilegible: %s", exc)
     return (os.environ.get("TELEGRAM_WEBAPP_URL") or "").strip()
 
 
@@ -174,7 +216,9 @@ def webapp_reply_markup() -> Optional[Dict[str, Any]]:
     return {
         "inline_keyboard": [
             [{"text": "📊 Abrir panel Sentinel", "web_app": {"url": url}}],
-            [{"text": "🤖 Modelos ONNX", "web_app": {"url": url + "/models"}}]
+            # «/mini/models» no existe en la web del experto (404): la
+            # misma página, abierta en la tarjeta de los bots.
+            [{"text": "🤖 Qué dice cada bot", "web_app": {"url": url + "?ver=bots"}}]
         ]
     }
 
@@ -491,6 +535,7 @@ class ConsensoVigilante:
         self.last_digest_ts: float = self._load_last_digest_ts()
         self.dispatched: List[DispatchRecord] = []
         self._immediate_last: Dict[str, float] = {}
+        self._episodios: Dict[str, Any] = {}
         # P2 2026-11-10: el cooldown se LEE del disco (ver IMMEDIATE_STATE_FILE);
         # sin esto cada reinicio creía que nunca se había paginado ese tipo.
         self._load_immediate_last()
@@ -513,8 +558,20 @@ class ConsensoVigilante:
         """
         extra = dict(extra or {})
         unprecedented = self.is_unprecedented(msg, extra=extra, conn=conn)
+        episodio = unprecedented and extra.get("valor_episodio") is not None
+        if episodio:
+            # Un aviso por episodio (2026-12-15): el mismo GRIETA salía cada
+            # 30 min mientras duraba. La repetición va al reporte horario.
+            estado = self._leer_episodios()
+            avisar = mensajes.toca_avisar(
+                estado, msg.alert_type, float(extra["valor_episodio"]), self._now())
+            if not avisar:
+                self._guardar_episodios(estado)
+                unprecedented = False
         if unprecedented:
             rec = self._dispatch_immediate(msg, extra=extra)
+            if episodio and rec.sent:
+                self._guardar_episodios(estado)
             return {
                 "action": "immediate",
                 "alert_type": msg.alert_type,
@@ -637,6 +694,22 @@ class ConsensoVigilante:
         if self.dry_run or not self.db_path:
             return None
         return Path(self.db_path).parent / IMMEDIATE_STATE_FILE
+
+    def _leer_episodios(self) -> Dict[str, Any]:
+        ruta = self._immediate_state_path()
+        if ruta is None:
+            return dict(self._episodios)
+        return mensajes._leer_estado(ruta.with_name(EPISODIOS_FILE)) or {}
+
+    def _guardar_episodios(self, estado: Dict[str, Any]) -> None:
+        self._episodios = estado
+        ruta = self._immediate_state_path()
+        if ruta is None:
+            return
+        try:
+            mensajes._guardar_estado(ruta.with_name(EPISODIOS_FILE), estado)
+        except OSError as exc:
+            logger.warning("no se pudo guardar el estado de episodios: %s", exc)
 
     def _load_immediate_last(self) -> None:
         """Carga el cooldown desde disco a `self._immediate_last`.
@@ -768,6 +841,12 @@ class ConsensoVigilante:
         marca compartida sigue siendo la única fuente de verdad — sólo
         cambia cada cuánto se considera vencida.
         """
+        # Otro proceso (las rutinas de cada 15 min) o un corte de 6 h pudo
+        # mandar el de esta hora: la marca en disco manda sobre la memoria.
+        self.last_digest_ts = max(self.last_digest_ts, self._load_last_digest_ts())
+        if self._corte_pendiente():
+            logger.info("CONSENSO: toca corte; sustituye al reporte de esta hora")
+            return None
         tormenta = self._tormenta_activa()
         due_min = self._digest_minutes
         if tormenta and tormenta.get("activa") and self._digest_minutes_tormenta < due_min:
@@ -785,6 +864,21 @@ class ConsensoVigilante:
                 "declarados en TG_DIGEST_MINUTES", faltan, due_min)
             return None
         return self.flush_digest(force=True, snapshot=snapshot, tormenta=tormenta)
+
+    def _corte_pendiente(self) -> bool:
+        if not self.db_path or not os.path.exists(self.db_path):
+            return False
+        from sentinel_omega.infrastructure.messaging.plantillas_concilio import corte_debido
+        return corte_debido(self.db_path) is not None
+
+    def marcar_corte(self) -> List[BufferedAlert]:
+        """Salió un corte: cuenta como el reporte de la hora y vacía la espera."""
+        drained = list(self.buffer)
+        self.buffer.clear()
+        self.last_digest_ts = self._now()
+        if not self.dry_run:
+            self._persist_last_digest_ts(self.last_digest_ts)
+        return drained
 
     def flush_digest(
         self,
@@ -836,6 +930,14 @@ class ConsensoVigilante:
         # callarse una hora; y un `dry_run` no toca el estado de producción.
         if rec.sent and not self.dry_run:
             self._persist_last_digest_ts(rec.ts)
+        # Tarjeta-imagen D-7 (GO Capitán 2026-12-05 ~13:25): la foto va
+        # DESPUÉS del texto, solo si el texto salió y no es dry_run.
+        # El fallo de la foto nunca cambia rec.sent ni dispara reintento.
+        # Apagada por defecto desde el 2026-12-15: repetía el texto y doblaba
+        # las notificaciones. `TG_TARJETA_HORARIA=1` la devuelve.
+        if (rec.sent and not self.dry_run
+                and os.environ.get("TG_TARJETA_HORARIA", "").strip() == "1"):
+            self._enviar_tarjeta_digesto(snap, rec, tormenta=tormenta)
         self.dispatched.append(rec)
         logger.info(
             "CONSENSO digest horario (%s, buffered=%d, dry_run=%s)",
@@ -844,6 +946,137 @@ class ConsensoVigilante:
             self.dry_run,
         )
         return rec
+
+    # ------------------------------------------------------------------ #
+    # Tarjeta-imagen D-7 del digesto (GO Capitán 2026-12-05 ~13:25)
+    # ------------------------------------------------------------------ #
+
+    def _enviar_tarjeta_digesto(
+        self,
+        snap: Dict[str, Any],
+        rec: "DispatchRecord",
+        tormenta: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        """Genera la tarjeta-imagen del digesto y la envía por Telegram.
+
+        Best-effort: cualquier fallo se registra en log y el digesto queda
+        solo con texto. Nunca cambia `rec.sent`, nunca dispara reintento y
+        nunca levanta (todo fallo vuelve False). Solo se llama desde
+        `flush_digest` cuando el texto ya salió (`rec.sent` True) y no es
+        `dry_run` (el digesto de pruebas no tiene efectos laterales).
+        """
+        try:
+            from sentinel_omega.infrastructure.messaging.construir_tarjeta_digesto_viva import (
+                build_tarjeta,
+            )
+        except Exception as exc:
+            logger.error("CONSENSO tarjeta digesto: no se pudo importar el generador: %s", exc)
+            return False
+        try:
+            # 1. Snapshot de la tarjeta: el mismo snap + contexto de flush_digest.
+            card = dict(snap)
+            _sig = card.get("significado")
+            if _sig is None and card.get("fantasma") is not None:
+                # Fallback (el camino normal ya lo puso _build_digest): el
+                # significado sigue al nivel (F-DIG-1), primera cláusula.
+                _sig = _SIGNIFICADO_FANTASMA_POR_NIVEL.get(
+                    str(card.get("nivel")).strip().upper(), "calma relativa"
+                )
+            card["significado"] = (
+                str(_sig).split("—")[0].strip() if _sig is not None else None
+            )
+            # fecha/hora del digesto (rec.ts es epoch; MX = UTC-6, sin DST).
+            try:
+                _dt_mx = datetime.fromtimestamp(
+                    float(rec.ts) - 6 * 3600, tz=timezone.utc
+                )
+                fecha_hora = _dt_mx.strftime("%Y-%m-%d %H:%M CST")
+                _sello = _dt_mx.strftime("%Y-%m-%d-%H-%M")
+            except Exception:
+                fecha_hora = ""
+                _sello = time.strftime(
+                    "%Y-%m-%d-%H-%M", time.gmtime(time.time() - 6 * 3600)
+                )
+            card["fecha_hora"] = fecha_hora
+            _tor = tormenta if tormenta is not None else snap.get("tormenta")
+            # F-DIG-5: _tormenta_activa() devuelve un DICT ({"activa": bool, ...});
+            # un dict no vacío siempre es True — leer .get("activa") (como la
+            # cadencia :781 y el banner :1406). Acepta bool/None por compatibilidad.
+            _tormenta_activa = (
+                bool(_tor.get("activa")) if isinstance(_tor, dict) else bool(_tor)
+            )
+            card["tormenta"] = _tormenta_activa
+            # 2. PNG en estado/tarjetas-digesto/ (o SENTINEL_TARJETA_DIR).
+            _dir_env = os.environ.get("SENTINEL_TARJETA_DIR")
+            if _dir_env:
+                png_dir = Path(_dir_env)
+            else:
+                png_dir = (
+                    Path(__file__).resolve().parents[3]
+                    / "estado"
+                    / TARJETA_DIGESTO_DIR
+                )
+            png_dir.mkdir(parents=True, exist_ok=True)
+            png_path = png_dir / f"tarjeta-digesto-{_sello}.png"
+            # 3. Generar (cero acceso nuevo a la DB: todo viene de snap).
+            try:
+                ruta_png = build_tarjeta(card, str(png_path))
+            except Exception as exc:
+                logger.error("CONSENSO tarjeta digesto: no se pudo generar el PNG: %s", exc)
+                return False
+            # 4. Caption corto: el encabezado de la tarjeta (<1000 caracteres).
+            caption = "SENTINEL OMEGA — REPORTE HORARIO"
+            if fecha_hora:
+                caption += f" · {fecha_hora}"
+            if card.get("ciclo") is not None:
+                caption += f" · ciclo {card['ciclo']}"
+            if _tormenta_activa:
+                caption += " · TORMENTA"
+            # 5. Enviar (send_photo es dry-run aware; aquí dry_run ya es False).
+            try:
+                from sentinel_omega.infrastructure.api.telegram import send_photo
+
+                ok = bool(send_photo(str(ruta_png), caption=caption))
+            except Exception as exc:
+                try:
+                    from sentinel_omega.infrastructure.api.telegram import sin_token
+
+                    exc = sin_token(exc)
+                except Exception:
+                    pass
+                logger.error("CONSENSO tarjeta digesto: envío falló: %s", exc)
+                return False
+            if not ok:
+                logger.warning("CONSENSO tarjeta digesto: send_photo devolvió False")
+                return False
+            logger.info("CONSENSO tarjeta digesto enviada: %s", ruta_png)
+            # 6. Conservar solo los últimos N PNGs.
+            self._podar_tarjetas_digesto(png_dir)
+            return True
+        except Exception as exc:
+            logger.error("CONSENSO tarjeta digesto: fallo inesperado: %s", exc)
+            return False
+
+    def _podar_tarjetas_digesto(self, png_dir: Path) -> None:
+        """Conserva solo los últimos TARJETA_DIGESTO_KEEP PNGs (best-effort)."""
+        try:
+            pngs = sorted(
+                png_dir.glob("tarjeta-digesto-*.png"),
+                key=lambda p: p.stat().st_mtime,
+            )
+            borrados = 0
+            for viejo in pngs[: -TARJETA_DIGESTO_KEEP]:
+                try:
+                    viejo.unlink()
+                    borrados += 1
+                except Exception:
+                    pass
+            if borrados:
+                logger.debug(
+                    "CONSENSO tarjeta digesto: podados %d PNGs viejos", borrados
+                )
+        except Exception:
+            pass
 
     def pending_count(self) -> int:
         return len(self.buffer)
@@ -1021,276 +1254,61 @@ class ConsensoVigilante:
         drained: Sequence[BufferedAlert],
         tormenta: Optional[Dict[str, Any]] = None,
     ) -> tuple[str, str]:
+        """Un mensaje corto por hora (rediseño 2026-12-15, ver `mensajes`)."""
         fantasma = snap.get("fantasma")
+        nivel = snap.get("nivel") or snap.get("nivel_riesgo") or _nivel_from_fantasma(fantasma)
+        # La tarjeta-imagen toma de aquí el significado (forma corta).
+        snap["significado"] = (
+            None if fantasma is None
+            else _SIGNIFICADO_FANTASMA_POR_NIVEL.get(
+                str(nivel).strip().upper(), "calma relativa").split("—")[0].strip())
+        app = snap.get("app") or mensajes.app_minima(snap)
         # El banner de tormenta llega por argumento (maybe_flush midió la
         # cadencia) o por el snapshot (llamadas directas). None = sin modo.
         tormenta = tormenta if tormenta is not None else snap.get("tormenta")
-        nivel = snap.get("nivel") or snap.get("nivel_riesgo") or _nivel_from_fantasma(fantasma)
-        muro_n = snap.get("muro_n")
-        # H-MURO 2026-11-13 (D11): son 4 muros, no 5. El financiero se
-        # retiró el 2026-11-12 (MURO_VERSION = "2.0" en
-        # core/precursor/muro_cinco_eventos.py; total_walls = 4). El
-        # snapshot nunca trae `muro_den` (_load_snapshot solo fija
-        # muro_n/muro_breach), así que el default era el valor que
-        # salía en el digesto. El front (total=5) y la exposición
-        # total_walls en api.py son del grupo M7 / trabajo de front,
-        # no de este parche.
-        muro_den = snap.get("muro_den") or 4
-        muro_breach = bool(snap.get("muro_breach"))
-        loop_alive = snap.get("loop_alive")
-        if loop_alive is None:
-            age_min = snap.get("ciclo_age_min")
-            loop_alive = age_min is None or float(age_min) < 20
-        telemetry = snap.get("telemetry") or {}
-        precursores = list(snap.get("precursores") or [])
-
-        # Merge buffered precursor names into top list (unique, keep order).
-        seen = {str(p.get("tipo") or p.get("display_name") or "") for p in precursores}
-        for item in drained:
-            name = item.extra.get("display_name") or item.extra.get("tipo")
-            if not name:
-                subj = (item.msg.subject or "").replace("[SENTINEL]", "")
-                for prefix in ("PRECURSOR", "CONSENSO", "CONSENSUS"):
-                    subj = subj.replace(prefix, "")
-                name = subj.split("—")[0].split("-")[0].strip()
-            if not name:
-                name = item.msg.alert_type
-            if name and name not in seen:
-                seen.add(str(name))
-                precursores.append(
-                    {
-                        "tipo": name,
-                        "display_name": item.extra.get("display_name") or name,
-                        "conf": item.extra.get("conf") or item.extra.get("confidence"),
-                        "zona": item.extra.get("zona") or item.extra.get("lugar") or "",
-                        "lugar": item.extra.get("lugar") or item.extra.get("zona") or "",
-                        "lag_horas": item.extra.get("lag_horas"),
-                        "detalle": item.extra.get("detalle") or "",
-                        "id_nodo": item.extra.get("id_nodo"),
-                        "nodo_nombre": item.extra.get("nodo_nombre"),
-                        "lat": item.extra.get("lat"),
-                        "lon": item.extra.get("lon"),
-                    }
-                )
-
-        if fantasma is None:
-            fant_line = "Fantasma: <code>n/d</code> — índice de estrés geofísico (Bz² + viento solar + Schumann). Sin lectura en esta hora."
-        else:
-            try:
-                fv = float(fantasma)
-            except (TypeError, ValueError):
-                fv = 0.0
-            meaning = (
-                "calma relativa"
-                if fv < 3
-                else "actividad elevada — vigilar, no es un sismo"
-                if fv < 6
-                else "estrés alto — el índice subió; no es un pronóstico de sismo ni de epicentro"
-            )
-            fant_line = (
-                f"👻 <b>Fantasma:</b> <code>{fv:.1f}</code> "
-                f"(nivel {nivel or 'n/d'}) — {meaning}."
-            )
-
-        if muro_n is None:
-            muro_line = "🧱 <b>Muro:</b> <code>n/d</code>/4 — cuatro muros de precursores (geofísico, atmosférico, oceánico, solar/geomagnético)."
-        else:
-            try:
-                mn = int(muro_n)
-            except (TypeError, ValueError):
-                mn = 0
-            muro_txt = (
-                f"rotos {mn}/{muro_den}" if muro_breach or mn > 0 else f"{mn}/{muro_den} activos"
-            )
-            muro_line = (
-                f"🧱 <b>Muro:</b> <code>{muro_txt}</code> — cuántas de las 4 barreras "
-                f"de precursores están encendidas. No significa que 'va a temblar'."
-            )
-
-        tel_bits = []
-        bz = telemetry.get("bz_nT") or telemetry.get("bz")
-        wind = telemetry.get("viento_km_s") or telemetry.get("wind")
-        kp = telemetry.get("kp")
-        if bz is not None:
-            try:
-                tel_bits.append(f"Bz {float(bz):.1f} nT (campo magnético; negativo = grieta)")
-            except (TypeError, ValueError):
-                tel_bits.append(f"Bz {bz}")
-        if wind is not None:
-            try:
-                tel_bits.append(f"viento solar {float(wind):.0f} km/s")
-            except (TypeError, ValueError):
-                tel_bits.append(f"viento {wind}")
-        # Schumann: la FRECUENCIA no se mide desde el retiro del 2026-10-09
-        # (la «fórmula» 7,83+act×0,02 era un derivado con nombre de sensor).
-        # Lo que el digesto reporta es la ACTIVIDAD, que sí es medida.
-        sch_hz = telemetry.get("schumann_hz") or telemetry.get("schumann")
-        sch_act = telemetry.get("schumann_activity")
-        if sch_act is not None:
-            try:
-                tel_bits.append(
-                    f"Schumann: actividad {float(sch_act):.1f} % "
-                    "(intensidad; frecuencia sin medir)")
-            except (TypeError, ValueError):
-                tel_bits.append(f"Schumann: actividad {sch_act} %")
-        elif sch_hz is not None:
-            # Forma histórica: si algún día una fuente mide Hz de verdad,
-            # vuelve a reportarse sola.
-            try:
-                tel_bits.append(f"Schumann {float(sch_hz):.2f} Hz (latido de la Tierra)")
-            except (TypeError, ValueError):
-                tel_bits.append(f"Schumann {sch_hz}")
-        if kp is not None:
-            # Formato propio: sin él el digesto salía con «Kp 1.6564245810...»
-            # --- 15 decimales de ruido flotante en lo que lee el operador.
-            try:
-                tel_bits.append(f"Kp {float(kp):.1f} (tormenta geomagnética 0–9)")
-            except (TypeError, ValueError):
-                tel_bits.append(f"Kp {kp} (tormenta geomagnética 0–9)")
-        # GOES X-ray (alfa2): clase física NOAA; solo muestra si hay fulguración ≥ C
-        fx = self._flare_reciente()
-        if fx is not None and fx >= 1e-6:
-            try:
-                clase = "X" if fx >= 1e-4 else "M" if fx >= 1e-5 else "C"
-                tel_bits.append(f"fulguración GOES clase {clase} (máx {fx:.1e} W/m² · 24 h)")
-            except (TypeError, ValueError):
-                pass
-        tel_line = (
-            "🛰 <b>Telemetría:</b> " + " · ".join(tel_bits)
-            if tel_bits
-            else "🛰 <b>Telemetría:</b> sin one-liners en esta hora (APIs en silencio o ciclo sin datos)."
-        )
-
-        if precursores:
-            # Formato canónico de sitio + COUNTDOWN del lag (2026-10-20):
-            # «Tonga-Kermadec (Nodo 26 · -20.0, 175.0) · faltan ~108 h»,
-            # anclado a la primera detección continua de esa señal.
-            from sentinel_omega.core.nodos import (
-                formato_lag,
-                lag_restante_h as lag_restante_db,
-            )
-            conn_ro = None
-            try:
-                if self.db_path and os.path.exists(self.db_path):
-                    conn_ro = sqlite3.connect(
-                        f"file:{self.db_path}?mode=ro", uri=True, timeout=5.0)
-            except sqlite3.Error:
-                conn_ro = None
-
-            def _lag_linea(row) -> str:
-                lag_s = ""
-                vh = row.get("lag_horas")
-                if vh and conn_ro is not None:
-                    try:
-                        rest, _ = lag_restante_db(
-                            conn_ro,
-                            ventana_tipica_h=float(vh),
-                            ahora_ts=time.time(),
-                            id_nodo=row.get("id_nodo"),
-                            event_class=str(row.get("event_class") or ""),
-                        )
-                        if rest is not None:
-                            lag_s = f" · lag {formato_lag(rest)}"
-                    except Exception:  # noqa: BLE001 — el digesto sale igual
-                        pass
-                elif vh:
-                    lag_s = f" · lag típica {formato_lag(float(vh))}"
-                return lag_s
-
-            prec_lines = ["📡 <b>Precursores (detalle):</b>"]
-            for row in precursores[:8]:
-                tipo = row.get("display_name") or row.get("tipo") or "?"
-                conf = row.get("conf") or row.get("confidence") or row.get("value")
-                conf_s = ""
-                if conf is not None:
-                    try:
-                        cf = float(conf)
-                        conf_s = ("%.0f%%" % (cf * 100)) if cf <= 1.5 else ("%.1f" % cf)
-                    except (TypeError, ValueError):
-                        conf_s = str(conf)
-                lugar = row.get("lugar") or row.get("zona") or ""
-                lag_s = _lag_linea(row)
-                det = row.get("detalle") or ""
-                line = "  · <b>%s</b>" % tipo
-                if conf_s:
-                    line += " · conf <code>%s</code>" % conf_s
-                if lugar:
-                    from sentinel_omega.core.nodos import sitio_nodo
-                    line += "\n     📍 " + sitio_nodo(
-                        lugar, row.get("id_nodo"),
-                        row.get("lat"), row.get("lon"))
-                if lag_s:
-                    line += lag_s
-                if det:
-                    line += chr(10) + "     📋 " + str(det)
-                prec_lines.append(line)
-            prec_block = chr(10).join(prec_lines)
-            if conn_ro is not None:
-                conn_ro.close()
-        else:
-            prec_block = "📡 <b>Precursores:</b> ninguno nuevo esta hora — el sistema igual sigue midiendo."
-
-        alive_txt = (
-            "💓 Loop <b>vivo</b> — el ciclo del Padre corrió."
-            if loop_alive
-            else "💀 Loop <b>sin pulso reciente</b> — si ves esto en el digest y no llegó un aviso inmediato, revisa launcher."
-        )
-
-        n_buf = len(drained)
-        buf_note = (
-            f"Se agruparon <code>{n_buf}</code> avisos rutinarios (precursores / firmas ya vistas) en este reporte."
-            if n_buf
-            else "Hora calma: no hubo avisos rutinarios que agrupar. El reporte sale igual."
-        )
-
-        url = webapp_url()
-        if url.lower().startswith("https://"):
-            dash = f"🔗 <b>Mini App:</b> {url}"
-        else:
-            dash = (
-                "🔗 Mini App: configura <code>TELEGRAM_WEBAPP_URL</code> "
-                "(HTTPS público del dashboard /mini). Este bot no abre túneles."
-            )
-
-        model_status = get_model_status(self.db_path)
-        vara = get_vara_juez(self.db_path)
-
-        # Banner del modo tormenta: va ARRIBA de todo — es el estado operativo
-        # del sistema, lo primero que el operador debe ver.
         tormenta_line = ""
-        tormenta_txt = ""
         if tormenta and tormenta.get("activa"):
-            kp_mx = tormenta.get("kp_max")
-            kp_s = f"{float(kp_mx):.1f}" if kp_mx is not None else "n/d"
+            kp = tormenta.get("kp_max")
             tormenta_line = (
-                f"🌀 <b>MODO TORMENTA ACTIVA</b> — Kp máx <code>{kp_s}</code> "
-                f"(≥ {tormenta.get('kp_min_umbral', 5.0):.0f}) en las últimas "
-                f"{TORMENTA_VENTANA_H} h. Reporte acelerado: cada "
-                f"<code>{self._digest_minutes_tormenta}</code> min.\n\n"
-            )
-            tormenta_txt = " · TORMENTA"
+                f"🌀 <b>MODO TORMENTA ACTIVA</b>: Kp máximo "
+                f"{f'{float(kp):.1f}' if kp is not None else 'sin dato'} en las últimas "
+                f"{TORMENTA_VENTANA_H} h. Reporte cada {self._digest_minutes_tormenta} min "
+                f"mientras dure.")
+        edad = snap.get("ciclo_age_min")
+        vivo = snap.get("loop_alive")
+        if vivo is None:
+            vivo = edad is None or float(edad) < 120
+        detenido = "" if vivo else (
+            "💀 <b>Sentinel dejó de medir"
+            + (f" hace {float(edad):.0f} min" if edad is not None else "")
+            + "</b>. Lo de abajo es lo último que leyó.")
 
-        html = (
-            f"<b>SENTINEL OMEGA — REPORTE HORARIO</b>\n"
-            f"<i>{_now_utc_str()} · {_mx_str()}</i>\n\n"
-            f"{tormenta_line}"
-            f"{fant_line}\n"
-            f"{muro_line}\n"
-            f"{tel_line}\n"
-            f"{prec_block}\n"
-            f"{alive_txt}\n\n"
-            f"{vara}\n\n"
-            f"{model_status}\n\n"
-            f"{buf_note}\n"
-            f"{dash}\n\n"
-            f"<i>Esto no es un pronóstico de sismo ni de epicentro. "
-            f"Es el concentrado de lo que midió el Padre en la última hora.</i>"
-        )
+        ahora = self._now()
+        desde = self.last_digest_ts
+        if not 0 < ahora - desde <= 86400:
+            desde = ahora - 3600.0
+        novedades: Optional[List[str]] = None
+        if self.db_path and os.path.exists(self.db_path):
+            try:
+                conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, timeout=5.0)
+                try:
+                    novedades = mensajes.novedades_hora(conn, desde, ahora)
+                finally:
+                    conn.close()
+            except (sqlite3.Error, ValueError, TypeError) as exc:
+                logger.warning("digesto: no se leyeron las novedades: %s", exc)
+        avisos = mensajes.resumen_avisos(
+            [(d.msg.alert_type, d.extra, d.msg.subject) for d in drained],
+            ya_dicho="\n".join(novedades or []))
+        html = mensajes.texto_hora(
+            app, novedades, ahora=ahora, avisos=avisos, tormenta=tormenta_line,
+            detenido=detenido, url=webapp_url())
         fv_s = f"{float(fantasma):.1f}" if fantasma is not None else "n/d"
+        muro_n = snap.get("muro_n")
         subject = (
-            f"[SENTINEL] REPORTE HORARIO Fantasma {fv_s} muro {muro_n or 'n'}/{muro_den}"
-            f"{tormenta_txt}"
-        )
+            f"[SENTINEL] REPORTE HORARIO índice {fv_s} "
+            f"muros {muro_n if muro_n is not None else 'n/d'}/{snap.get('muro_den') or 4}"
+            f"{' · TORMENTA' if tormenta_line else ''}")
         return html, subject
 
     def _load_snapshot(self) -> Dict[str, Any]:
@@ -1344,7 +1362,8 @@ class ConsensoVigilante:
                     snap["telemetry"] = tel
             try:
                 mrow = conn.execute(
-                    "SELECT walls_active, muro_breach, risk_label "
+                    "SELECT walls_active, muro_breach, risk_label, "
+                    "wall_geofisico, wall_solar, wall_oceanico, wall_atmosferico "
                     "FROM TBL_MURO_EVENTOS ORDER BY timestamp DESC LIMIT 1"
                 ).fetchone()
             except Exception:
@@ -1362,9 +1381,53 @@ class ConsensoVigilante:
                         mrow["muro_walls_active"] if "muro_walls_active" in keys else None
                     )
                     snap["muro_breach"] = bool(mrow["muro_breach"]) if "muro_breach" in keys else False
+                    # D-7 opción (a) EXTENDER (GO Capitán 2026-12-05 ~13:25):
+                    # estado por pared, del mismo renglón y la misma query.
+                    # NULL por pared = sin dato (nunca "inactivo"); si las
+                    # columnas no existen, todo el dict es None ("sin dato").
+                    _cols_pared = (
+                        ("wall_geofisico", "Geofísico"),
+                        ("wall_solar", "Solar"),
+                        ("wall_oceanico", "Oceánico"),
+                        ("wall_atmosferico", "Atmosférico"),
+                    )
+                    if all(c in keys for c, _ in _cols_pared):
+                        snap["muro_paredes"] = {
+                            _nombre: (None if mrow[_col] is None else bool(mrow[_col]))
+                            for _col, _nombre in _cols_pared
+                        }
+                    else:
+                        snap["muro_paredes"] = None
                 else:
                     snap["muro_n"] = mrow[0]
                     snap["muro_breach"] = bool(mrow[1]) if len(mrow) > 1 else False
+                    # Índices 3-6 del SELECT extendido (el fallback de
+                    # TBL_CICLOS solo trae 2 columnas → sin dato).
+                    if len(mrow) > 6:
+                        snap["muro_paredes"] = {
+                            "Geofísico": None if mrow[3] is None else bool(mrow[3]),
+                            "Solar": None if mrow[4] is None else bool(mrow[4]),
+                            "Oceánico": None if mrow[5] is None else bool(mrow[5]),
+                            "Atmosférico": None if mrow[6] is None else bool(mrow[6]),
+                        }
+                    else:
+                        snap["muro_paredes"] = None
+            # ciclo (para la tarjeta D-7): el id del último ciclo en
+            # TBL_CICLOS es el número de ciclo del launcher (30188 a las
+            # 12:16, 30202 a las 13:23; ver AGENTS.md, verificación tras
+            # cada ciclo). Si no se puede leer, None (la tarjeta y el
+            # caption lo omiten, nunca inventan un número).
+            try:
+                _crow_ciclo = conn.execute(
+                    "SELECT MAX(id) FROM TBL_CICLOS"
+                ).fetchone()
+                snap["ciclo"] = (
+                    int(_crow_ciclo[0])
+                    if _crow_ciclo and _crow_ciclo[0] is not None
+                    else None
+                )
+            except Exception:
+                snap["ciclo"] = None
             try:
                 crow = conn.execute(
                     "SELECT ts FROM tbl_salud_sistema ORDER BY ts DESC LIMIT 1"
@@ -1385,7 +1448,7 @@ class ConsensoVigilante:
                             age_min = None
                     if age_min is not None:
                         snap["ciclo_age_min"] = age_min
-                        snap["loop_alive"] = age_min < 20
+                        snap["loop_alive"] = age_min < 120
             except Exception:
                 pass
             try:
@@ -1441,6 +1504,12 @@ class ConsensoVigilante:
                     ]
                 except Exception:
                     pass
+            try:
+                from sentinel_omega.infrastructure.messaging.plantillas_concilio import (
+                    snapshot_miniapp)
+                snap["app"] = snapshot_miniapp(conn)
+            except Exception as exc:  # noqa: BLE001 — sale el reporte básico
+                logger.warning("digesto: sin snapshot de la mini app: %s", exc)
         except Exception as exc:
             logger.debug("digest snapshot DB failed: %s", exc)
         finally:
@@ -1458,7 +1527,20 @@ class ConsensoVigilante:
     def _dispatch_immediate(
         self, msg: FormattedMessage, extra: Dict[str, Any]
     ) -> DispatchRecord:
-        html = AlertTemplates.sin_precedente(msg)
+        # «Sin precedentes» solo en lo que de verdad no tenía registro: un
+        # Bz bajo o un reinicio sí lo tienen.
+        tipo, cooldown = msg.alert_type, IMMEDIATE_COOLDOWN_S
+        if (tipo or "").upper() not in _ALWAYS_IMMEDIATE_TYPES:
+            html = AlertTemplates.sin_precedente(msg)
+        elif tipo == "WATCHDOG":
+            asunto = re.sub(r"^\[\w+\]\s*(Watchdog\s+)?", "", msg.subject or "")
+            html = f"🛠 <b>{_esc(asunto)}</b>\n{msg.html}"
+            tipo = f"WATCHDOG {asunto}"      # cada falla con su propio enfriamiento
+        else:
+            html = msg.html
+        if extra.get("valor_episodio") is not None:
+            cooldown = 1                     # ya lo filtró el episodio
+        html += mensajes.pie_panel(webapp_url())
         markup = webapp_reply_markup()
         rec = DispatchRecord(
             kind="immediate",
@@ -1471,8 +1553,8 @@ class ConsensoVigilante:
         )
         rec.sent = self._send(
             html,
-            msg.alert_type,
-            cooldown=IMMEDIATE_COOLDOWN_S,
+            tipo,
+            cooldown=cooldown,
             reply_markup=markup,
         )
         self.dispatched.append(rec)
@@ -1542,6 +1624,21 @@ def reset_vigilante() -> None:
     """Tests only."""
     global _VIGILANTE
     _VIGILANTE = None
+
+
+# F-DIG-1 (2026-12-05): significado del Fantasma por `nivel` ya clasificado.
+# El `nivel` llega como nivel_riesgo (LOW/MODERATE/HIGH/CRITICAL) o como el
+# fallback de _nivel_from_fantasma (bajo/medio/alto). CRITICAL comparte el
+# significado de HIGH: no hay una cuarta cadena de significado.
+_SIGNIFICADO_FANTASMA_POR_NIVEL = {
+    "LOW": "calma relativa",
+    "BAJO": "calma relativa",
+    "MODERATE": "actividad elevada — vigilar, no es un sismo",
+    "MEDIO": "actividad elevada — vigilar, no es un sismo",
+    "HIGH": "estrés alto — el índice subió; no es un pronóstico de sismo ni de epicentro",
+    "ALTO": "estrés alto — el índice subió; no es un pronóstico de sismo ni de epicentro",
+    "CRITICAL": "estrés alto — el índice subió; no es un pronóstico de sismo ni de epicentro",
+}
 
 
 def _nivel_from_fantasma(fantasma: Any) -> str:

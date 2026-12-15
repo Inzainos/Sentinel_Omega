@@ -16,11 +16,14 @@ StartLimitBurst=5
 [Service]
 Type=simple
 WorkingDirectory=/home/deamon/Sentinel_Omega
+Environment=SENTINEL_DATA_DIR=/home/deamon/Sentinel_Omega/sentinel_omega/data
 EnvironmentFile=/home/deamon/.env.deamon
 ExecStartPre=/bin/rm -f /home/deamon/Sentinel_Omega/sentinel_omega/data/sentinel_omega.pid
 ExecStart=/home/deamon/.venv_unified/bin/python sentinel_omega/launcher.py
 Restart=always
 RestartSec=10
+# 75 = entrenamiento sin terminar (core/marca_entrenamiento.py): no reintentar.
+RestartPreventExitStatus=75
 
 [Install]
 WantedBy=default.target

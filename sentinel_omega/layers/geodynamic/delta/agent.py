@@ -25,6 +25,7 @@ Honestidad de rol (v2.5.1):
 """
 
 import numpy as np
+import math
 from typing import Any, Dict, Optional
 
 import logging
@@ -62,6 +63,9 @@ class DeltaAgent(BaseAgent):
         self._yield_spread: Optional[float] = None
         self._sector_values: Dict[str, float] = {}
         self._crypto_ratios: Dict[str, float] = {}
+        # P1 / H06 opción A (GO del Capitán 2026-12-14): composite del Delta
+        # enriquecido (`delta_composite_score` del pipeline). None = no medido.
+        self._composite: Optional[float] = None
 
     def ingest(self, data: Dict[str, Any]) -> None:
         # Sin respaldos fabricados (2026-09-26, auditoría). Los cuatro valores
@@ -76,6 +80,12 @@ class DeltaAgent(BaseAgent):
         self._yield_spread = valor_medido(data, "yield_spread")
         self._sector_values = data.get("sector_market_caps", {})
         self._crypto_ratios = data.get("crypto_ratios", {})
+        _c = valor_medido(data, "delta_composite_score")
+        try:
+            _c = float(_c) if _c is not None else None
+        except (TypeError, ValueError):
+            _c = None
+        self._composite = _c if _c is not None and math.isfinite(_c) else None
         self._ingested = True
         self.logger.info(
             f"Delta: FGI={_n(self._fear_greed, 0)}, VIX={_n(self._vix, 1)}, "
@@ -164,6 +174,7 @@ class DeltaAgent(BaseAgent):
             "market_fear_score": fear_score,
             "crypto_b": crypto_topo.get("b", 0.0),
             "sector_concentration": sector_topo.get("concentration", 0.0),
+            "delta_composite": self._composite,
         }
 
         # Diagnóstico: delta emitió NEUTRAL en 1.815 ciclos seguidos. Registra
@@ -214,7 +225,7 @@ class DeltaAgent(BaseAgent):
             # valiendo más que el WATCH moderado de abajo, y esa diferencia es
             # información que el Padre usa.
             return self.emit_signal(
-                SignalType.WATCH, min(0.5 + combined * 0.3, 0.8),
+                SignalType.WATCH, self._modular_opcion_a(min(0.5 + combined * 0.3, 0.8), signal_data),
                 data=signal_data,
                 reasoning=(
                     f"Financial stress (contexto, techo WATCH): "
@@ -224,7 +235,7 @@ class DeltaAgent(BaseAgent):
 
         if combined > 0.35:
             return self.emit_signal(
-                SignalType.WATCH, 0.4 + combined * 0.2,
+                SignalType.WATCH, self._modular_opcion_a(0.4 + combined * 0.2, signal_data),
                 data=signal_data,
                 reasoning=f"Moderate financial anomaly (score={combined:.2f})",
             )
@@ -246,6 +257,22 @@ class DeltaAgent(BaseAgent):
             data=signal_data,
             reasoning="Financial markets within normal bounds",
         )
+
+    def _modular_opcion_a(self, conf_regla: float, signal_data: Dict[str, Any]) -> float:
+        """P1 / H06 opción A: el composite enriquecido modula la confianza del
+        WATCH — conf′ = conf_regla × composite (definición M1 del estudio
+        `docs/ESTUDIO_SATURA_H06_2026-11-26.md` §2.2). El voto (WATCH) y el
+        techo NO cambian; la fuerza (moderado/fuerte) depende solo de
+        `combined`. Sin composite medido la confianza queda como la regla
+        (no se inventa un factor). GO del Capitán 2026-12-14, sabiendo que la
+        medición del día (1,653 ciclos) da Δ composite WATCH−NEUTRAL 0.003.
+        """
+        signal_data["conf_regla"] = conf_regla
+        if self._composite is None:
+            signal_data["conf_modulada_opcion_a"] = False
+            return conf_regla
+        signal_data["conf_modulada_opcion_a"] = True
+        return max(0.0, min(1.0, conf_regla * self._composite))
 
     def health_check(self) -> bool:
         # Flag explícito: VIX==20.0 o FGI==50.0 exactos son valores válidos,

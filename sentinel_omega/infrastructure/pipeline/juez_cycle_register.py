@@ -1,7 +1,7 @@
 """
 Register Juez predictions for Padre + every agent in agent_signals.
 
-Called from launcher after consensus. Ventana adaptativa (2h floor, lag empírica, tope 90d).
+Called from launcher after consensus. Ventana fija de 2 h + filtro por episodio (similitud 0.95). No hay ventana adaptativa, lag empírica ni tope de 90 d (M3-M08).
 """
 from __future__ import annotations
 
@@ -138,31 +138,48 @@ def register_cycle_predictions(
     # `CASTIGO_HIJO = 0.95`. El padre es el único que paga doble y era el único
     # sin filtrar, así que el sobrecastigo por ciclo seguía intacto justo en el
     # voto que pondera a los otros ocho.
-    abierto_padre = _episodio_abierto(conn, "padre", features, ventana_h)
-    if abierto_padre is not None:
-        _sumar_ciclo(conn, abierto_padre)
-    else:
-        juez.registrar_prediccion(
-            bot_name="padre",
-            prediccion=geo.final_signal.value,
-            confianza=geo.confidence,
-            ventana_h=ventana_h,
-            detalles={
-                "firma_matches": matches[:5],
-                "muro_lags": muro_lags,
-                "nodos": nodos_pred,
-                "ventana_h": ventana_h,
-                "features_generales": features,
-                # Evidencia cimática del ciclo EN CURSO (2026-10-26): qué
-                # vísperas históricas empareja la figura viva. El launcher la
-                # calcula ANTES de esta llamada y la deja en geo.metadata.
-                # None en filas viejas = aún no se medía, no se rellena.
-                "cimatica_evidencia": (
-                    getattr(geo, "metadata", None) or {}
-                ).get("cimatica_evidencia"),
-            },
-            fase="viva",
-        )
+    # M4-M07 (2026-11-28): el registro del padre iba sin try/except
+    # (M3-M07). Si fallaba, abortaba register_cycle_predictions ANTES
+    # del bucle de bots (0 de 9 filas) y saltaba el resto del audit
+    # step. Mismo fail-soft por registro que el bucle de bots.
+    try:
+        abierto_padre = _episodio_abierto(conn, "padre", features, ventana_h)
+        if abierto_padre is not None:
+            _sumar_ciclo(conn, abierto_padre)
+        else:
+            juez.registrar_prediccion(
+                bot_name="padre",
+                prediccion=geo.final_signal.value,
+                confianza=geo.confidence,
+                ventana_h=ventana_h,
+                detalles={
+                    "firma_matches": matches[:5],
+                    "muro_lags": muro_lags,
+                    "nodos": nodos_pred,
+                    "ventana_h": ventana_h,
+                    "features_generales": features,
+                    # Evidencia cimática del ciclo EN CURSO (2026-10-26): qué
+                    # vísperas históricas empareja la figura viva. El launcher la
+                    # calcula ANTES de esta llamada y la deja en geo.metadata.
+                    # None en filas viejas = aún no se medía, no se rellena.
+                    "cimatica_evidencia": (
+                        getattr(geo, "metadata", None) or {}
+                    ).get("cimatica_evidencia"),
+                    # Meta-modelo del Padre en sombra (2026-12-14): su opinión
+                    # se registra para que `medir_sombra(conn, "padre")` la
+                    # califique, y si votó, quién mandó y qué decía el
+                    # consenso de reglas. Ausente = no opinó; no se rellena.
+                    **{k: v for k, v in (
+                        (getattr(geo, "metadata", None) or {})
+                        .get("sombra_padre") or {}).items()
+                       if k in ("sombra_senal", "sombra_conf",
+                                "sombra_peso", "sombra_hijos", "sombra_gano",
+                                "consenso_senal", "consenso_conf")},
+                },
+                fase="viva",
+            )
+    except Exception as e:
+        logger.warning("No se registró predicción del padre: %s", e)
 
     n_bots = 0
     for sig in (getattr(geo, "agent_signals", None) or []):
@@ -216,7 +233,10 @@ def register_cycle_predictions(
                 # `onnx: False` no distingue «callado a propósito» de «sin modelo».
                 for clave in ("onnx", "onnx_senal", "onnx_conf",
                               "regla_senal", "regla_conf", "gano",
-                              "onnx_callado"):
+                              "onnx_callado", "onnx_origen",
+                              # Sombra (2026-12-14): la opinión del modelo que
+                              # siempre corre, para que el Juez la califique.
+                              "sombra_senal", "sombra_conf", "sombra_peso"):
                     if clave in datos:
                         detalles[clave] = datos[clave]
             bot_l = str(name).lower()

@@ -57,6 +57,10 @@ def _sin_red_ni_estado_de_produccion(monkeypatch, tmp_path):
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
     monkeypatch.setattr(ConsensoVigilante, "_send", lambda *a, **k: True)
+    # Tarjeta D-7: efecto lateral de red + archivo, fuera de la cadencia.
+    monkeypatch.setattr(
+        ConsensoVigilante, "_enviar_tarjeta_digesto", lambda *a, **k: False
+    )
     reset_vigilante()
     yield
     reset_vigilante()

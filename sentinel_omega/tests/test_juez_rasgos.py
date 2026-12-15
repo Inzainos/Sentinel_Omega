@@ -73,9 +73,10 @@ def test_el_entrenamiento_lee_features_generales(tmp_path):
     ruta = tmp_path / "juez.db"
     conn = sqlite3.connect(ruta)
     conn.execute(
-        # `id` va porque producción lo tiene (PRIMARY KEY AUTOINCREMENT) y el
-        # lector lo necesita para cruzar los rasgos reconstruidos. Un fixture
-        # que se aparta del esquema real es como se cuela un fallo en verde.
+        # `id` va porque producción lo tiene (PRIMARY KEY AUTOINCREMENT). El
+        # lector lo usaba para cruzar los rasgos reconstruidos; ese cruce se
+        # retiró el 2026-12-04 (A.8). Un fixture que se aparta del esquema real
+        # es como se cuela un fallo en verde.
         "CREATE TABLE TBL_JUEZ_AUDITORIA ("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, bot_name TEXT, prediccion TEXT, "
         "confianza REAL, resultado TEXT, detalles_json TEXT, fase TEXT)"
@@ -101,9 +102,10 @@ def test_los_metadatos_de_firma_no_valen_como_rasgos(tmp_path):
     ruta = tmp_path / "solo_firma.db"
     conn = sqlite3.connect(ruta)
     conn.execute(
-        # `id` va porque producción lo tiene (PRIMARY KEY AUTOINCREMENT) y el
-        # lector lo necesita para cruzar los rasgos reconstruidos. Un fixture
-        # que se aparta del esquema real es como se cuela un fallo en verde.
+        # `id` va porque producción lo tiene (PRIMARY KEY AUTOINCREMENT). El
+        # lector lo usaba para cruzar los rasgos reconstruidos; ese cruce se
+        # retiró el 2026-12-04 (A.8). Un fixture que se aparta del esquema real
+        # es como se cuela un fallo en verde.
         "CREATE TABLE TBL_JUEZ_AUDITORIA ("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, bot_name TEXT, prediccion TEXT, "
         "confianza REAL, resultado TEXT, detalles_json TEXT, fase TEXT)"
@@ -126,9 +128,10 @@ def test_la_cadena_completa_de_punta_a_punta(tmp_path):
     ruta = tmp_path / "cadena.db"
     conn = sqlite3.connect(ruta)
     conn.execute(
-        # `id` va porque producción lo tiene (PRIMARY KEY AUTOINCREMENT) y el
-        # lector lo necesita para cruzar los rasgos reconstruidos. Un fixture
-        # que se aparta del esquema real es como se cuela un fallo en verde.
+        # `id` va porque producción lo tiene (PRIMARY KEY AUTOINCREMENT). El
+        # lector lo usaba para cruzar los rasgos reconstruidos; ese cruce se
+        # retiró el 2026-12-04 (A.8). Un fixture que se aparta del esquema real
+        # es como se cuela un fallo en verde.
         "CREATE TABLE TBL_JUEZ_AUDITORIA ("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, bot_name TEXT, prediccion TEXT, "
         "confianza REAL, resultado TEXT, detalles_json TEXT, fase TEXT)"

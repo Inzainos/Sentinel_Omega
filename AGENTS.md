@@ -168,6 +168,47 @@ de horas vivas no-neutral.
 - **Firmas (medido 18-oct)**: 23.274 consolidadas, 11.377 exigibles (49%). `exigible` = lift relativo ≥2.0 + suelo aciertos.
 - **Familias**: `space_weather` (alfa1/alfa2), `schumann_cymatics` (beta1/beta2), `financial_sentiment` (delta). Consenso: ≥2 familias + ≥2 alertas + corroboración schumann_cymatics > 0.3.
 
+## Estado medido 2026-12-13 (cadena Delta + fix H-FETCH D1–D6)
+
+- **Dato faltante = NULL en la cadena Delta (fix H-FETCH D1–D6, desplegado
+  2026-12-11 10:13 CST, firmado por el Vigía).** Cinco filas fixture
+  históricas con la firma VIX 18.0 / FGI 50.0 / spread 0.8 / dominancia 0.54
+  motivaron la investigación; el mecanismo no se identificó con evidencia
+  positiva (hipótesis LOCF / código distinto / otro escritor descartadas) y
+  el fix cierra los defaults benignos D1–D6 de la cadena. `volatilidad_24h`
+  ya no tiene `DEFAULT 0.0` en la DB viva. Vigilancia de 24 h firmada
+  cumplida el 2026-12-13: **0 filas nuevas con la firma**, incluida la
+  ventana ciega por caída de la máquina.
+- **Artefacto de migración D6: usar solo el corregido.** El original recreaba
+  `tbl_psique_financiera` con 3 columnas; la viva tiene 8 (hallazgo grave
+  D-FIX-AUD-1, corregido y re-verificado en cadena antes del despliegue). Un
+  artefacto de migración se verifica contra el esquema que la tabla viva
+  realmente tiene (PRAGMA sobre la tabla viva), nunca contra el DDL del repo.
+- **Paquetes Delta 1–6 cerrados en cadena el 2026-12-09.** H11 (marcado del
+  hueco de psique) y H18 (archivo de staging) **desplegados el 2026-12-14**
+  (GO del Capitán), junto con el 2.º pase (H20-F4, O-ITEM5-6) y M4-M09. H12: trial NO-GO sobre
+  historial consolidado / GO CONDICIONAL con 9 condiciones sobre el actual;
+  la decisión es del Capitán, igual que P1 (sutura motor Delta ↔ bot Delta).
+- **Delta apagado por compuerta**: vector 18 vivo desde el 2026-11-26, sin
+  modelo en el vivo, AUC 0.4630 y ganancia −0.3807 (2026-12-08, cuarta
+  medición que niega). No restaurar el fósil, no reencender por decreto, no
+  `--sin-compuerta`.
+- **Ingesta sísmica**: recuperada el 2026-12-10 (el puente de memoria solo
+  corría en el barrido diario y su timer estaba deshabilitado). Timer
+  `sentinel-omega-mantenimiento.timer` habilitado, 00:45 diario. Fuente MAX
+  2026-12-12 12:38 UTC al medir el 2026-12-14 00:24 CST; verificar que el
+  barrido de las 00:45 avance el MAX.
+- **Reinicios por guarda de ciclo**: si un ciclo supera 420 s (red degradada),
+  el launcher sale no-cero a propósito y systemd lo reinicia limpio
+  (`CYCLE TIMEOUT`, ver sección 2). Pasó dos veces el 2026-12-13 sin pérdida
+  de escritura; no es crash ni bucle. La máquina/WSL2 también reinicia sin
+  aviso (2026-12-12 caída ~25 h; 2026-12-13 23:45 CST); el servicio arranca
+  solo al boot. Estado medido 2026-12-14 00:24 CST: servicio active/running
+  MainPID 651, psique 4,719, firma 0.
+- Detalle completo con números y reportes: `CHANGELOG.md`, entrada
+  2026-12-13. Reportes de la cadena en `~/workspace/sentinel-omega/` (esta
+  caja) y `~/workspace/auditoria/`.
+
 ## Qué es este repo
 
 **Sentinel Omega** — plataforma de detección de **anomalías naturales multi-dominio** (espacio, tierra, atmósfera, financiero) — **pivote estratégico 2026-10-11**: ya no "predecir sismos vía Schumann".  

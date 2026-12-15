@@ -65,6 +65,11 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    # H06-3 hermano (2026-12-14): mismas columnas extra que archiva el volcado.
+    _hist = {r[1] for r in conn.execute("PRAGMA table_info(tbl_delta_cross_historico)")}
+    for col in ("trends_stress", "spy_close"):
+        if col not in _hist:
+            conn.execute(f"ALTER TABLE tbl_delta_cross_historico ADD COLUMN {col} REAL")
     conn.commit()
 
 
@@ -168,8 +173,19 @@ def _day_of(ts_blk: str) -> str:
     return str(ts_blk)[:10]
 
 
-def _composite_from_row(vix, fgi, spread, btc_vol) -> Tuple[float, str, float, float]:
-    """Honest composite from whatever columns are present. completeness = fraction measured."""
+def _composite_from_row(vix, fgi, spread, btc_vol) -> Tuple[Optional[float], str, float, float]:
+    """Honest composite from whatever columns are present. completeness = fraction measured.
+
+    D5 (H-FETCH, 2026-12-10): sin componentes no hay composite medido;
+    falta de dato = NULL (regla 7 del repo), no 0.0 (que parecía
+    "correlación cero"). El 0.0 numérico se conserva SOLO para derivar
+    régimen/confianza: el diseño literal (`score = ... if parts else None`)
+    rompería `score >= 0.6` cuando parts está vacío pero completeness > 0
+    (p. ej. spread >= 0 y vol < 5, sin vix/fgi — n_have 2, completeness
+    0.5, parts []); el composite que se PERSISTE es NULL. Lectores
+    verificados: `WHERE composite_score > 0` (:296) no cambia con NULL;
+    mantenimiento copia tal cual (:1677); el dashboard no lee historico.
+    """
     parts = []
     if fgi is not None:
         if fgi < 20:
@@ -208,7 +224,9 @@ def _composite_from_row(vix, fgi, spread, btc_vol) -> Tuple[float, str, float, f
     else:
         regime = "EQUILIBRIUM"
         conf = min(0.85, 0.2 + 0.2 * n_have + 0.4 * score)
-    return score, regime, conf, completeness
+    # D5: el composite persistido es NULL cuando no hubo componentes; el
+    # régimen y la confianza se derivan como antes (con el 0.0 numérico).
+    return (score if parts else None), regime, conf, completeness
 
 
 def backfill(db_path: str) -> Dict[str, Any]:

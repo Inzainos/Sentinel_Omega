@@ -88,22 +88,25 @@ class TestEstadoEjecutivoMotor:
         assert _estado_ejecutivo(30.0, 0, True, 0.0) == ("NARANJA", "PRE-ESCALAMIENTO")
 
     def test_naranja_breach_o_high_mas_firma(self):
-        assert _estado_ejecutivo(28.6, 0, False, 0.9) == ("NARANJA", "PRE-ESCALAMIENTO")
+        assert _estado_ejecutivo(28.6, 1, False, 0.9) == ("NARANJA", "PRE-ESCALAMIENTO")
         assert _estado_ejecutivo(0.0, 0, True, 0.0) == ("NARANJA", "PRE-ESCALAMIENTO")
         # 15.0 con firma 0.9: en V32 era HIGH+firma -> NARANJA; en motor
         # 15.0 es MODERATE -> AMARILLO
-        assert _estado_ejecutivo(15.0, 0, False, 0.9) == ("AMARILLO", "VIGILANCIA REFORZADA")
+        assert _estado_ejecutivo(15.0, 1, False, 0.9) == ("AMARILLO", "VIGILANCIA REFORZADA")
 
     def test_amarillo_moderate_o_firma_080(self):
-        assert _estado_ejecutivo(11.5, 0, False, 0.0) == ("AMARILLO", "VIGILANCIA REFORZADA")
-        assert _estado_ejecutivo(0.0, 0, False, 0.80) == ("AMARILLO", "VIGILANCIA REFORZADA")
+        # 2026-12-15 (Capitán): sin muro activo no hay amarillo.
+        assert _estado_ejecutivo(11.5, 1, False, 0.0) == ("AMARILLO", "VIGILANCIA REFORZADA")
+        assert _estado_ejecutivo(0.0, 1, False, 0.80) == ("AMARILLO", "VIGILANCIA REFORZADA")
+        assert _estado_ejecutivo(11.5, 0, False, 0.0) == ("AZUL", "OBSERVACIÓN")
+        assert _estado_ejecutivo(0.0, 0, False, 0.80) == ("AZUL", "OBSERVACIÓN")
 
     def test_azul_y_verde_no_caen_en_none(self):
         # La cola AZUL/VERDE existía en el original; la inserción del helper
         # H3 la había dejado como código muerto (reparado 2026-11-12). Sin
         # ella, el estado en calma devolvía None y el desempaquetado del
         # llamador (:290) rompía el reporte ejecutivo.
-        assert _estado_ejecutivo(11.4, 0, False, 0.0) == ("AZUL", "OBSERVACIÓN")
+        assert _estado_ejecutivo(11.4, 0, False, 0.0) == ("VERDE", "ESTABLE")
         assert _estado_ejecutivo(0.0, 2, False, 0.0) == ("AZUL", "OBSERVACIÓN")
         assert _estado_ejecutivo(0.0, 0, False, 0.0) == ("VERDE", "ESTABLE")
         assert _estado_ejecutivo(None, 0, False, 0.0) == ("VERDE", "ESTABLE")

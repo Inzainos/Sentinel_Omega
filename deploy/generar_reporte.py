@@ -190,9 +190,6 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     ).fetchone()
     if ciclo:
         ts = datetime.fromtimestamp(ciclo[0], tz=timezone.utc)
-        emoji = {"LOW": "🟢", "MODERATE": "🟡", "HIGH": "🟠", "CRITICAL": "🔴"}.get(
-            ciclo[4], "⚪"
-        )
         # Escala visual del fantasma 0–100 (D1 2026-11-12): CRITICAL
         # del motor arranca en 77.7; el viejo /60 con CRITICAL en 30
         # era V32 y saturaba la barra antes de tiempo.
@@ -202,10 +199,12 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
             "",
             "> El **Fantasma** es el termómetro principal: combina en un solo "
             "número la agitación del campo magnético, el viento solar y la "
-            f"resonancia de la Tierra. Verde 🟢 <{_UMB['MODERATE']:.0f} = calma · "
-            f"Amarillo 🟡 {_UMB['MODERATE']:.0f}-{_UMB['HIGH']:.0f} · "
-            f"Naranja 🟠 {_UMB['HIGH']:.0f}-{_UMB['CRITICAL']:.0f} · "
-            f"Rojo 🔴 ≥{_UMB['CRITICAL']:.0f} = condiciones muy cargadas. "
+            f"resonancia de la Tierra. Bajo <{_UMB['MODERATE']:.0f} · "
+            f"medio {_UMB['MODERATE']:.0f}-{_UMB['HIGH']:.0f} · "
+            f"alto {_UMB['HIGH']:.0f}-{_UMB['CRITICAL']:.0f} · "
+            f"muy alto ≥{_UMB['CRITICAL']:.0f}. No trae color propio: el color "
+            "del sistema lo da el semáforo, que de amarillo para arriba exige "
+            "al menos un muro activo. "
             "Umbrales recalibrados el 25-sep sobre 280.942 lecturas (percentiles "
             "50/90/98): los de antes dejaban el 69,8 % en amarillo y el verde "
             "era inalcanzable. "
@@ -216,7 +215,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
             "",
             f"| Métrica | Valor | Lectura |",
             f"|---|---|---|",
-            f"| Fantasma | {emoji} **{ciclo[3]:.1f}** `{_barra(fant_pct)}` | "
+            f"| Fantasma | **{ciclo[3]:.1f}** `{_barra(fant_pct)}` | "
             f"{ {'LOW': 'calma', 'MODERATE': 'actividad moderada', 'HIGH': 'actividad alta', 'CRITICAL': 'condiciones muy cargadas'}.get(ciclo[4], ciclo[4]) } |",
             f"| Consenso de los 8 bots | {ciclo[1].upper()} ({ciclo[2]:.0%}) | "
             f"{'los bots coinciden en que hay señal' if ciclo[1].upper() == 'ALERT' else 'sin acuerdo suficiente para alertar' if ciclo[1].upper() in ('WATCH', 'NORMAL') else 'evaluando'} |",
@@ -305,16 +304,12 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     if ciclo:
         f_, m_, b_ = ciclo[3] or 0, ciclo[7] or 0, bool(ciclo[8])
         s_ = mejor_sim or 0
-        if b_ and f_ >= _UMB["CRITICAL"]:
-            nivel_sem = "🔴 ROJO"
-        elif b_ or (f_ >= _UMB["HIGH"] and s_ >= 0.85):
-            nivel_sem = "🟠 NARANJA"
-        elif f_ >= _UMB["MODERATE"] or s_ >= 0.80:
-            nivel_sem = "🟡 AMARILLO"
-        elif f_ > 0 or m_ > 0:
-            nivel_sem = "🔵 AZUL"
-        else:
-            nivel_sem = "🟢 VERDE"
+        from sentinel_omega.core.precursor.semaforo import color_sistema, reglas_txt
+        _emoji_sem = {"ROJO": "🔴", "NARANJA": "🟠", "AMARILLO": "🟡",
+                      "AZUL": "🔵", "VERDE": "🟢"}
+        _reglas = reglas_txt()
+        _color = color_sistema(f_, m_, b_, s_)
+        nivel_sem = f"{_emoji_sem[_color]} {_color}"
         lineas += [
             "## 🚦 Semáforo — reglas fijas del nivel de riesgo",
             "",
@@ -323,22 +318,15 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
             "puede inferir el nivel sin interpretación subjetiva. La fila "
             "marcada ➡ es la que dispara hoy.",
             "",
-            "| Nivel | Regla (se evalúa de abajo hacia arriba) | Acción interna |",
+            "| Nivel | Regla (gana la más alta que se cumpla) | Acción interna |",
             "|---|---|---|",
         ]
         filas_sem = [
-            ("🔴 ROJO", f"Muro ≥3/4 (breach) **y** Fantasma ≥{_UMB['CRITICAL']:.0f}",
-             "Escalamiento interno"),
-            ("🟠 NARANJA",
-             f"Muro ≥3/4 (breach) **o** (Fantasma ≥{_UMB['HIGH']:.0f} y firma ≥85%)",
-             "Revisión manual inmediata"),
-            ("🟡 AMARILLO",
-             f"Fantasma {_UMB['MODERATE']:.0f}–{_UMB['HIGH']:.0f} **o** firma ≥80%",
-             "Vigilancia reforzada"),
-            ("🔵 AZUL", f"Fantasma <{_UMB['MODERATE']:.0f} con detecciones o muros 1–2",
-             "Seguimiento ampliado"),
-            ("🟢 VERDE", f"Fantasma <{_UMB['MODERATE']:.0f}, muro 0/4, sin firmas ≥80%",
-             "Monitoreo base"),
+            ("🔴 ROJO", _reglas["ROJO"], "Escalamiento interno"),
+            ("🟠 NARANJA", _reglas["NARANJA"], "Revisión manual inmediata"),
+            ("🟡 AMARILLO", _reglas["AMARILLO"], "Vigilancia reforzada"),
+            ("🔵 AZUL", _reglas["AZUL"], "Seguimiento ampliado"),
+            ("🟢 VERDE", _reglas["VERDE"], "Monitoreo base"),
         ]
         for nombre, regla, accion in filas_sem:
             marca = "➡ " if nombre == nivel_sem else ""

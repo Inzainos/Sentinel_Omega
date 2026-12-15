@@ -65,6 +65,7 @@ class GeodynamicPadre(PadreAgent):
         self.miss_penalty = 10.0
         self.false_alarm_penalty = 1.0
         self.pesos_bots: Dict[str, float] = {}
+        self.bots_sin_evidencia: set = set()
         self.asertividad_omega: float = 0.0
         self.asertividad_corum: float = 0.0
         self.omega_es_referencia: bool = False
@@ -99,6 +100,16 @@ class GeodynamicPadre(PadreAgent):
     def set_pesos(self, pesos: Dict[str, float]) -> None:
         self.pesos_bots = dict(pesos or {})
 
+    def set_bots_sin_evidencia(self, bots) -> None:
+        """Bots sin evidencia medida: el Padre no les degrada la ALERTA.
+
+        P1-B (M3-M30, GO del Capitán 2026-12-04). El launcher la alimenta
+        cada ciclo con `bots_sin_evidencia()` de core.juez.pesos. Por
+        defecto (vacío) la conducta es la de siempre: todo bot bajo el
+        umbral degrada. Los nombres se guardan en minúscula.
+        """
+        self.bots_sin_evidencia = {str(b).lower() for b in (bots or [])}
+
     def set_asertividades(self, omega: float, corum: float) -> None:
         self.asertividad_omega = float(omega or 0)
         self.asertividad_corum = float(corum or 0)
@@ -118,7 +129,12 @@ class GeodynamicPadre(PadreAgent):
                 continue
             signal_type = sig.signal_type
             if peso < self.PESO_DEMOTION_THRESHOLD and signal_type == SignalType.ALERT:
-                signal_type = SignalType.WATCH
+                # P1-B (M3-M30, GO del Capitán 2026-12-04): un bot SIN
+                # evidencia medida conserva su voz de alerta; solo se
+                # degrada al bot CON evidencia mala. Sin el flag (vacío)
+                # la conducta es la de siempre.
+                if name.lower() not in getattr(self, "bots_sin_evidencia", set()):
+                    signal_type = SignalType.WATCH
             weighted[name] = AgentSignal(
                 agent_name=sig.agent_name,
                 signal_type=signal_type,

@@ -24,6 +24,7 @@ import time as _time
 from datetime import datetime
 from typing import Dict, List, Optional
 
+from sentinel_omega.core.marca_entrenamiento import marca_de_entrenamiento
 from sentinel_omega.core.firmas.signature_engine import (
     FEATURE_KEYS,
     MIN_DIMENSIONES_COMPARABLES,
@@ -59,6 +60,45 @@ from sentinel_omega.infrastructure.api._redact import sin_credenciales
 
 logger = logging.getLogger(__name__)
 
+
+def _evaluar(features, firma, umbral_relativo, bot=None):
+    """(similitud, umbral que le toca). Una sola vara para las fases.
+
+    Con BANDAS_ACTIVAS y una firma con banda utilizable decide el quórum
+    contra su umbral de aviso (`signature_engine.evaluar_firma`); si no, la
+    similitud relativa de siempre contra `umbral_relativo`. La rama relativa
+    llama a la `similitud` de ESTE módulo, que es el nombre que parchean los
+    tests de lag. `firma` es el dict de `consolidadas()` o, sin banda, el
+    diccionario de rasgos a secas.
+    """
+    from sentinel_omega.core.firmas import bandas as _bandas
+    es_dict_firma = isinstance(firma, dict) and "features" in firma
+    feats_firma = firma["features"] if es_dict_firma else firma
+    banda = firma.get("banda") if es_dict_firma else None
+    bot = bot or (firma.get("bot_name") if es_dict_firma else None)
+    if _bandas.BANDAS_ACTIVAS and banda and bot:
+        from sentinel_omega.core.firmas.signature_engine import evaluar_firma
+        return evaluar_firma(features, feats_firma, banda, bot, umbral_relativo)
+    return similitud(features, feats_firma), umbral_relativo
+
+
+def _reconoce(features, firma, umbral_relativo, bot=None) -> bool:
+    sim, umbral = _evaluar(features, firma, umbral_relativo, bot)
+    return sim >= umbral
+
+
+def _preparar_bandas(conn) -> None:
+    """Inicio de cada fase de PREENTRENAMIENTO con bandas activas: la columna
+    existe y el dominio se fija desde la memoria actual (vacía en un rebuild =
+    reinicio; la acumulada en un incremental). Sin bandas no hace nada."""
+    from sentinel_omega.core.firmas import bandas as _bandas
+    if not _bandas.BANDAS_ACTIVAS:
+        return
+    from sentinel_omega.core.firmas.signature_engine import asegurar_columna_bandas
+    asegurar_columna_bandas(conn)
+    _bandas.recalcular_dominios(conn)
+
+
 # Cortes del Capitan, 2026-10-04.
 # 2.5 es el gatillo: el temblor chico arma la firma. Se lee de la tabla
 # que ya esta. Este diff no baja de USGS el tramo 2.5 a 4.49.
@@ -67,6 +107,38 @@ logger = logging.getLogger(__name__)
 # M>=4.5 => 0.993x (sin ganancia). Por debajo se observa y no se cobra.
 # 6 es el muro. Ahi se dispara la alerta. Un 5.5 no la dispara.
 MIN_MAGNITUD_FIRMA = 5.5       # prediccion y castigo (habilidad real Molchan)
+
+# A5 (GO del Capitán 2026-12-14; diseño «sentinel Omega 2», Drive): «para
+# evitar que los bots memoricen el calendario histórico en vez de aprender
+# firmas reales, el entrenamiento debe usar bloques temporales fragmentados y
+# mezclados, por ejemplo 3 meses de un año, 3 meses de otro». La Fase 1/1b
+# presenta los eventos por bloques de MESES_BLOQUE meses en orden barajado
+# (semilla fija: la corrida es reproducible); dentro del bloque el orden es
+# cronológico. Los datos son los mismos y reales; cambia solo el ORDEN en que
+# la memoria los ve (quién funda la firma y hacia dónde se mueve su media).
+MESES_BLOQUE = 3
+SEMILLA_BLOQUES = 20261214
+# Apagado el 2026-12-15 tras medirlo: con ventanas idénticas la memoria mezclada
+# bajó la ganancia de beta1 de 0,261 a 0,136 (CHANGELOG). Los bloques quedan para
+# VALIDAR (`train_onnx_from_db.cv_por_bloques`), no para el orden de aprendizaje.
+MEZCLAR_AL_ENTRENAR = False
+
+
+def mezclar_por_bloques(eventos, meses: int = MESES_BLOQUE,
+                        semilla: int = SEMILLA_BLOQUES):
+    """Eventos (tuplas con el timestamp 'AAAA-MM-DD…' en la posición 0)
+    agrupados en bloques de `meses` meses y presentados en orden barajado."""
+    if not MEZCLAR_AL_ENTRENAR:
+        return list(eventos), 0
+    import random as _random
+    bloques: Dict[tuple, list] = {}
+    for ev in eventos:
+        ts = str(ev[0])
+        clave = (int(ts[:4]), (int(ts[5:7]) - 1) // meses)
+        bloques.setdefault(clave, []).append(ev)
+    claves = sorted(bloques)
+    _random.Random(semilla).shuffle(claves)
+    return [ev for k in claves for ev in bloques[k]], len(claves)
 MIN_MAGNITUD_OBSERVAR = 2.5    # gatillo; lee lo ya guardado
 MIN_MAGNITUD_ALERTA = 6.0      # muro y alerta
 
@@ -337,6 +409,25 @@ if _bajo_el_suelo:
         f"registrarían firmas que similitud() nunca podrá emparejar."
     )
 
+# H11 (2026-12-09): umbral del marcado del hueco psique (2026-01-02 →
+# 2026-11-14). Calibrado contra el vivo (21 ventanas): sana diaria 14 días,
+# sana horaria 15, borde 1 ene 13–14, hueco 0, bordes 14 nov 1–2–7 días.
+# Menos de la mitad de la ventana de 14 días = hueco. La presencia de los 5
+# rasgos Delta NO discrimina el borde (1 día horario ya da 5/5); la métrica
+# es días con datos (`psique_dias_ventana`, que pone el extractor).
+UMBRAL_DIAS_PSIQUE_H11 = 7
+
+
+def _es_ventana_hueco_psique(features: Dict[str, float]) -> bool:
+    """True si la ventana del evento cae en (o roza) el hueco psique.
+
+    La clave `psique_dias_ventana` la pone `extraer_features_ventana`; si
+    falta (esquema viejo), se trata como ventana sana — el marcado nunca
+    descarta por un dato que no existe.
+    """
+    dias = features.get("psique_dias_ventana")
+    return dias is not None and dias < UMBRAL_DIAS_PSIQUE_H11
+
 # Each bot only trains inside its own historical window (data availability):
 # beta2 = desde 2012 (catálogo volcánico NASA MSVOLSO2L4)
 # delta = desde 2016 (BTC/cripto/tendencias)
@@ -502,6 +593,7 @@ def entrenar_reconocimiento(
     an incremental training pass without inflating other bots' recurrence).
     """
     conn = conexion_de_lote(db_path)
+    _preparar_bandas(conn)
     memoria = FirmaMemoria(conn)
     juez = Juez(conn)
     bots_activos = {
@@ -535,6 +627,10 @@ def entrenar_reconocimiento(
     eventos = conn.execute(query, params).fetchall()
     if max_eventos:
         eventos = eventos[:max_eventos]
+    eventos, n_bloques = mezclar_por_bloques(eventos)
+    if n_bloques:
+        logger.info("Fase 1: eventos en %d bloques de %d meses, orden mezclado "
+                "(semilla %d, A5)", n_bloques, MESES_BLOQUE, SEMILLA_BLOQUES)
 
     logger.info(
         f"=== FASE 1 RECONOCIMIENTO: {len(eventos)} eventos "
@@ -542,7 +638,7 @@ def entrenar_reconocimiento(
     )
 
     stats = {"eventos": len(eventos), "firmas_nuevas": 0, "recurrencias": 0,
-             "sin_datos": 0, "juez_aciertos": 0}
+             "sin_datos": 0, "juez_aciertos": 0, "ventanas_hueco_psique": 0}
 
     import time as _time
 
@@ -575,6 +671,21 @@ def entrenar_reconocimiento(
                 else {k: v for k, v in features.items() if k in keys}
             )
             if len(sub) < MIN_FEATURES_POR_BOT[bot]:
+                # H11 (2026-12-09): el descarte de Delta por hueco psique
+                # queda marcado, no silencioso (regla 10 del repo). Se
+                # registra el total en stats y se loguean las primeras 5
+                # ventanas como ejemplo; el resto solo se cuenta.
+                if bot == "delta" and _es_ventana_hueco_psique(features):
+                    stats["ventanas_hueco_psique"] += 1
+                    if stats["ventanas_hueco_psique"] <= 5:
+                        logger.warning(
+                            "H11: ventana %s descartada para delta: "
+                            "cobertura psique %s días < %d "
+                            "(hueco 2026-01-02 → 2026-11-14)",
+                            evento_ref,
+                            features.get("psique_dias_ventana"),
+                            UMBRAL_DIAS_PSIQUE_H11,
+                        )
                 continue
             _, _, es_nueva = memoria.registrar(
                 bot, clase, id_nodo, sub, evento_ref, ts_evento
@@ -646,7 +757,8 @@ def backtest_disciplinario(db_path: str, bots: Optional[List[str]] = None) -> Di
 
     stats = {"firmas_evaluadas": 0, "reconocidas": 0, "fallos": 0,
              "castigos_hijo": 0, "castigos_padre": 0,
-             "atencion_redistribuida": 0, "juez_aciertos": 0}
+             "atencion_redistribuida": 0, "juez_aciertos": 0,
+             "ventanas_hueco_psique": 0}
 
     from sentinel_omega.core.firmas.signature_engine import similitud
     from sentinel_omega.core.juez.pesos import (
@@ -690,14 +802,30 @@ def backtest_disciplinario(db_path: str, bots: Optional[List[str]] = None) -> Di
             if features is None:
                 continue
 
+            # H11 (2026-12-09): marcar las evaluaciones de Delta que corren
+            # sobre ventanas del hueco psique. La Fase 2 no excluye (la
+            # disciplina re-presenta firmas ya consolidadas; excluir
+            # cambiaría los castigos) — solo registra cuántas evaluaciones
+            # corren sobre el hueco, con las primeras 5 en log.
+            if bot == "delta" and _es_ventana_hueco_psique(features):
+                stats["ventanas_hueco_psique"] += 1
+                if stats["ventanas_hueco_psique"] <= 5:
+                    logger.warning(
+                        "H11: evaluación de delta sobre hueco psique "
+                        "(%s días < %d) en %s",
+                        features.get("psique_dias_ventana"),
+                        UMBRAL_DIAS_PSIQUE_H11,
+                        ref,
+                    )
+
             keys = BOT_FEATURES.get(bot)
             sub = (
                 features if keys is None
                 else {k: v for k, v in features.items() if k in keys}
             )
-            sim = similitud(sub, firma["features"])
+            sim, umbral_f = _evaluar(sub, firma, SIMILARITY_ALERT)
             stats["firmas_evaluadas"] += 1
-            reconocio = sim >= SIMILARITY_ALERT
+            reconocio = sim >= umbral_f
             resultados_por_evento.setdefault(ref, {})[bot] = reconocio
 
             if reconocio:
@@ -800,7 +928,11 @@ def ultimo_bloque_aprendido(db_path: str) -> Optional[str]:
     """El bloque más reciente que YA produjo firma. None si no hay ninguno."""
     conn = conexion_de_lote(db_path)
     try:
-        fila = conn.execute("SELECT MAX(ts_evento) FROM tbl_firma_eventos").fetchone()
+        fila = conn.execute(
+            # Solo eventos de firmas que EXISTEN: al restaurar o purgar la memoria
+            # quedan hijos huérfanos, y su fecha haría saltar eventos no aprendidos.
+            "SELECT MAX(e.ts_evento) FROM tbl_firma_eventos e "
+            "JOIN TBL_FIRMAS f USING(firma_id)").fetchone()
         return fila[0] if fila else None
     except sqlite3.Error:
         return None
@@ -826,6 +958,41 @@ def entrenar_incremental(db_path: str, max_eventos: Optional[int] = None) -> Dic
     stats["desde"] = desde
     return stats
 
+
+
+CLASES_NO_SISMICAS_SQL = (
+    "(f.event_class LIKE 'ERUPCION_%' OR f.event_class LIKE 'TORMENTA_%')"
+)
+
+
+def ultimo_bloque_no_sismico_aprendido(db_path: str) -> Optional[str]:
+    """El evento no sísmico más reciente que YA produjo firma (None si ninguno)."""
+    conn = conexion_de_lote(db_path)
+    try:
+        fila = conn.execute(
+            "SELECT MAX(e.ts_evento) FROM tbl_firma_eventos e "
+            "JOIN TBL_FIRMAS f USING(firma_id) WHERE " + CLASES_NO_SISMICAS_SQL
+        ).fetchone()
+        return fila[0] if fila else None
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+
+
+def entrenar_incremental_no_sismico(db_path: str) -> Dict:
+    """Fase 1b incremental: deriva el catálogo y aprende solo lo nuevo.
+
+    Hasta el 2026-12-14 la Fase 1b solo corría en la reconstrucción completa
+    y el catálogo solo se derivaba con la tabla vacía: erupciones y tormentas
+    posteriores nunca dejaban firma. El barrido diario la llama tras
+    `entrenar_incremental`.
+    """
+    desde = ultimo_bloque_no_sismico_aprendido(db_path)
+    logger.info("Fase 1b incremental desde %s", desde or "el principio")
+    stats = entrenar_reconocimiento_no_sismico(db_path, desde=desde)
+    stats["desde"] = desde
+    return stats
 
 
 def calcular_umbral_muro(db_path: str) -> Dict[str, Dict]:
@@ -922,6 +1089,7 @@ def calcular_umbral_muro(db_path: str) -> Dict[str, Dict]:
     return umbral
 
 
+@marca_de_entrenamiento
 def entrenar(
     db_path: str,
     max_eventos: Optional[int] = None,
@@ -969,6 +1137,27 @@ def entrenar(
     else:
         fase1 = entrenar_reconocimiento(db_path, max_eventos=max_eventos)
     fase1b = entrenar_reconocimiento_no_sismico(db_path, max_eventos=max_eventos)
+
+    # Bandas (2026-12-14): terminado el PREENTRENAMIENTO, el dominio se
+    # recompone de la memoria (en paralelo cada proceso aprendió el de su bot),
+    # se guarda la foto para el tablero y se CALIBRA el umbral de aviso en la
+    # escala de quórum ANTES de la disciplina: la Fase 2 castiga con él.
+    bandas_stats: Dict = {}
+    from sentinel_omega.core.firmas import bandas as _bandas
+    if _bandas.BANDAS_ACTIVAS:
+        from sentinel_omega.infrastructure.pipeline.mantenimiento import (
+            calibrar_umbral_quorum,
+        )
+        _cb = conexion_de_lote(db_path)
+        try:
+            bandas_stats["firmas_con_varianza"] = _bandas.recalcular_dominios(_cb)
+            bandas_stats["rasgos_dominio"] = _bandas.guardar_dominios(_cb)
+        finally:
+            _cb.close()
+        bandas_stats["calibracion"] = calibrar_umbral_quorum(db_path)
+        logger.info("Bandas tras el preentrenamiento: %s",
+                    {k: v for k, v in bandas_stats.items() if k != "calibracion"})
+
     fase2 = backtest_disciplinario(db_path)
     lags = calcular_lags_anticipacion(db_path)
     correlaciones = calcular_correlaciones_evento(db_path)
@@ -1020,14 +1209,24 @@ def entrenar(
         pre_bots = sesgo_pre.get("por_bot", {})
         for bot, d in sesgo_post.get("por_bot", {}).items():
             antes = pre_bots.get(bot, {}).get("causal")
-            if antes is not None:
-                mejora[bot] = round(d["causal"] - antes, 4)
+            despues = d.get("causal")
+            # Bots sin muestra insample/causal en PRE o en POST (p. ej. alfa1,
+            # beta2, delta, alfa2, loki en el retrain 2026-12-07/08: POST
+            # causal=None) no tienen nada que comparar. Se registra None
+            # explícito en vez de restar un None y tronar (TypeError:
+            # NoneType - float), que dejaba el WARNING "Sesgo
+            # post-entrenamiento no disponible" y la mejora_causal parcial.
+            if antes is None or despues is None:
+                mejora[bot] = None
+            else:
+                mejora[bot] = round(despues - antes, 4)
         logger.info(f"Mejora causal por bot (post - pre): {mejora}")
     except Exception as e:
         logger.warning(f"Sesgo post-entrenamiento no disponible: {sin_credenciales(e)}")
 
     umbral_muro = calcular_umbral_muro(db_path)
-    return {"fase1": fase1, "fase1b": fase1b, "fase2": fase2, "lags": lags,
+    return {"fase1": fase1, "fase1b": fase1b, "bandas": bandas_stats,
+            "fase2": fase2, "lags": lags,
             "correlaciones": correlaciones,
             "cimatica": cimatica_stats,
             "sesgo_pre": sesgo_pre.get("por_bot", {}),
@@ -1100,7 +1299,7 @@ LAG_SEMILLA_CALMA = 20261008
 LAG_HORIZONTE_CALMA_H = 190
 
 
-def _lag_detectado(conn, firma_features, t0, id_nodo) -> Optional[float]:
+def _lag_detectado(conn, firma_features, t0, id_nodo, firma=None) -> Optional[float]:
     """El offset MÁS GRANDE (en horas) en que la firma todavía se reconocía.
 
     Es «el tiempo de vida de la firma»: cuánta anticipación dio ESTE patrón
@@ -1130,7 +1329,9 @@ def _lag_detectado(conn, firma_features, t0, id_nodo) -> Optional[float]:
         f = extraer_features_ventana(conn, ts, id_nodo)
         if f is None:
             return False
-        return similitud(f, firma_features) >= SIMILARITY_ALERT
+        # `firma` (el dict con su banda) es opcional: sin él, la vara relativa.
+        return _reconoce(f, firma if firma is not None else firma_features,
+                         SIMILARITY_ALERT)
 
     bruto = None
     sin_emparejar = None        # el offset MAYOR que no emparejó
@@ -1323,7 +1524,7 @@ def calcular_lags_anticipacion(db_path: str) -> Dict:
                 continue
             nodos_firma.append(id_nodo)
 
-            lag_detectado = _lag_detectado(conn, firma["features"], t0, id_nodo)
+            lag_detectado = _lag_detectado(conn, firma["features"], t0, id_nodo, firma)
             if lag_detectado is not None:
                 lags_firma.append(lag_detectado)
 
@@ -1336,7 +1537,7 @@ def calcular_lags_anticipacion(db_path: str) -> Dict:
             t_cal = _t0_calma(id_nodo)
             if t_cal is None:
                 continue
-            l_cal = _lag_detectado(conn, firma["features"], t_cal, id_nodo)
+            l_cal = _lag_detectado(conn, firma["features"], t_cal, id_nodo, firma)
             if l_cal is not None:
                 lags_calma.append(l_cal)
 
@@ -1504,6 +1705,7 @@ def entrenar_reconocimiento_no_sismico(
     db_path: str,
     max_eventos: Optional[int] = None,
     bots: Optional[List[str]] = None,
+    desde: Optional[str] = None,
 ) -> Dict:
     """Fase 1b — learn signatures from non-seismic natural events.
 
@@ -1522,22 +1724,32 @@ def entrenar_reconocimiento_no_sismico(
     """
     conn = conexion_de_lote(db_path)
 
-    # Derive if table is absent or empty
-    n_previos = 0
-    if _table_exists(conn, "tbl_eventos_no_sismicos"):
-        n_previos = conn.execute(
-            "SELECT COUNT(*) FROM tbl_eventos_no_sismicos"
-        ).fetchone()[0]
-    if n_previos == 0:
-        derivar_eventos_no_sismicos(conn)
+    # Se deriva SIEMPRE (INSERT OR IGNORE, idempotente). Antes solo si la
+    # tabla estaba vacía: el catálogo se congeló en su primera corrida y las
+    # tormentas Kp>=6 posteriores al 2026-10-04 nunca entraron (hallazgo
+    # 2026-12-14: 9 horas con Kp>=6, máx 7, sin catalogar).
+    derivar_eventos_no_sismicos(conn)
 
-    eventos = conn.execute(
-        "SELECT timestamp_blk, id_nodo, event_class, intensidad "
-        "FROM tbl_eventos_no_sismicos ORDER BY timestamp_blk"
-    ).fetchall()
+    if desde:
+        eventos = conn.execute(
+            "SELECT timestamp_blk, id_nodo, event_class, intensidad "
+            "FROM tbl_eventos_no_sismicos WHERE timestamp_blk > ? "
+            "ORDER BY timestamp_blk",
+            (desde,),
+        ).fetchall()
+    else:
+        eventos = conn.execute(
+            "SELECT timestamp_blk, id_nodo, event_class, intensidad "
+            "FROM tbl_eventos_no_sismicos ORDER BY timestamp_blk"
+        ).fetchall()
     if max_eventos:
         eventos = eventos[:max_eventos]
+    eventos, n_bloques = mezclar_por_bloques(eventos)
+    if n_bloques:
+        logger.info("Fase 1b: eventos en %d bloques de %d meses, orden mezclado "
+                "(semilla %d, A5)", n_bloques, MESES_BLOQUE, SEMILLA_BLOQUES)
 
+    _preparar_bandas(conn)
     memoria = FirmaMemoria(conn)
     bots_activos = {
         b: k for b, k in BOT_FEATURES.items() if bots is None or b in bots
@@ -1548,7 +1760,7 @@ def entrenar_reconocimiento_no_sismico(
         f"=== FASE 1b RECONOCIMIENTO NO SÍSMICO: {len(eventos)} eventos ==="
     )
     stats = {"eventos": len(eventos), "firmas_nuevas": 0, "recurrencias": 0,
-             "sin_datos": 0}
+             "sin_datos": 0, "ventanas_hueco_psique": 0}
 
     for idx, (ts_evento, id_nodo, event_class, intensidad) in enumerate(eventos):
         if idx % 500 == 0 and idx > 0:
@@ -1575,6 +1787,21 @@ def entrenar_reconocimiento_no_sismico(
                 else {k: v for k, v in features.items() if k in keys}
             )
             if len(sub) < MIN_FEATURES_POR_BOT[bot]:
+                # H11 (2026-12-09): el descarte de Delta por hueco psique
+                # queda marcado, no silencioso (regla 10 del repo). Se
+                # registra el total en stats y se loguean las primeras 5
+                # ventanas como ejemplo; el resto solo se cuenta.
+                if bot == "delta" and _es_ventana_hueco_psique(features):
+                    stats["ventanas_hueco_psique"] += 1
+                    if stats["ventanas_hueco_psique"] <= 5:
+                        logger.warning(
+                            "H11: ventana %s descartada para delta: "
+                            "cobertura psique %s días < %d "
+                            "(hueco 2026-01-02 → 2026-11-14)",
+                            evento_ref,
+                            features.get("psique_dias_ventana"),
+                            UMBRAL_DIAS_PSIQUE_H11,
+                        )
                 continue
             _, _, es_nueva = memoria.registrar(
                 bot, event_class, id_nodo, sub, evento_ref, ts_evento
@@ -1862,10 +2089,9 @@ def disciplina_trasfondo(db_path: str, anio: Optional[int] = None,
             # Reconocimiento ESPACIAL: ¿la memoria del bot PARA ESE NODO
             # anticipó el chiquito ahí? Sin firma en el nodo = ceguera local.
             firmas_nodo = [f for f in firmas_bot if f["id_nodo"] == nodo]
-            best = max((similitud(sub, f["features"]) for f in firmas_nodo),
-                       default=0.0)
+            reconocida = any(_reconoce(sub, f, SIMILARITY_ALERT) for f in firmas_nodo)
             conteo[bot]["evaluadas"] += 1
-            if best >= SIMILARITY_ALERT:
+            if reconocida:
                 conteo[bot]["reconocidas"] += 1
                 bots_acierto.append(bot)
             else:

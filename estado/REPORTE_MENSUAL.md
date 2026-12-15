@@ -1,59 +1,57 @@
 # 🗓️ Reporte mensual — Sentinel Omega
-*Generado 2026-12-01 00:00 hora MX — ventana 31 días*
+*Generado 2026-12-08 04:06 hora MX — ventana 31 días*
 
-> **Lectura rápida:** el sistema estuvo **inquieto** · Fantasma medio **10.1** (LOW · calma) · Muro con **267 breach(es)** · asertividad viva **80%** con ganancia **1.16×** (aporta).
+> **Lectura rápida:** el sistema estuvo **inquieto** · Fantasma medio **10.1** (LOW · calma) · Muro con **86 breach(es)** · asertividad viva **78%** con ganancia **0.96×** (no supera al azar).
 
 ## Resumen
-- Ciclos corridos: **7486**
+- Ciclos corridos: **7294**
 - Fantasma medio del periodo: **10.1**
-- Fantasma máximo: **19.9**
-- Breaches del Muro: **267**
-- Asertividad viva del periodo: **80%** (n=2744 resueltas)
+- Fantasma máximo: **16.6**
+- Breaches del Muro: **86**
+- Asertividad viva del periodo: **78%** (n=2776 resueltas)
 
-## 🌤️ GOES X-ray — Sin fulguración significativa
+## 🌤️ GOES X-ray — Fulguración solar (Alfa-2)
 
-> Flux máx 24 h: **6.8e-07 W/m²** a las 2026-12-01 05:00 (< clase C).
+> Clase NOAA: **C** (flux máx 1.5e-06 W/m²) a las 2026-12-08 10:00.
+> **M-class → WATCH**, **X-class → ALERT** (Alfa-2 vivo desde 2026-10-18).
 
 ## 🛰️ Alfa-2 · Anomalías térmicas por precedente de zona
 
 | Zona | Anomalías | Cobertura | Pases limpios / totales |
 |---|---:|---:|---:|
-| nodo039 | **1** | 0.85 | 26 / 72 |
-| nodo040 | **1** | 0.80 | 9 / 46 |
-| nodo010 | **1** | 0.93 | 39 / 90 |
-| nodo041 | **12** | 0.89 | 28 / 57 |
-| nodo042 | **12** | 0.84 | 25 / 76 |
-| nodo011 | **12** | 0.89 | 33 / 87 |
-| nodo043 | **23** | 0.86 | 29 / 70 |
-| nodo044 | **23** | 0.30 | 0 / 0 |
-| nodo012 | **23** | 0.88 | 31 / 77 |
+| nodo017 | **3** | 0.91 | 18 / 63 |
+| nodo033 | **3** | 0.95 | 43 / 78 |
+| nodo004 | **3** | 0.94 | 27 / 50 |
+| nodo018 | **1** | 0.94 | 41 / 88 |
+| nodo034 | **1** | 0.88 | 32 / 95 |
+| nodo005 | **1** | 0.89 | 33 / 61 |
 
 ## Cimática
-- Patrones `general`: 104895 (frecuencia máx 147)
-- Patrones `nodo`: 111071 (frecuencia máx 258)
+- Patrones `general`: 172024 (frecuencia máx 82)
+- Patrones `nodo`: 179882 (frecuencia máx 164)
 
 | Patrón | Ámbito | Evento asociado | Frecuencia |
 |---|---|---|---:|
-| 5170604 | nodo 19 | SISMO_M4_obs | 258 |
-| 5170630 | nodo 19 | SISMO_M4_obs | 200 |
-| 5170624 | nodo 19 | SISMO_M4_obs | 198 |
-| 5170460 | nodo 30 | SISMO_M5_low | 174 |
-| 5170548 | nodo 30 | SISMO_M5_low | 156 |
-| 5170381 | nodo 30 | SISMO_M5_low | 154 |
-| 5170167 | general | SISMO_M3_obs | 147 |
-| 5170168 | nodo 19 | SISMO_M3_obs | 147 |
-| 5170920 | nodo 30 | SISMO_M4 | 138 |
-| 5170314 | general | SISMO_M3_obs | 133 |
+| 5874815 | nodo 62 | SISMO_M5_low | 164 |
+| 5874789 | nodo 62 | SISMO_M5_low | 96 |
+| 5874814 | general | SISMO_M5_low | 82 |
+| 5874816 | nodo 40 | SISMO_M4 | 82 |
+| 5874772 | nodo 62 | SISMO_M5_low | 80 |
+| 5874761 | nodo 97 | SISMO_M5_low | 52 |
+| 5874723 | nodo 28 | SISMO_M4 | 48 |
+| 5874749 | nodo 97 | SISMO_M5_low | 48 |
+| 5874788 | general | SISMO_M5_low | 48 |
+| 5874833 | general | SISMO_M5_low | 47 |
 
 ## ✅ Aciertos — Últimos 31 días
 
 | Métrica | Valor |
 |---------|-------|
-| **Aciertos** | 2203 |
-| **Fallos** | 44 |
-| **Falsos positivos** | 497 |
-| **Tasa de acierto** | 80.1% `▓▓▓▓▓▓▓▓▓▓░░` |
-| **Total predicciones** | 2752 |
+| **Aciertos** | 2158 |
+| **Fallos** | 19 |
+| **Falsos positivos** | 599 |
+| **Tasa de acierto** | 77.5% `▓▓▓▓▓▓▓▓▓░░░` |
+| **Total predicciones** | 2784 |
 
 ![Distribución de veredictos](graficas/aciertos_31d_pastel.png)
 
@@ -61,14 +59,14 @@
 
 | Bot | Aciertos | Tasa | Confianza | Anticipación |
 |-----|----------|------|-----------|---------------|
-| omega | 336/343 | 98% `▓▓▓▓▓▓▓▓` | 0.40 | 0.1d |
-| beta1 | 335/343 | 98% `▓▓▓▓▓▓▓▓` | 0.27 | 0.1d |
-| beta2 | 312/343 | 91% `▓▓▓▓▓▓▓░` | 0.21 | 0.1d |
-| padre | 312/343 | 91% `▓▓▓▓▓▓▓░` | 0.18 | 0.1d |
-| alfa2 | 289/343 | 84% `▓▓▓▓▓▓▓░` | 0.24 | 0.1d |
-| loki | 244/343 | 71% `▓▓▓▓▓▓░░` | 0.30 | 0.1d |
-| alfa1 | 225/343 | 66% `▓▓▓▓▓░░░` | 0.44 | 0.1d |
-| delta | 150/343 | 44% `▓▓▓░░░░░` | 0.42 | 0.1d |
+| beta1 | 344/347 | 99% `▓▓▓▓▓▓▓▓` | 0.27 | 0.1d |
+| omega | 344/347 | 99% `▓▓▓▓▓▓▓▓` | 0.40 | 0.1d |
+| beta2 | 327/347 | 94% `▓▓▓▓▓▓▓▓` | 0.21 | 0.1d |
+| alfa1 | 302/347 | 87% `▓▓▓▓▓▓▓░` | 0.36 | 0.1d |
+| padre | 263/347 | 76% `▓▓▓▓▓▓░░` | 0.19 | 0.1d |
+| loki | 260/347 | 75% `▓▓▓▓▓▓░░` | 0.28 | 0.1d |
+| alfa2 | 244/347 | 70% `▓▓▓▓▓▓░░` | 0.28 | 0.1d |
+| delta | 74/347 | 21% `▓▓░░░░░░` | 0.46 | 0.1d |
 
 ![Desempeño por bot](graficas/aciertos_31d_barras.png)
 
@@ -78,10 +76,10 @@
 
 ## 📻 Cobertura Schumann — días con dato vs NULL (D4)
 
-Corte diario (`tbl_schumann_diario`): **38 días** registrados, **28 con dato** / **10 NULL**.
-Último día con dato: **2026-12-01** (4.66 %, fuente `tomsk_wpc_corte_diario`) — 🟢 LIVE — el corte es de hoy.
-Último corte registrado: **2026-12-01** (fuente `tomsk_wpc_corte_diario`, actividad 4.66 %).
-`schumann_hz` en `TBL_PRECURSORES_COSMICOS`: **0 no-nulos de 3729** — la regla Schumann sigue deshabilitada (ítem 19) mientras no haya Hz calibrada.
+Corte diario (`tbl_schumann_diario`): **45 días** registrados, **36 con dato** / **9 NULL**.
+Último día con dato: **2026-12-08** (1.92 %, fuente `tomsk_wpc_corte_diario`) — 🟢 LIVE — el corte es de hoy.
+Último corte registrado: **2026-12-08** (fuente `tomsk_wpc_corte_diario`, actividad 1.92 %).
+`schumann_hz` en `TBL_PRECURSORES_COSMICOS`: **0 no-nulos de 4089** — la regla Schumann sigue deshabilitada (ítem 19) mientras no haya Hz calibrada.
 
 
 ## ℹ️ Cómo leer este reporte

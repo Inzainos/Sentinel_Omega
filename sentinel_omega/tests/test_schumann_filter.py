@@ -352,22 +352,23 @@ class TestNodosTopologia:
         nodes = repo.get_nodos()
         assert nodes[0]["saturacion"] <= 1.0
 
-    def test_seed_has_125_nodes(self):
-        assert len(SEED_NODOS) == 125
+    def test_seed_has_129_nodes(self):
+        # 125 originales + 4 de A2 (2026-12-14)
+        assert len(SEED_NODOS) == 129
 
     def test_seed_node_types_distribution(self):
         real = [n for n in SEED_NODOS if n["tipo"] == "real"]
         ghost = [n for n in SEED_NODOS if n["tipo"] == "ghost"]
         geobat = [n for n in SEED_NODOS if n["tipo"] == "geobattery"]
-        assert len(real) == 50
-        assert len(ghost) == 50
-        assert len(geobat) == 25
+        assert len(real) == 51
+        assert len(ghost) == 52
+        assert len(geobat) == 26
 
     def test_seed_topology_inserts_all(self, repo):
         count = seed_topology(repo)
-        assert count == 125
+        assert count == 129
         nodes = repo.get_nodos()
-        assert len(nodes) == 125
+        assert len(nodes) == 129
 
     def test_node_saturation_ranking_filters_by_region(self, repo):
         repo.bulk_upsert_nodos([

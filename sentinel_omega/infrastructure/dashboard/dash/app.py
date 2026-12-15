@@ -1,6 +1,6 @@
 """
 Sentinel Omega Dashboard - Dash Plotly
-17 tabs specification from 06_DASHBOARD_WEB.txt
+17 tabs de 06_DASHBOARD_WEB.txt + 4 D1–D4 + 8 ejes por módulo A7 (2026-12-14) = 29, agrupadas en el orden de Doc(6)
 Dark theme #0a0a0a, port 8128, basic auth via DASH_USER/DASH_PASS
 """
 import os
@@ -155,6 +155,7 @@ a{color:var(--accent-violet)}
 .sidebar.collapsed{transform:translateX(-240px)}
 .sidebar-header{padding:12px 18px;font-weight:800;color:var(--text);border-bottom:1px solid var(--border);margin:0 12px 10px 12px}
 .sidebar-menu{display:block}
+.sidebar-seccion{margin:14px 16px 2px 16px;font-size:11px;font-weight:800;letter-spacing:1.2px;text-transform:uppercase;color:var(--accent-cyan);opacity:.8}
 .sidebar-item{display:flex;align-items:center;gap:10px;padding:10px 16px;margin:4px 12px;border-radius:10px;color:var(--muted);cursor:pointer;transition:all .18s}
 .sidebar-item:hover{background:var(--cream);color:var(--text)}
 .sidebar-item.active{background:var(--cream);color:var(--accent-violet);border:1px solid var(--accent-violet)}
@@ -543,6 +544,12 @@ def layout_mapas():
                          html.Ul([
                              html.Li("Mapa interactivo Mapbox: nodos con lat/lon, color por estado activo/inactivo y tamaño por energía"),
                              html.Li("Hover con nombre, ID, tipo, peso y saturación"),
+                             # A2 (2026-12-14): saturación recalculada a diario por
+                             # red_uvg.actualizar_red; se muestra su marca real.
+                             html.Li(f"Saturación = percentil de la energía de 30 d contra la historia propia "
+                                     f"del nodo (NULL sin historia) · último recálculo "
+                                     f"{query_df('SELECT MAX(intensidad_at) u FROM TBL_NODOS_TOPOLOGIA')['u'].iloc[0] or 'SIN DATO'} UTC"
+                                     f" · recálculo diario en el barrido 00:45."),
                          ], style={"color":"var(--muted)"})
                      ], className="card"),
                      dcc.Graph(figure=fig, className="card"),
@@ -972,22 +979,46 @@ tab_builders = {
     "tab-loteria": layout_loteria,
 }
 
+# D1–D4 (auditoría docs originales 2026-12-14): reportes, galería cimática,
+# carga terrestre estimada y trazabilidad por evento. Módulo aparte con
+# cálculo puro probado en tests/test_dash_vistas_auditoria.py.
+from vistas_auditoria import construir as _construir_vistas_auditoria
+_tabs_aud, _builders_aud, _registrar_aud = _construir_vistas_auditoria(
+    query_df, BASE_DIR.parent / "estado")
+tabs_info.extend(_tabs_aud)
+tab_builders.update(_builders_aud)
+_registrar_aud(app)
+
+# A7 (GO del Capitán 2026-12-14): tablero POR MÓDULO en el orden de Doc(6):
+# Inicio · Operación · Red VG 3D · SNT · Beta · Alfa · Delta · Padre ·
+# Reportes · Auditoría. Pestañas-eje nuevas por sección; las existentes se
+# agrupan bajo su sección (ninguna se borra).
+from vistas_por_bot import construir as _construir_por_bot, ordenar_tabs as _ordenar_tabs
+_tabs_bot, _builders_bot, _registrar_bot = _construir_por_bot(query_df)
+tabs_info.extend(_tabs_bot)
+tab_builders.update(_builders_bot)
+_registrar_bot(app)
+tabs_info[:] = _ordenar_tabs(tabs_info)
+
+
+def _menu_por_seccion():
+    hijos, seccion = [], None
+    for t in tabs_info:
+        if t.get("seccion") != seccion:
+            seccion = t.get("seccion")
+            hijos.append(html.Div(seccion, className="sidebar-seccion"))
+        hijos.append(html.Button(
+            t["label"], id={'type': 'sidebar-tab-btn', 'index': t["id"]}, n_clicks=0,
+            className='sidebar-item', style={'width': '100%', 'textAlign': 'left'}))
+    return hijos
+
 app.layout = html.Div(id="app-root", children=[
     dcc.Store(id='sidebar-collapsed-store', storage_type='local', data=False),
     html.Div(className="cymatic-grid"),
     dcc.Location(id="url", refresh=False),
     html.Div(id='sidebar', className='sidebar', children=[
         html.Div(className='sidebar-header', children=[html.Span('Sentinel Omega')]),
-        html.Div(className='sidebar-menu', children=[
-            html.Button(
-                t["label"],
-                id={'type':'sidebar-tab-btn','index':t["id"]},
-                n_clicks=0,
-                className='sidebar-item',
-                style={'width':'100%','textAlign':'left'}
-            )
-            for t in tabs_info
-        ])
+        html.Div(className='sidebar-menu', children=_menu_por_seccion())
     ]),
     html.Button('', id='sidebar-overlay', className='sidebar-overlay', n_clicks=0),
     html.Div(id="main-container", children=[
