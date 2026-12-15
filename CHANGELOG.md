@@ -1,5 +1,13 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-15 — Limpieza de archivos que ya no aplican
+
+Con GO del Capitán. 31 GB liberados: 9 copias viejas de la DB (quedan 3,
+verificadas con `quick_check`), 13 entornos de `_trabajo`, 3 logs viejos, 175
+archivos chicos (`.bak`, `.orig`, `respaldo_fase2_*`), copias de `.env` y las
+unidades y el script del Concilio retirado. Copia de lo chico y listas en
+`~/backups/Sentinel_Omega/limpieza_2026-12-15/`.
+
 ## [Unreleased] - 2026-12-15 — Mensajes de Telegram: cortos, sin repetir, y el color exige muros
 
 Suite completa: exit 0 (2 archivos de `dash` saltados en `.venv`; pasan con
