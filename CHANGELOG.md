@@ -1,5 +1,27 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-15 — Reentrenamiento desde cero, índices y memoria
+
+Orden del Capitán. Suite completa: exit 0. Detalle de consultas en
+`estado/planes-2026-12-15.log`; corrida en `estado/reentreno_20261215.log`.
+
+- **Entrenar parte de cero.** `core/memoria_aprendida.py` es la lista única de lo
+  que se borra (pesos, patrones, firmas, Juez de entrenamiento). `entrenar` se
+  niega a correr sobre memoria previa salvo `continuar=True`. Las predicciones
+  vivas guardadas como `pre_*` no se tocan: el borrado anterior se las llevaba.
+- **RAM.** Cada verificación leía 66 GB por falta de índices en cimática y eso
+  llenaba la caché de Kali. Nuevos: `idx_cimatica_clase_ultima`,
+  `idx_cimatica_ultima`, `idx_sismos_fuente_nodo_time`, `idx_juez_discrimina`,
+  `idx_juez_bot_res_sev`, `idx_juez_pendientes`.
+- **Error propio corregido.** `idx_juez_bot_res_sev` desvió la consulta de la
+  racha y la Fase 1 llegó a 4 min por 1,000 sismos. Ahora va con `INDEXED BY`;
+  la prueba usa las estadísticas reales y cae con la versión anterior.
+- **4 índices duplicados fuera** (`deploy/quitar_indices_duplicados.py`).
+- **Patrones con la fecha del evento**, no la del entrenamiento.
+- **Resultado:** DB 7.2 -> 3.55 GB; patrones 524,414 -> 352,286; firmas 48,868.
+  La ganancia NO cambió (beta1 0.2501, padre 0.0701) y seis bots siguen sin
+  firmas exigibles: limpiar no los hizo discriminar mejor.
+
 ## [Unreleased] - 2026-12-15 — Limpieza de archivos que ya no aplican
 
 Con GO del Capitán. 31 GB liberados: 9 copias viejas de la DB (quedan 3,

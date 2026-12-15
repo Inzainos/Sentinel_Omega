@@ -60,26 +60,13 @@ REPORTE_OUT = RAIZ / "estado" / "REPORTE_REBUILD.md"
 # verificar respaldo → GO → borrar.
 RESPALDOS_DIR = RAIZ / "respaldos-rebuild"
 
-# Memoria aprendida a vaciar (se reconstruye desde cero). NUNCA se toca la
-# fase 'viva' del Juez ni el backcast crudo.
-WIPE = [
-    ("TBL_FIRMAS", "DELETE FROM TBL_FIRMAS"),
-    ("tbl_firma_eventos", "DELETE FROM tbl_firma_eventos"),
-    ("tbl_firmas_menores", "DELETE FROM tbl_firmas_menores"),
-    ("TBL_PESOS_BOTS", "DELETE FROM TBL_PESOS_BOTS"),
-    ("TBL_JUEZ_AUDITORIA(entren)",
-     "DELETE FROM TBL_JUEZ_AUDITORIA WHERE fase != 'viva'"),
-    ("tbl_correlaciones_padre", "DELETE FROM tbl_correlaciones_padre"),
-    ("tbl_correlaciones_omega", "DELETE FROM tbl_correlaciones_omega"),
-    ("tbl_orden_precursores", "DELETE FROM tbl_orden_precursores"),
-    ("tbl_orden_veredictos", "DELETE FROM tbl_orden_veredictos"),
-    ("tbl_secuencia_nodos", "DELETE FROM tbl_secuencia_nodos"),
-    ("tbl_secuencia_veredictos", "DELETE FROM tbl_secuencia_veredictos"),
-    ("tbl_cimatica_patrones", "DELETE FROM tbl_cimatica_patrones"),
-    ("tbl_sesgo_aprendizaje", "DELETE FROM tbl_sesgo_aprendizaje"),
-    ("tbl_factores_lag", "DELETE FROM tbl_factores_lag"),
-    ("tbl_lag_anticipacion", "DELETE FROM tbl_lag_anticipacion"),
-]
+# Memoria aprendida a vaciar (se reconstruye desde cero). La lista vive en
+# core/memoria_aprendida.py porque `entrenar()` exige esas mismas tablas vacías.
+# NUNCA se tocan las predicciones en vivo del Juez ('viva', 'pre_*') ni el
+# backcast crudo.
+from sentinel_omega.core.memoria_aprendida import MEMORIA, vaciar  # noqa: E402
+
+WIPE = [(tabla, f"DELETE FROM {tabla} {donde}".strip()) for tabla, donde in MEMORIA]
 
 resumen: dict = {"pasos": [], "inicio": None, "fin": None}
 
@@ -134,16 +121,11 @@ def parar_launcher():
 
 
 def vaciar_memoria():
-    conn = sqlite3.connect(DB)
-    borradas = {}
-    for nombre, sql in WIPE:
-        try:
-            borradas[nombre] = conn.execute(sql).rowcount
-        except sqlite3.OperationalError:
-            borradas[nombre] = "n/a"
-    conn.commit()
-    conn.close()
-    return borradas
+    conn = sqlite3.connect(DB, timeout=60)
+    try:
+        return vaciar(conn)
+    finally:
+        conn.close()
 
 
 def respaldar_memoria():
@@ -255,7 +237,7 @@ def tuning(vacuum: bool):
     return f"ANALYZE + optimize{' + VACUUM' if vacuum else ''}"
 
 
-def entrenar():
+def entrenar(continuar: bool = False):
     from sentinel_omega.infrastructure.pipeline.entrenamiento import entrenar
     # La Fase 1 por bot, un proceso cada uno. El módulo existía con sus pruebas
     # desde antes y NADIE lo llamaba --- el rebuild usaba el secuencial. Techo
@@ -269,7 +251,7 @@ def entrenar():
     import os
     paralelo = os.environ.get("REBUILD_PARALELO", "0") == "1"
     logger.info("Fase 1 en %s", "PARALELO (por bot)" if paralelo else "SERIE")
-    return entrenar(DB, paralelo=paralelo)
+    return entrenar(DB, paralelo=paralelo, continuar=continuar)
 
 
 def disciplina_y_barrido():
@@ -486,9 +468,17 @@ def main():
     if not args.no_wipe:
         respaldo_o_abortar()
         _paso("Vaciar memoria aprendida", vaciar_memoria)
+        if not resumen["pasos"][-1]["ok"]:
+            logger.error("El borrado FALLÓ (revertido): no se entrena encima "
+                         "de la memoria anterior")
+            raise SystemExit(1)
     _paso("init_database (migración + índices + vistas)", inicializar)
     _paso("Tuning previo (ANALYZE + optimize)", lambda: tuning(vacuum=False))
-    _paso("Entrenamiento completo", entrenar)
+    _paso("Entrenamiento completo", lambda: entrenar(continuar=args.no_wipe))
+    if not resumen["pasos"][-1]["ok"]:
+        logger.error("El entrenamiento FALLÓ: no se disciplina ni se reporta "
+                     "sobre memoria a medias")
+        raise SystemExit(1)
     _paso("Disciplina + barrido (cruces)", disciplina_y_barrido)
     _paso("Tuning final (VACUUM + ANALYZE)",
           lambda: tuning(vacuum=not args.no_vacuum))

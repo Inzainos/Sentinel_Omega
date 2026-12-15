@@ -25,6 +25,7 @@ from datetime import datetime
 from typing import Dict, List, Optional
 
 from sentinel_omega.core.marca_entrenamiento import marca_de_entrenamiento
+from sentinel_omega.core.memoria_aprendida import exige_memoria_vacia
 from sentinel_omega.core.firmas.signature_engine import (
     FEATURE_KEYS,
     MIN_DIMENSIONES_COMPARABLES,
@@ -1089,6 +1090,7 @@ def calcular_umbral_muro(db_path: str) -> Dict[str, Dict]:
     return umbral
 
 
+@exige_memoria_vacia
 @marca_de_entrenamiento
 def entrenar(
     db_path: str,
@@ -1096,6 +1098,9 @@ def entrenar(
     paralelo: bool = False,
 ) -> Dict:
     """Full training run: Fase 1 (seismic) + Fase 1b (non-seismic) + Fase 2 + lags + correlaciones.
+
+    Parte de memoria VACÍA (pesos, firmas, patrones): con restos de otra corrida
+    levanta `MemoriaNoVacia`. `continuar=True` lo salta (`core/memoria_aprendida`).
 
     Envuelto en la medición del sesgo de aprendizaje (realidad vs fantasía):
     se mide ANTES del pre-entrenamiento (línea base, sin castigo) y DESPUÉS

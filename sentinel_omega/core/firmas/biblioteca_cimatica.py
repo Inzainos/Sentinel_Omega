@@ -68,9 +68,11 @@ def ensure_biblioteca(conn: sqlite3.Connection) -> None:
             "BIBLIOTECA: índice único (clave, clase) no creado — hay "
             "duplicados y el integrador por evento queda inerte: %s", e,
         )
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_cimatica_bib_clave ON tbl_cimatica_biblioteca(clave_figura)"
-    )
+        # Solo aquí hace falta: el único (clave, clase) ya cubre `clave_figura`.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_cimatica_bib_clave "
+            "ON tbl_cimatica_biblioteca(clave_figura)"
+        )
 
 
 def _norm(v: Any) -> float:

@@ -153,7 +153,7 @@ def test_el_rebuild_puede_pedir_la_fase_1_en_paralelo():
 
     fuente = Path("deploy/rebuild_completo.py").read_text()
     assert "REBUILD_PARALELO" in fuente
-    assert "entrenar(DB, paralelo=paralelo)" in fuente
+    assert "entrenar(DB, paralelo=paralelo, continuar=continuar)" in fuente
     # y por defecto, serie: la opción segura no necesita que nadie se acuerde
     assert 'os.environ.get("REBUILD_PARALELO", "0") == "1"' in fuente
 

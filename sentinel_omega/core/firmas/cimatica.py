@@ -74,9 +74,18 @@ def _ensure_tabla(conn: sqlite3.Connection) -> None:
         "ultima_vez TEXT DEFAULT (datetime('now')), "
         "UNIQUE(clave, ambito, id_nodo))"
     )
+    # Buscar por `clave` ya lo cubre el UNIQUE(clave, ambito, id_nodo); el índice
+    # aparte sobre (clave) era una copia de 502 MB (medido 2026-12-15).
+    # Víspera de cada evento (retroetiquetar, biblioteca). Sin este índice cada
+    # sismo leía la tabla entera: 2,266 MB x ~30 sismos = 66 GB por
+    # verificación, que llenaban la RAM y trababan Kali (medido 2026-12-15).
     conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_cimatica_clave "
-        "ON tbl_cimatica_patrones(clave)"
+        "CREATE INDEX IF NOT EXISTS idx_cimatica_clase_ultima "
+        "ON tbl_cimatica_patrones(event_class, ultima_vez)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_cimatica_ultima "
+        "ON tbl_cimatica_patrones(ultima_vez)"
     )
 
 
@@ -111,6 +120,7 @@ def registrar_snapshot(
     commit: bool = True,
     silencioso: bool = False,
     entrenamiento: bool = False,
+    cuando: Optional[str] = None,
 ) -> Tuple[int, bool, int]:
     """Registra el snapshot: alta con telemetría completa si es nuevo,
     frecuencia+1 si ya existe. Devuelve (patron_id, es_nuevo, frecuencia).
@@ -119,6 +129,9 @@ def registrar_snapshot(
     histórico): el llamador controla el commit y no se inunda el log.
     entrenamiento=True anota además el conteo en `frec_entrenada`
     (exige `_preparar_reentrenamiento` antes).
+    cuando = fecha UTC de lo observado; None = ahora (ruta viva). La historia
+    tiene que traer la SUYA: con la fecha del entrenamiento, los 352 mil
+    patrones caían en la «víspera» del siguiente sismo real.
     """
     clave = clave_patron(features)
     if not clave:
@@ -135,10 +148,12 @@ def registrar_snapshot(
     if fila is None:
         cur = conn.execute(
             "INSERT INTO tbl_cimatica_patrones "
-            "(clave, ambito, id_nodo, event_class, telemetria_json) "
-            "VALUES (?, ?, ?, ?, ?)",
+            "(clave, ambito, id_nodo, event_class, telemetria_json, "
+            " primera_vez, ultima_vez) "
+            "VALUES (?, ?, ?, ?, ?, datetime(COALESCE(?, 'now')), "
+            " datetime(COALESCE(?, 'now')))",
             (clave, ambito, id_nodo, event_class,
-             json.dumps(features, default=float)),
+             json.dumps(features, default=float), cuando, cuando),
         )
         if entrenamiento:
             conn.execute("UPDATE tbl_cimatica_patrones SET frec_entrenada = 1 "
@@ -172,8 +187,12 @@ def registrar_snapshot(
     nueva_ec = ec_previa or event_class
     conn.execute(
         "UPDATE tbl_cimatica_patrones SET frecuencia = frecuencia + 1, "
-        "event_class = ?, ultima_vez = datetime('now') WHERE patron_id = ?",
-        (nueva_ec, patron_id),
+        "event_class = ?, "
+        # Los barridos no van en orden (sísmicos y luego no sísmicos).
+        "primera_vez = MIN(primera_vez, datetime(COALESCE(?, 'now'))), "
+        "ultima_vez = MAX(ultima_vez, datetime(COALESCE(?, 'now'))) "
+        "WHERE patron_id = ?",
+        (nueva_ec, cuando, cuando, patron_id),
     )
     if entrenamiento:
         conn.execute("UPDATE tbl_cimatica_patrones SET frec_entrenada = "
@@ -261,6 +280,7 @@ def entrenar_cimatica(
             _, es_nuevo, _ = registrar_snapshot(
                 conn, features, id_nodo=nodo_reg, event_class=clase,
                 commit=False, silencioso=True, entrenamiento=True,
+                cuando=ts,
             )
             stats["patrones_nuevos" if es_nuevo else "incrementos"] += 1
         if stats["eventos"] % 1000 == 0:

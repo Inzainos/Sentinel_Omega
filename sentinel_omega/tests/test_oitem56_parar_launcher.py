@@ -52,7 +52,7 @@ def _run(monkeypatch, parar_falla):
     monkeypatch.setattr(mod, "vaciar_memoria", vaciar)
     monkeypatch.setattr(mod, "inicializar", lambda: "ok")
     monkeypatch.setattr(mod, "tuning", lambda vacuum: "ok")
-    monkeypatch.setattr(mod, "entrenar", lambda: "ok")
+    monkeypatch.setattr(mod, "entrenar", lambda **k: "ok")
     monkeypatch.setattr(mod, "disciplina_y_barrido", lambda: {})
     monkeypatch.setattr(mod, "generar_reportes", lambda: "ok")
     monkeypatch.setattr(mod, "escribir_reporte_rebuild", lambda: "ok")

@@ -384,6 +384,9 @@ def competencia_por_clase(
         filas = conn.execute(
             "SELECT LOWER(bot_name), verdad, resultado FROM TBL_JUEZ_AUDITORIA "
             f"WHERE fase IN ({','.join('?' * len(FASES_QUE_DISCRIMINAN))}) "
+            # Redundante a propósito: habilita el índice parcial
+            # idx_juez_discrimina (juez.py) y evita leer la tabla entera.
+            "AND fase != 'reconocimiento' "
             "AND resultado IN ('ACIERTO', 'FALLO') AND verdad != '' "
             "AND verdad NOT LIKE 'sin eventos%'",
             FASES_QUE_DISCRIMINAN,

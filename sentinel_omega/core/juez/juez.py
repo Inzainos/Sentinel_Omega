@@ -79,9 +79,27 @@ class Juez:
                 "CREATE INDEX IF NOT EXISTS idx_juez_bot_id "
                 "ON TBL_JUEZ_AUDITORIA(bot_name, id)"
             )
+            # Los dos resúmenes que se recalculan al arrancar y tras cada
+            # verificación leían la tabla entera (1.6 GB cada vez, 2026-12-15).
+            # El parcial deja fuera el entrenamiento, que es casi todo.
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_juez_bot_res_sev "
+                "ON TBL_JUEZ_AUDITORIA(bot_name, resultado, severidad)"
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_juez_discrimina "
+                "ON TBL_JUEZ_AUDITORIA(fase, resultado, bot_name, verdad) "
+                "WHERE fase != 'reconocimiento'"
+            )
+            # Los pendientes se buscan en cada evento; por `fase` sola se leían
+            # todas las filas de la fase (80 % del SQL de la Fase 1).
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_juez_pendientes "
+                "ON TBL_JUEZ_AUDITORIA(fase) WHERE resultado = 'PENDIENTE'"
+            )
             self._conn.commit()
         except sqlite3.Error as e:
-            logger.debug("no se pudo crear idx_juez_bot_id: %s", e)
+            logger.warning("JUEZ: índices no creados, irá lento: %s", e)
         Juez._INDICES_LISTOS = True
 
     def reincidencia(self, bot_name: str) -> int:
@@ -108,15 +126,28 @@ class Juez:
         # segundos** de un entrenamiento de 40 eventos, el 62 % del tiempo.
         # Lo introduje yo el día anterior al añadir la racha; el índice que le
         # faltaba va en `asegurar_indices()`.
+        # `INDEXED BY` a propósito: sin estadísticas, SQLite prefería
+        # (bot_name, resultado, severidad) y ordenaba TODAS las filas del bot en
+        # cada evento; la Fase 1 llegó a 4 min por 1,000 sismos (2026-12-15).
         self.asegurar_indices()
-        filas = self._conn.execute(
-            "SELECT resultado FROM TBL_JUEZ_AUDITORIA "
+        consulta = (
+            "SELECT resultado FROM TBL_JUEZ_AUDITORIA {} "
             "WHERE bot_name = ? AND resultado IN ('FALLO', 'ACIERTO') "
             "AND verdad != '' AND verdad NOT LIKE 'sin eventos%' "
             "ORDER BY id DESC "
-            "LIMIT ?",
-            (bot_name, REINCIDENCIA_MAXIMA + 1),
-        ).fetchall()
+            "LIMIT ?"
+        )
+        valores = (bot_name, REINCIDENCIA_MAXIMA + 1)
+        try:
+            filas = self._conn.execute(
+                consulta.format("INDEXED BY idx_juez_bot_id"), valores).fetchall()
+        except sqlite3.OperationalError as e:
+            if "no such index" not in str(e):
+                raise
+            # Mismo resultado, solo más lento: una base sin el índice no debe
+            # dejar al Juez sin evaluar.
+            logger.warning("JUEZ: falta idx_juez_bot_id; la racha irá lenta")
+            filas = self._conn.execute(consulta.format(""), valores).fetchall()
         racha = 0
         for (res,) in filas:
             if res != "FALLO":

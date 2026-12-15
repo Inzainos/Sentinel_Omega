@@ -505,7 +505,19 @@ def relanzar_entrenamiento(db_path: str, dry_run: bool) -> None:
     if dry_run:
         logger.info("[DRY-RUN] No se relanza el entrenamiento real")
         return
+    from sentinel_omega.core.memoria_aprendida import vaciar
     from sentinel_omega.infrastructure.pipeline.entrenamiento import entrenar
+    # La purga de arriba solo quita lo que depende del nodo. Los pesos y los
+    # patrones generales también son de la corrida anterior (caso A2,
+    # 2026-12-14): se respaldan en tabla y se vacía todo antes de entrenar.
+    sufijo = f"pre_entreno_{_ts_run}"
+    conn = sqlite3.connect(db_path, timeout=60)
+    try:
+        for tabla in ("TBL_PESOS_BOTS", "tbl_cimatica_patrones"):
+            respaldar_y_purgar_tabla(conn, tabla, sufijo, "", dry_run)
+        vaciar(conn)
+    finally:
+        conn.close()
     logger.info("=== Relanzando entrenamiento completo ===")
     resultado = entrenar(db_path)
     logger.info(f"Entrenamiento completo: {resultado}")
