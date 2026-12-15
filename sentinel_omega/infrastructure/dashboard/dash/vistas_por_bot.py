@@ -189,6 +189,14 @@ def construir(query_df: Callable[..., pd.DataFrame]):
             df = df[df["bot_name"].isin(bots)]
         return ganancia_molchan(df)
 
+    def _periodo_molchan():
+        """De cuándo es la ganancia: se calcula aparte y puede estar vieja."""
+        r = query_df("SELECT date(MIN(timestamp),'unixepoch') AS de, "
+                     "date(MAX(timestamp),'unixepoch') AS a FROM tbl_veredictos_molchan")
+        if r.empty or not r.iloc[0]["a"]:
+            return "sin medición"
+        return f"medida del {r.iloc[0]['de']} al {r.iloc[0]['a']}, NO de estos 7 días"
+
     def _bloque_bot(bots, titulo):
         v = _votos(7, bots)
         if v.empty:
@@ -202,8 +210,8 @@ def construir(query_df: Callable[..., pd.DataFrame]):
                 t[c] = t[c].round(3)
         return _card(html.H4(titulo),
                      html.P("Votos vivos 7 d por predicción:"), _tabla(conteo),
-                     html.P("Asertividad (viva_real, 7 d) junto a la ganancia de Molchan histórica — "
-                            "nunca una sin la otra:", style={"marginTop": "10px"}),
+                     html.P("Asertividad (viva_real, 7 d) junto a la ganancia de Molchan histórica "
+                            f"({_periodo_molchan()}) — nunca una sin la otra:", style={"marginTop": "10px"}),
                      _tabla(t))
 
     def _firmas(bots):

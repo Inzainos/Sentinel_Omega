@@ -1,5 +1,16 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-15 — La suite escribía en la base viva
+
+- **Dato falso en producción.** `test_pipeline` simula las fuentes pero no la
+  escritura: 8 horas de `tbl_psique_financiera` (12-14 21:00 a 12-15 18:00 UTC)
+  quedaron con VIX 18 / miedo 50 marcados como medidos, y filas vacías en
+  `tbl_delta_cross`. Entraron al reentrenamiento de hoy. Filas sin corregir:
+  esperan el GO del Capitán (pasarlas a NULL).
+- `tests/conftest.py` abre en solo lectura todo lo que viva en `data/`.
+- El tablero por bot dice de qué fechas es la ganancia de Molchan: se quedó en
+  el 2026-11-06 y ningún programa la actualiza.
+
 ## [Unreleased] - 2026-12-15 — Reentrenamiento desde cero, índices y memoria
 
 Orden del Capitán. Suite completa: exit 0. Detalle de consultas en

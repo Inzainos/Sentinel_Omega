@@ -24,10 +24,36 @@ se descartó: el código no debe cambiar de comportamiento según quién lo corr
 from __future__ import annotations
 
 import os
+import sqlite3
 
 import tempfile
+from pathlib import Path
+from urllib.parse import quote, unquote, urlsplit
 
 import pytest
+
+# La base viva, SOLO LECTURA para toda la suite (2026-12-15). `test_pipeline`
+# simula las fuentes pero no la escritura: cada corrida dejaba en producción un
+# VIX de 18.0 y un miedo de 50 marcados como medidos, encima del dato real de
+# esa hora (8 horas afectadas). Se corta en `connect`, que es por donde pasan
+# todos, y no prueba por prueba: la siguiente que se olvide también queda fuera.
+_DATOS_VIVOS = (Path(__file__).resolve().parents[1] / "data").resolve()
+_conectar_real = sqlite3.connect
+
+
+def _conectar_sin_tocar_produccion(database, *args, **kwargs):
+    texto = os.fspath(database) if not isinstance(database, bytes) else database.decode()
+    es_uri = texto.startswith("file:")
+    ruta = unquote(urlsplit(texto).path) if es_uri else texto
+    if ruta and ruta != ":memory:":
+        real = Path(ruta).resolve()
+        if real.parent == _DATOS_VIVOS and not (es_uri and "mode=ro" in texto):
+            kwargs["uri"] = True
+            database = f"file:{quote(str(real))}?mode=ro"
+    return _conectar_real(database, *args, **kwargs)
+
+
+sqlite3.connect = _conectar_sin_tocar_produccion
 
 # Al IMPORTAR, no en un fixture: `alert_queue` fija su ruta al cargarse. Su
 # default es la cola viva, así que sin esto un test con `dry_run=False` le
