@@ -254,6 +254,13 @@ def entrenar(continuar: bool = False):
     return entrenar(DB, paralelo=paralelo, continuar=continuar)
 
 
+def bandas_por_lugar():
+    from sentinel_omega.core.firmas.bandas_lugar_memoria import entrenar_bandas_lugar
+    return {b: f"{e['acierto']:.3f} [{e['ic_bajo']:.3f}, {e['ic_alto']:.3f}]"
+               + ("" if e["habla"] else " calla")
+            for b, e in entrenar_bandas_lugar(DB).items()}
+
+
 def disciplina_y_barrido():
     from sentinel_omega.infrastructure.pipeline.entrenamiento import (
         disciplina_trasfondo,
@@ -479,6 +486,7 @@ def main():
         logger.error("El entrenamiento FALLÓ: no se disciplina ni se reporta "
                      "sobre memoria a medias")
         raise SystemExit(1)
+    _paso("Bandas por lugar (víspera/calma)", bandas_por_lugar)
     _paso("Disciplina + barrido (cruces)", disciplina_y_barrido)
     _paso("Tuning final (VACUUM + ANALYZE)",
           lambda: tuning(vacuum=not args.no_vacuum))

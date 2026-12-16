@@ -1520,6 +1520,24 @@ def _build_live_features(runner, conn=None) -> dict:
     return features
 
 
+def _leer_bandas_lugar(conn, geo) -> list:
+    """Bandas por lugar (2026-12-15): ¿qué nodos se parecen ahora a SU víspera?
+
+    Solo hablan los bots que superaron al azar en años que no habían visto. La
+    lectura queda en `tbl_bandas_lugar_lectura` y como evidencia del Padre; no
+    cambia el veredicto del consenso.
+    """
+    from sentinel_omega.core.firmas.bandas_lugar_memoria import leer_ahora
+    avisos = leer_ahora(conn)
+    if getattr(geo, "metadata", None) is not None:
+        geo.metadata["bandas_lugar"] = avisos
+    if avisos:
+        logger.info("BANDAS POR LUGAR: %d avisos; más fuertes: %s", len(avisos), "; ".join(
+            f"{a['bot']} nodo {a['id_nodo']} ({a['puntaje']:.2f} > {a['umbral']:.2f})"
+            for a in avisos[:3]))
+    return avisos
+
+
 def _auditar_ciclo(geo, repo, runner, config=None) -> None:
     """Firma matching + Juez registration/resolution for this cycle."""
     try:
@@ -1530,6 +1548,10 @@ def _auditar_ciclo(geo, repo, runner, config=None) -> None:
         conn = repo._conn
         memoria = FirmaMemoria(conn)
         juez = Juez(conn)
+        try:
+            _leer_bandas_lugar(conn, geo)
+        except Exception as e:  # noqa: BLE001 — el ciclo sigue sin esta evidencia
+            logger.warning("Bandas por lugar no disponibles (non-blocking): %s", e)
 
         # Serie viva de Schumann: RETIRADA del ciclo (2026-10-26). El corte
         # diario al empezar el ciclo escribe la lectura del día (1 fila/día
