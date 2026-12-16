@@ -1,5 +1,20 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-15 — Resultado del entrenamiento desde cero con piso M4.5
+
+19:53 a 21:24, 48.868 firmas, 0 fallas de memoria. Sentinel arriba a las 21:28.
+
+- **beta1** (causal / falsa alarma / ganancia): 18-oct .89 / .235 / .655; hoy con
+  parecido 0.70 .975 / .725 / .250; hoy con 0.75 **.900 / .260 / .640**.
+- **padre:** .945 / .875 / .070, igual que en la corrida anterior. Los otros seis
+  bots siguen sin una sola firma exigible: aprender desde M4.5 no los cambió.
+- **Mismo lugar en otra fecha** (2.500 pares): beta1 reconoce 81 % antes del sismo
+  y 76 % en calma con M4.5+ (81 % y 77 % con M5.5+). Sin sismos previos en el lugar
+  (184 pares) no reconoció ninguno. El Padre no distingue: 261 contra 283 pares, y
+  215 contra 355 con M5.5+.
+- **Modelos en sombra:** ninguno aprueba. beta1 AUC .796, menos que la tasa base
+  por nodo (.890); Padre-meta .716 contra .859; el resto indistinguible del azar.
+
 ## [Unreleased] - 2026-12-15 — Fallas silenciosas que cambiaban decisiones
 
 Una tabla ausente es normal; una base bloqueada o dañada no. Se atrapaban juntas.
