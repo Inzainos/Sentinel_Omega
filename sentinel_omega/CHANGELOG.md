@@ -1258,6 +1258,31 @@ por el operador— el canal es **Telegram**. `AGENTS.md` corregido.
 
 # Changelog - Sentinel Omega
 
+## [Unreleased] - 2026-12-16 — Frenos: avisos a Telegram y ventana del Juez
+
+- **Aviso «SEÑAL VIVA»** (`infrastructure/messaging/senal_viva.py`): en tres días
+  salieron 45, solo 2 de clase M6+, y una misma señal 19 veces seguidas. Ahora exige
+  clase que dispara alerta, anticipación demostrada contra calma y una vez por ventana
+  (`estado_senales_vivas.json`). Un estado ilegible calla, no repite.
+- **El Juez vuelve a calificar a 72 h**, como dice el diseño: se había quedado en 2 h
+  desde 8bbbc45 (2026-09-04) y casi todo «acierto» era calma. El episodio sigue en 2 h.
+- **Un sismo, un castigo:** las ventanas de 72 h se enciman (~36 filas por sismo); cada
+  fila paga `1/N` (`Juez._parte`). Tres días de falsa alarma cuestan una, no 36.
+- Repetido sobre el historial vivo: con 2 h, siete de nueve bots acaban en el piso 0.30;
+  repartido, solo beta2 y padre. Pero premia a quien avisa mucho (alfa1 .661, alfa2
+  .609) por encima de beta1 (.337): el peso aún no dice quién es mejor. Eso lo mide
+  `castigo_azar`, que sigue en sombra y con su ventana de 2 h fija para no mezclar varas.
+
+Medición del Padre por bandas, 125 lugares x día, 2023-2026, aviso de 72 h, M5.5+
+(gana = vistos / los que vería cada lugar avisando al azar el mismo tiempo, IC 99 %):
+
+- hoy 1.41 [1.23,1.58]; beta1 y padre de acuerdo 1.58 [1.34,1.77]; repetir 2 o 3 días
+  (freno de `11_juez_padre.py`) 1.37 y 1.40: no ayuda.
+- **umbral propio de cada lugar** (su último año, 5 %) 2.30 [1.58,3.13]; se sostiene en
+  2023-24 (2.18) y 2025-26 (2.33). Contar sismos con el mismo umbral: 2.19. Empate.
+- **LÍMITE: en lugares sin M4.5+ en 30 días, 3 de 79 vistos contra 3.3 por azar.** Lo que
+  el sistema reconoce es la continuación de una secuencia, no el primer sismo.
+
 ## [Unreleased] - 2026-09-10 - Dashboard 6 tabs → Prod + lottery scrub + health/ingest docs
 
 ### Changed

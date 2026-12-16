@@ -169,6 +169,7 @@ def reforzar(
     conn: sqlite3.Connection,
     bot: str,
     hasta: float = PESO_BASELINE,
+    parte: float = 1.0,
 ) -> float:
     """Mild reinforcement when the bot recognizes a known signature.
 
@@ -176,8 +177,11 @@ def reforzar(
     doing your job doesn't earn extra weight, it just repairs punishment.
     Attention redistribution (the bot saw what the Padre missed) may pass
     hasta=PESO_MAX to reward above baseline.
+
+    `parte`: fracción del refuerzo que toca cuando varias predicciones
+    comparten el mismo sismo (ver `Juez._parte`).
     """
-    return _ajustar(conn, bot, REFUERZO, es_fallo=False, techo=hasta)
+    return _ajustar(conn, bot, REFUERZO ** parte, es_fallo=False, techo=hasta)
 
 
 # ─── Peso por MÉRITO: relativo a quedarse callado ────────────────────────────

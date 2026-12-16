@@ -32,6 +32,7 @@ SIGNIFICANCIA = 0.05
 MAG_LECCION = 4.5      # la misma de `medir_discriminacion_firmas`
 VECINDAD_S = 7 * 86400.0
 AVISOS = ("alert", "watch")
+VENTANA_H = 2          # la de todo el historial; la del Juez es 72 desde el 2026-12-16
 
 SQL_TABLA = """
 CREATE TABLE IF NOT EXISTS tbl_peso_sombra (
@@ -69,7 +70,7 @@ def rondas_vivas(conn: sqlite3.Connection,
     fin = conn.execute("SELECT MAX(CAST(strftime('%s', time_utc) AS REAL)) "
                        "FROM tbl_eventos_sismicos_fuente").fetchone()[0]
     filas = conn.execute(
-        "SELECT LOWER(bot_name), timestamp, LOWER(prediccion), COALESCE(ventana_h, 2), "
+        "SELECT LOWER(bot_name), timestamp, LOWER(prediccion), "
         "json_extract(detalles_json, '$.nodos'), "
         "COALESCE(json_extract(detalles_json, '$.ciclos'), 1) "
         "FROM TBL_JUEZ_AUDITORIA WHERE (fase = 'viva' OR fase LIKE 'pre\\_%' ESCAPE '\\') "
@@ -78,8 +79,8 @@ def rondas_vivas(conn: sqlite3.Connection,
         (hasta if hasta is not None else float("inf"),)).fetchall()
     fuera: Dict[str, List[Fila]] = {}
     vistos: Dict[str, set] = {}
-    for bot, ts, pred, ventana, nodos, ciclos in filas:
-        cierre = ts + ventana * 3600
+    for bot, ts, pred, nodos, ciclos in filas:
+        cierre = ts + VENTANA_H * 3600
         if not nodos or cierre > fin or (hasta is not None and cierre > hasta):
             continue
         ids = {int(n["id"]) for n in json.loads(nodos)}

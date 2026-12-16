@@ -3,8 +3,8 @@ Verificación del Juez — real vs predicción, cada 4 horas.
 
 Cada ciclo del Padre (~2 h) registra predicciones; el Juez confronta las
 pendientes cuya ventana ya expiró contra el catálogo real (USGS + futuros
-multi-evento). Ventana por fila: 2 h mínimo de sesgo continuo, o el lag
-típico de la firma/evento si es mayor (no se corta a 72 h fijas).
+multi-evento). Ventana por fila: 72 h desde el 2026-12-16 (las anteriores
+conservan la suya, 2 h).
 
 El ritmo se auto-impone: si la última resolución viva tiene menos de
 RITMO_HORAS, la pasada se salta (salvo forzar=True). Los vigilantes llaman
@@ -170,6 +170,9 @@ def verificar_juez(
             res = r["resultado"]
             sev = float(r.get("severidad") or 0)
             es_padre = bot in ("padre", "padre_geo")
+            # Las ventanas de 72 h se enciman: cada fila paga o cobra solo su
+            # parte, para que un sismo cuente una vez (Juez._parte).
+            parte = float(r.get("parte", 1.0))
             if res == "FALLO":
                 # La gravedad la calcula el Juez a partir de la magnitud del
                 # evento (1 + M - 5.5, D2) y ahora VIAJA en el veredicto. Antes se
@@ -182,14 +185,14 @@ def verificar_juez(
                 if gravedad is None:
                     gravedad = (sev / 10.0) ** 0.5 if sev else 1.0
                 gravedad = max(1.0, min(3.0, float(gravedad)))
-                nuevo = castigar(conn, bot, es_padre=es_padre, gravedad=gravedad)
+                nuevo = castigar(conn, bot, es_padre=es_padre, gravedad=gravedad * parte)
                 castigos.append({"bot": bot, "peso": nuevo, "motivo": "FALLO"})
             elif res == "FALSO_POSITIVO":
                 # P2-A (M3-M32, GO del Capitán 2026-12-04): un falso
                 # positivo castiga la mitad que fallar un M5 (gravedad 0.5,
                 # no 1.0). El clamp de castigar() se relajó a max(0.0, ...)
                 # para que el 0.5 llegue entero; el FALLO sigue en [1.0, 3.0].
-                nuevo = castigar(conn, bot, es_padre=es_padre, gravedad=0.5)
+                nuevo = castigar(conn, bot, es_padre=es_padre, gravedad=0.5 * parte)
                 castigos.append({"bot": bot, "peso": nuevo, "motivo": "FALSO_POSITIVO"})
             elif res == "ACIERTO":
                 # NO todo acierto refuerza. Medido el 2026-09-25/26: el 98,9 %
@@ -208,7 +211,7 @@ def verificar_juez(
                 verdad = str(r.get("verdad") or "")
                 hubo_evento = bool(verdad) and not verdad.startswith("sin eventos")
                 if predijo in ALERT_SIGNALS and hubo_evento:
-                    nuevo = reforzar(conn, bot)
+                    nuevo = reforzar(conn, bot, parte=parte)
                     refuerzos.append({"bot": bot, "peso": nuevo})
                 else:
                     silencios_acertados += 1

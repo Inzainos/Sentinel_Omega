@@ -213,6 +213,7 @@ class Juez:
 
         resueltos = []
         for pid, ts, bot, pred, conf, ventana_h, det_json in pendientes:
+            parte = 1.0
             if now - ts < ventana_h * 3600:
                 continue  # window still open
 
@@ -239,6 +240,8 @@ class Juez:
                     eventos, ts, ventana_h, zonas_fila, radio_deg
                 )
                 evento_ocurrido = bool(matches)
+                mayor = max(matches, key=lambda m: m.get("magnitude") or 0.0) if matches else None
+                parte = self._parte(bot, ts, ventana_h, fase, mayor, radio_deg)
                 ambito = (
                     "nodos de la predicción" if es_zona_propia
                     else ("zonas monitoreadas" if zonas_fila else "global")
@@ -295,6 +298,8 @@ class Juez:
                 # acierta si la reincidencia vale 1: con la racha o la firma
                 # conocida de por medio salía topada en 3.0 casi siempre.
                 "gravedad": float(max(1.0, gravedad)),
+                # Qué fracción del premio o castigo le toca a ESTA fila.
+                "parte": parte,
                 # La verdad VIAJA también. Sin ella, la disciplina no puede
                 # distinguir un acierto que costó algo (alarmó y ocurrió) de
                 # uno que salió gratis (calló y hubo calma), y acababa
@@ -311,6 +316,44 @@ class Juez:
         if resueltos:
             self._conn.commit()
         return resueltos
+
+    def _parte(self, bot: str, ts: float, ventana_h: int, fase: Optional[str],
+               evento: Optional[Dict[str, Any]], radio_deg: float) -> float:
+        """1/N, con N = predicciones del bot que comparten este mismo hecho.
+
+        Con ventanas de 72 h y una fila cada ~2 h, un solo sismo cae en unas 36
+        filas: sin repartir, se castigaría 36 veces. Así un sismo cuesta a lo más
+        UN castigo, proporcional a cuánto tiempo calló el bot, y tres días
+        seguidos de falsa alarma cuestan UNA falsa alarma. Al resolver una fila
+        ya existen todas las que cubrían su sismo, así que no hace falta estado.
+        """
+        if ventana_h <= 0:
+            return 1.0
+        ancho = ventana_h * 3600
+        sql = ("FROM TBL_JUEZ_AUDITORIA WHERE bot_name = ? AND ventana_h = ? "
+               "AND (? IS NULL OR fase = ?) AND timestamp ")
+        base = (bot, ventana_h, fase, fase)
+        if evento is None:
+            antes = self._conn.execute(
+                "SELECT COUNT(*) " + sql + "> ? AND timestamp <= ?",
+                base + (ts - ancho, ts)).fetchone()[0]
+            despues = self._conn.execute(
+                "SELECT COUNT(*) " + sql + ">= ? AND timestamp < ?",
+                base + (ts, ts + ancho)).fetchone()[0]
+            return 1.0 / max(1, antes, despues)
+        t = evento["epoch"]
+        n = 0
+        for (det,) in self._conn.execute(
+                "SELECT detalles_json " + sql + ">= ? AND timestamp <= ?",
+                base + (t - ancho, t)):
+            try:
+                nodos = json.loads(det or "{}").get("nodos") or []
+            except (json.JSONDecodeError, TypeError):
+                nodos = []
+            zonas = [(x["lat"], x["lon"]) for x in nodos
+                     if x.get("lat") is not None and x.get("lon") is not None]
+            n += bool(self._eventos_en_ventana([evento], t, 0, zonas or None, radio_deg))
+        return 1.0 / max(1, n)
 
     @staticmethod
     def _eventos_en_ventana(
