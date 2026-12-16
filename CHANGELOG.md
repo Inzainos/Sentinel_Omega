@@ -1,5 +1,26 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-15 — Medición: bandas propias por rasgo y lugar, y datos locales
+
+Solo medición: no cambia votos, alertas ni pesos. Pares = mismo lugar, otra fecha a
+menos de un año; 0.50 = azar. Bandas aprendidas antes de 2015, probadas desde 2015.
+
+- **La comparación del 14-dic que apagó las bandas era entre lugares distintos.**
+  En el mismo lugar, sobre los mismos 4.000 pares M5.5+: beta1 0.509 (método en uso)
+  -> **0.592** con bandas propias; padre 0.478 -> **0.596**. M4.5+: 0.522 -> 0.624 y
+  0.494 -> 0.608. Aquí cada rasgo lleva DOS bandas por nodo (víspera y calma); no es
+  el quórum de `bandas.py`, que sigue apagado.
+- El acierto del padre viene solo de la sismicidad: sin esos rasgos, 0.508.
+- alfa1, alfa2 (solo rayos X), beta2, delta, omega y loki: en el azar también así.
+  Delta y loki se repitieron con corte en 2021.
+- **Sismos chicos (M2.5-4.4, 100 km, USGS 2013-2026):** 0.658 para M5.0+; fuera de su
+  banda 22.8 % en víspera y 2.6 % en calma. Sin M4.5+ en los 30 días previos: 0.577
+  desde 2020, pero 0.555 antes, sin distinguirse del azar: NO confirmado.
+- **Calor en volcanes (FIRMS) antes de una erupción del mismo volcán:** 0.637 (274
+  pares, 106 volcanes); sin los 7 días previos, 0.602.
+- Sin historia suficiente: InSAR (28 medidas válidas), rayos GLM (36 h), FRP (80 días)
+  y cobertura satelital (desde julio).
+
 ## [Unreleased] - 2026-12-15 — Resultado del entrenamiento desde cero con piso M4.5
 
 19:53 a 21:24, 48.868 firmas, 0 fallas de memoria. Sentinel arriba a las 21:28.
