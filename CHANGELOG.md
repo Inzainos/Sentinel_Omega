@@ -1,5 +1,24 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-15 — Aprender desde M4.5, alertar igual; parecido de beta1
+
+Orden del Capitán: aprender de todas las magnitudes, alertar solo las grandes.
+
+- **Lo que hundió a beta1 no fue el piso.** Ganancia 0.655 (18-oct) -> 0.250 hoy,
+  las dos medidas con M4.5+. Bajar su parecido de 0.75 a 0.70 (5-dic) fue la causa
+  medida: la calibración juzgó cada firma por separado y el bot reconoce si
+  empareja cualquiera de ~2.700. En ventanas ajenas a la selección, calma
+  emparejada 0.695 -> 0.217 al volver a 0.75. Contra el MISMO nodo en otra fecha la
+  ventaja es solo ~+0.06: casi toda la ganancia es saber dónde, no cuándo.
+- `MIN_MAGNITUD_APRENDER = 4.5`: castigo de Fase 2, calma del nulo del lag y tope
+  de la disciplina de trasfondo, como en los rebuilds de sep-oct.
+  `MIN_MAGNITUD_FIRMA` 5.5 y `MIN_MAGNITUD_ALERTA` 6.0 no cambian.
+- Modelos en sombra: etiqueta desde M4.5 (antes un M5.4 era «calma»). Producción
+  sigue en 5.5. En ambos la etiqueta es el sismo MAYOR de la ventana, no el primero.
+- **Juez en vivo sin bajar:** con la regla de castigo vigente y M4.5, los ocho
+  pesos caen a 0.30 en un mes y el Padre degrada avisos por debajo de 0.6.
+- Suite exit 0; 3 de 3 mutaciones del piso detectadas.
+
 ## [Unreleased] - 2026-12-15 — Castigo contra el azar y lecciones del error (sombra)
 
 GO del Capitán, sin cambiar alertas ni votos. Suite: exit 0; 5 de 5 mutaciones.

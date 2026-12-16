@@ -188,7 +188,11 @@ SIMILARITY_ALERT = 0.75
 # y para las llamadas sin bot (el aviso en vivo, `launcher.py:1489`).
 SIMILARITY_ALERT_POR_BOT: Dict[str, float] = {
     "padre": 0.75,
-    "beta1": 0.70,
+    # 0.70 -> 0.75 el 2026-12-15. A.13 juzgó cada firma por separado, pero el bot
+    # reconoce si empareja CUALQUIERA de sus ~2.700 exigibles: con 0.70 alguna
+    # emparejaba en el 70 % de la calma. En ventanas ajenas a la selección: 0.70
+    # -> evento 0.925 / calma 0.695; 0.75 -> 0.822 / 0.217.
+    "beta1": 0.75,
     "beta2": 0.70,
     "omega": 0.80,
     "alfa1": 0.75,

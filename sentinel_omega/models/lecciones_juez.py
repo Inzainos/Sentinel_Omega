@@ -34,7 +34,7 @@ def construir_lecciones(db_path: str) -> Dict[str, tuple]:
 
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=60)
     try:
-        por_nodo = T._eventos_por_nodo(conn, T.MAG_OBJETIVO)
+        por_nodo = T._eventos_por_nodo(conn, T.piso_de_etiqueta())
         fin = conn.execute("SELECT MAX(timestamp_blk) FROM tbl_historico_sismico_raw").fetchone()[0]
         if not fin:
             return {}

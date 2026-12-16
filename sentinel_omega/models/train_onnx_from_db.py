@@ -258,7 +258,17 @@ def load_firmas_from_db(db_path: str) -> Dict[str, Tuple[np.ndarray, np.ndarray,
 # de verdad, sin inventar una sola fila (regla 2).
 HORIZONTE_H = 190          # lag aprendido de SISMO_M6 en `tbl_lag_anticipacion`
 MAG_OBJETIVO = 5.5         # MIN_MAGNITUD_FIRMA: el piso de lo exigible (Molchan gain > 1)
+# Aprender de todas, alertar desde 5.5 (Capitán, 2026-12-15): hasta hoy un M4.5-5.4
+# se enseñaba como CALMA. Solo en sombra: la compuerta mide contra la misma
+# etiqueta, y en producción aprobar por acertar M4.5 daría voto sobre M5.5.
+# Medido (14.000 ventanas, corte temporal): beta1 0.771 -> 0.797 contra M5.5; el
+# resto sigue en azar con cualquiera de los dos pisos.
+MAG_APRENDER = 4.5         # MIN_MAGNITUD_APRENDER
 N_VENTANAS = 7000
+
+
+def piso_de_etiqueta() -> float:
+    return MAG_APRENDER if _MODO_SOMBRA else MAG_OBJETIVO
 
 # La señal y la confianza del positivo salen de la magnitud que DE VERDAD
 # ocurrió en esa ventana, no de la clase que llevaba pegada una firma. Sigue
@@ -296,7 +306,10 @@ def _eventos_por_nodo(conn: sqlite3.Connection, mag_min: float) -> Dict[int, lis
 
 
 def _desenlace(por_nodo, nodo: int, ts: str, horizonte_h: int) -> Optional[float]:
-    """La magnitud del primer sismo exigible en el horizonte, o None si calma."""
+    """La magnitud del MAYOR sismo del horizonte, o None si calma.
+
+    Hasta el 2026-12-15 era la del primero: un M5.5 seguido de un M7 se
+    enseñaba como M5.5."""
     import bisect
     from datetime import datetime, timedelta
 
@@ -311,15 +324,17 @@ def _desenlace(por_nodo, nodo: int, ts: str, horizonte_h: int) -> Optional[float
     except ValueError:
         return None
     tope = (t0 + timedelta(hours=horizonte_h)).strftime("%Y-%m-%d %H:%M")
-    ts_ev, mag = lista[i]
-    return mag if ts_ev <= tope else None
+    j = i
+    while j < len(lista) and lista[j][0] <= tope:
+        j += 1
+    return max((m for _, m in lista[i:j]), default=None)
 
 
 def construir_ventanas_etiquetadas(
     db_path: str,
     n: int = N_VENTANAS,
     horizonte_h: int = HORIZONTE_H,
-    mag_min: float = MAG_OBJETIVO,
+    mag_min: Optional[float] = None,
     semilla: int = RANDOM_SEED,
 ) -> Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
     """bot -> (X, y_conf, y_sig, pesos, ts). Positivos y negativos de la MISMA
@@ -332,6 +347,8 @@ def construir_ventanas_etiquetadas(
         BOT_FEATURES, MIN_FEATURES_POR_BOT,
     )
 
+    if mag_min is None:
+        mag_min = piso_de_etiqueta()
     path = Path(db_path)
     if not path.exists():
         logger.warning("DB no existe: %s", db_path)
@@ -1231,7 +1248,7 @@ def retrain(db_path: str, min_samples: int = MIN_SAMPLES,
         "retrained_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).replace(tzinfo=None).isoformat() + "Z",
         "db_path": str(db_path),
         "fuente": fuente,
-        "objetivo": {"horizonte_h": HORIZONTE_H, "mag_min": MAG_OBJETIVO,
+        "objetivo": {"horizonte_h": HORIZONTE_H, "mag_min": piso_de_etiqueta(),
                      "n_ventanas": n_ventanas} if fuente == "ventanas" else None,
         "compuerta": {"auc_minima": AUC_MINIMA,
                       "auc_maxima_creible": AUC_MAXIMA_CREIBLE,

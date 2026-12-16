@@ -107,7 +107,14 @@ def _preparar_bandas(conn) -> None:
 # Molchan gain medido 2026-11-06: M>=5.5 => 1.026x (GANANCIA REAL),
 # M>=4.5 => 0.993x (sin ganancia). Por debajo se observa y no se cobra.
 # 6 es el muro. Ahi se dispara la alerta. Un 5.5 no la dispara.
-MIN_MAGNITUD_FIRMA = 5.5       # prediccion y castigo (habilidad real Molchan)
+MIN_MAGNITUD_FIRMA = 5.5       # lo que se sostiene como prediccion (habilidad real Molchan)
+# Aprender y alertar llevan pisos distintos (Capitán, 2026-12-15: «se supone que
+# aprenden de todas las magnitudes... pero solamente alerta de 5.5 para arriba»).
+# Las firmas se forman desde M2.5; el CASTIGO va desde 4.5, el piso desde el que
+# el catálogo está completo en todo el mundo: el 2.5-4.4 guardado es casi todo de
+# 2026-08 en adelante y castigar con él premiaría a los nodos mejor vigilados.
+# Así se castigaba en los rebuilds de sep-oct, hasta el 2026-11-12.
+MIN_MAGNITUD_APRENDER = 4.5
 
 # A5 (GO del Capitán 2026-12-14; diseño «sentinel Omega 2», Drive): «para
 # evitar que los bots memoricen el calendario histórico en vez de aprender
@@ -587,7 +594,7 @@ def entrenar_reconocimiento(
     this builds the positive pattern-history used by resumen_por_bot() even
     before Fase 2 discipline runs.
 
-    Events below MIN_MAGNITUD_FIRMA (5.5) are non-enforceable: they generate
+    Events below MIN_MAGNITUD_APRENDER (4.5) are non-enforceable: they generate
     firmas and Juez ACIERTOs but never trigger discipline (castigo).
 
     bots: restrict registration to these bots (e.g. ["beta2", "delta"] for
@@ -635,7 +642,7 @@ def entrenar_reconocimiento(
 
     logger.info(
         f"=== FASE 1 RECONOCIMIENTO: {len(eventos)} eventos "
-        f"M{MIN_MAGNITUD_OBSERVAR}+ (exigibles desde M{MIN_MAGNITUD_FIRMA}) ==="
+        f"M{MIN_MAGNITUD_OBSERVAR}+ (castigo desde M{MIN_MAGNITUD_APRENDER}) ==="
     )
 
     stats = {"eventos": len(eventos), "firmas_nuevas": 0, "recurrencias": 0,
@@ -711,7 +718,7 @@ def entrenar_reconocimiento(
                     "clase": clase,
                     "evento": evento_ref,
                     "mag": round(float(mag), 1),
-                    "exigible": float(mag) >= MIN_MAGNITUD_FIRMA,
+                    "exigible": float(mag) >= MIN_MAGNITUD_APRENDER,
                 },
                 timestamp=_time.time(),
             )
@@ -735,11 +742,11 @@ def backtest_disciplinario(db_path: str, bots: Optional[List[str]] = None) -> Di
 
     Re-presents the member events of every consolidated signature:
       - Bot recognizes the pattern -> ACIERTO logged to Juez + mild refuerzo.
-      - Bot fails to recognize enforceable knowledge (mag >= MIN_MAGNITUD_FIRMA)
+      - Bot fails to recognize enforceable knowledge (mag >= MIN_MAGNITUD_APRENDER)
         -> castigo hijo (x1): weight drops and the Juez records FALLO.
       - The Padre's own meta-signature fails -> castigo Padre (x2): double
         weight decay and double Juez severity (base_geo protocol).
-      - Events below MIN_MAGNITUD_FIRMA are observed but NOT disciplined: Juez
+      - Events below MIN_MAGNITUD_APRENDER are observed but NOT disciplined: Juez
         still records the FALLO pattern for audit, but castigar() is skipped so
         sub-threshold misses do not erode a bot's credibility weight.
     The adjusted weights persist in TBL_PESOS_BOTS and the Padre uses them
@@ -797,7 +804,7 @@ def backtest_disciplinario(db_path: str, bots: Optional[List[str]] = None) -> Di
             # base_geo: gravity scales with event size above the enforcement floor
             # (M5 -> 1, M6 -> 2, M7 -> 3); sub-threshold events stay at 1.0
             gravedad = 1.0 + max(0.0, magnitud - MIN_MAGNITUD_FIRMA)
-            es_exigible = magnitud >= MIN_MAGNITUD_FIRMA
+            es_exigible = magnitud >= MIN_MAGNITUD_APRENDER
 
             features = extraer_features_ventana(conn, ts_evento, id_nodo)
             if features is None:
@@ -1464,7 +1471,7 @@ def calcular_lags_anticipacion(db_path: str) -> Dict:
     for _ts, _nd in conn.execute(
             "SELECT timestamp_blk, id_nodo FROM tbl_historico_sismico_raw "
             "WHERE sismo_max_mag >= ? ORDER BY timestamp_blk",
-            (MIN_MAGNITUD_FIRMA,)):
+            (MIN_MAGNITUD_APRENDER,)):
         eventos_por_nodo.setdefault(int(_nd), []).append(str(_ts))
     horas_clima = [r[0] for r in conn.execute(
         "SELECT timestamp_blk FROM tbl_clima_espacial_raw ORDER BY timestamp_blk")]
@@ -1907,7 +1914,7 @@ def calcular_correlaciones_evento(db_path: str) -> Dict:
 # sobreviven los PESOS neuronales. El ajuste de peso por corrida está ACOTADO
 # para no cráterizar la credibilidad de un bot de un golpe.
 MAG_MENOR_MIN = 3.3   # este fetch no baja a 2.5: esa bajada no entra en este diff
-MAG_MENOR_MAX = MIN_MAGNITUD_FIRMA          # 5.5, por debajo de la prediccion (D2)
+MAG_MENOR_MAX = MIN_MAGNITUD_APRENDER       # por debajo de lo que se castiga
 DISCIPLINA_MAX_EVENTOS = 300                # muestreo acotado por corrida
 DISCIPLINA_RETENCION_DIAS = 90             # poda rolling de la tabla temporal
 DISCIPLINA_MAX_AJUSTES = 3                  # pasos de peso por bot por corrida
