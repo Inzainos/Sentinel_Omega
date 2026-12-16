@@ -467,11 +467,11 @@ def _event_class(mag: float) -> str:
     if mag >= 6.0:
         return "SISMO_M6"
     if mag >= 5.5:
-        return "SISMO_M5"      # 5.5–5.99: piso de prediccion y castigo (Molchan gain > 1)
+        return "SISMO_M5"      # 5.5–5.99: piso de prediccion (Molchan gain > 1)
     if mag >= 5.0:
-        return "SISMO_M5_low"  # 5.0–5.49: observado, no exigible (sin habilidad)
+        return "SISMO_M5_low"  # 5.0–5.49: se aprende y se castiga; no es prediccion
     if mag >= 4.5:
-        return "SISMO_M4"      # 4.5–4.99: observado, no exigible
+        return "SISMO_M4"      # 4.5–4.99: idem (MIN_MAGNITUD_APRENDER)
     if mag >= 4.0:
         return "SISMO_M4_obs"  # 4.0–4.49: observado, no exigible
     if mag >= 3.0:
