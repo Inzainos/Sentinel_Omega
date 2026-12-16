@@ -147,7 +147,7 @@ class SentinelRepository:
         self,
         bz: Optional[float] = None,
         viento: Optional[float] = None,
-        protones: float = 0.0,
+        protones: Optional[float] = None,
         kp: float = 0.0,
         lod_ms: Optional[float] = None,
         schumann_hz: Optional[float] = None,

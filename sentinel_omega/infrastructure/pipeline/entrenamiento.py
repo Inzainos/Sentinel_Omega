@@ -24,6 +24,7 @@ import time as _time
 from datetime import datetime
 from typing import Dict, List, Optional
 
+from sentinel_omega.core.errores_sql import falta_esquema
 from sentinel_omega.core.marca_entrenamiento import marca_de_entrenamiento
 from sentinel_omega.core.memoria_aprendida import exige_memoria_vacia
 from sentinel_omega.core.firmas.signature_engine import (
@@ -942,7 +943,11 @@ def ultimo_bloque_aprendido(db_path: str) -> Optional[str]:
             "SELECT MAX(e.ts_evento) FROM tbl_firma_eventos e "
             "JOIN TBL_FIRMAS f USING(firma_id)").fetchone()
         return fila[0] if fila else None
-    except sqlite3.Error:
+    except sqlite3.OperationalError as e:
+        # None significa «desde el principio»: con la base bloqueada, el
+        # barrido diario volvería a aprender toda la historia encima.
+        if not falta_esquema(e):
+            raise
         return None
     finally:
         conn.close()
@@ -982,7 +987,11 @@ def ultimo_bloque_no_sismico_aprendido(db_path: str) -> Optional[str]:
             "JOIN TBL_FIRMAS f USING(firma_id) WHERE " + CLASES_NO_SISMICAS_SQL
         ).fetchone()
         return fila[0] if fila else None
-    except sqlite3.Error:
+    except sqlite3.OperationalError as e:
+        # None significa «desde el principio»: con la base bloqueada, el
+        # barrido diario volvería a aprender toda la historia encima.
+        if not falta_esquema(e):
+            raise
         return None
     finally:
         conn.close()

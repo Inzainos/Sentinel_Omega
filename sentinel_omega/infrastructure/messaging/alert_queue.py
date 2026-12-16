@@ -218,7 +218,9 @@ class AlertQueue:
                 stats = self._default_stats()
                 stats.update({k: data.get(k, stats[k]) for k in stats})
                 return stats
-            except Exception:
+            except Exception as exc:
+                logger.warning("Cola: contadores ilegibles (%s); empiezan en cero",
+                               type(exc).__name__)
                 return self._default_stats()
 
     def _save_stats(self):
@@ -245,11 +247,34 @@ class AlertQueue:
 
     def _read_json(self, path: Path) -> List[Dict]:
         with self._lock:
+            # Un error de lectura se propaga: devolver [] haría que el siguiente
+            # push() reescribiera el archivo y borrara los avisos en espera.
             try:
                 content = path.read_text(encoding="utf-8")
-                return json.loads(content) if content.strip() else []
-            except Exception:
+            except FileNotFoundError:
                 return []
+            except UnicodeDecodeError as exc:
+                return self._apartar_ilegible(path, exc)
+            if not content.strip():
+                return []
+            try:
+                datos = json.loads(content)
+            except ValueError as exc:
+                return self._apartar_ilegible(path, exc)
+            if not isinstance(datos, list):
+                return self._apartar_ilegible(path, TypeError("no es una lista"))
+            return datos
+
+    def _apartar_ilegible(self, path: Path, exc: Exception) -> List[Dict]:
+        """Guarda aparte un archivo ilegible para no perder lo que traía."""
+        aparte = path.with_name(f"{path.name}.ilegible-{time.time_ns()}")
+        os.replace(path, aparte)
+        logger.error(
+            "Cola: %s ilegible (%s); se guardó como %s y se sigue con la lista "
+            "vacía. Puede traer avisos sin enviar.",
+            path.name, type(exc).__name__, aparte.name,
+        )
+        return []
 
     def _write_json(self, path: Path, alerts: List[Dict]):
         with self._lock:

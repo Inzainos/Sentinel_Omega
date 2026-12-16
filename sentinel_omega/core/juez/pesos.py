@@ -15,6 +15,8 @@ import sqlite3
 import time
 from typing import Any, Dict, Optional, Set
 
+from sentinel_omega.core.errores_sql import falta_esquema
+
 logger = logging.getLogger(__name__)
 
 PESO_DEFAULT = 1.0
@@ -42,7 +44,9 @@ def cargar_pesos(
     try:
         rows = conn.execute("SELECT bot_name, peso FROM TBL_PESOS_BOTS").fetchall()
         pesos = {bot: peso for bot, peso in rows}
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
         pesos = {}
     if not por_merito:
         return pesos
@@ -93,7 +97,9 @@ def bots_sin_evidencia(
             for r in conn.execute("SELECT bot_name FROM TBL_PESOS_BOTS").fetchall()
             if r[0]
         }
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
         return set()
     con_evidencia = set(
         pesos_por_merito(
@@ -250,7 +256,9 @@ def merito_relativo(
             "AND resultado != 'PENDIENTE' AND verdad != ''",
             (bot.lower(),),
         ).fetchall()
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
         return None
     filas = [(v, r) for _, v, r in filas_ts]
     if len(filas) < minimo_ventanas:
@@ -326,7 +334,9 @@ def pesos_por_merito(
                 "WHERE fase = 'viva'"
             ).fetchall()
         ]
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
         return {}
     fuera = {}
     for bot in bots:
@@ -391,7 +401,9 @@ def competencia_por_clase(
             "AND verdad NOT LIKE 'sin eventos%'",
             FASES_QUE_DISCRIMINAN,
         ).fetchall()
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
         return {}
 
     crudo: Dict[str, Dict[str, list]] = {}
@@ -510,7 +522,9 @@ def tendencia_competencia(
             "SELECT bot_name, clase, ts, tasa FROM tbl_competencia_historico "
             "ORDER BY bot_name, clase, ts"
         ).fetchall()
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
         return {}
     series: Dict[str, Dict[str, list]] = {}
     for bot, clase, ts, tasa in filas:

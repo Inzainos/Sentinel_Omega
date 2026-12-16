@@ -64,12 +64,11 @@ def filtro_en_vivo(conn: sqlite3.Connection, alias: str = "") -> str:
 
     Sirve para bases que todavía no pasaron por :func:`asegurar_tabla`.
     """
-    try:
-        if "en_vivo" in _columnas(conn):
-            pref = f"{alias}." if alias else ""
-            return f" AND COALESCE({pref}en_vivo,1)=1"
-    except sqlite3.Error:
-        pass
+    # Un error al leer el esquema se propaga: callarlo metía los arrastres
+    # (en_vivo=0) como si fueran lecturas medidas.
+    if "en_vivo" in _columnas(conn):
+        pref = f"{alias}." if alias else ""
+        return f" AND COALESCE({pref}en_vivo,1)=1"
     return ""
 
 

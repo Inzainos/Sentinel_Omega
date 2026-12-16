@@ -55,6 +55,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 
+from sentinel_omega.core.errores_sql import falta_esquema
 logger = logging.getLogger(__name__)
 
 BANDAS_ACTIVAS = False
@@ -208,15 +209,19 @@ def recalcular_dominios(conn: sqlite3.Connection) -> int:
     reinicio. Devuelve cuántas firmas aportaron."""
     global _CARGADO, _CARGADO_AT
     import time as _t
-    _DOMINIOS.clear()
-    _CARGADO = True
-    _CARGADO_AT = _t.monotonic()
+    # Se lee ANTES de vaciar: si la base falla, quedan los dominios anteriores
+    # y la recarga se reintenta, en vez de darse por hecha con todo en cero.
     try:
         filas = conn.execute(
             "SELECT bot_name, bandas_json FROM TBL_FIRMAS "
             "WHERE bandas_json IS NOT NULL").fetchall()
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
         filas = []
+    _DOMINIOS.clear()
+    _CARGADO = True
+    _CARGADO_AT = _t.monotonic()
     idx = {k: i for i, k in enumerate(_claves())}
     aportan = 0
     for bot, bj in filas:
@@ -243,12 +248,14 @@ def cargar_dominios(conn: sqlite3.Connection) -> int:
     """Lee la FOTO guardada en `tbl_bandas_dominio` (auditoría/tablero). El
     servicio usa `recalcular_dominios`, que no puede desincronizarse."""
     global _CARGADO
-    _DOMINIOS.clear()
-    _CARGADO = True
     try:
         filas = conn.execute(f"SELECT bot, rasgo, gl, m2 FROM {TABLA_DOMINIO}").fetchall()
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
         filas = []
+    _DOMINIOS.clear()
+    _CARGADO = True
     idx = {k: i for i, k in enumerate(_claves())}
     for bot, rasgo, gl, m2 in filas:
         i = idx.get(rasgo)
@@ -351,12 +358,15 @@ def guardar_umbral_quorum(conn: sqlite3.Connection, bot: str, umbral: float,
 
 
 def cargar_umbrales_quorum(conn: sqlite3.Connection) -> int:
-    UMBRAL_QUORUM.clear()
     try:
-        for bot, u in conn.execute(f"SELECT bot, umbral FROM {TABLA_UMBRAL}"):
-            UMBRAL_QUORUM[bot] = float(u)
-    except sqlite3.OperationalError:
-        return 0
+        filas = conn.execute(f"SELECT bot, umbral FROM {TABLA_UMBRAL}").fetchall()
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
+        filas = []
+    UMBRAL_QUORUM.clear()
+    for bot, u in filas:
+        UMBRAL_QUORUM[bot] = float(u)
     return len(UMBRAL_QUORUM)
 
 

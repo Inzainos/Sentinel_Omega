@@ -243,7 +243,7 @@ def render_precursor_risk():
         st.markdown(f"- **Presión**: {latest['presion_hpa']:.0f} hPa")
         st.markdown("- **LOD**: " + ("sin dato" if latest['lod_ms'] is None or latest['lod_ms'] != latest['lod_ms'] else f"{latest['lod_ms']:.2f} ms"))
         st.markdown(f"- **Fase Lunar**: {latest['fase_lunar']:.2f}")
-        st.markdown(f"- **Protones**: {latest['protones']:.1f}")
+        st.markdown("- **Protones**: " + ("sin dato" if latest['protones'] is None or latest['protones'] != latest['protones'] else f"{latest['protones']:.2f} pfu"))
 
     if len(records) > 1:
         st.markdown("---")

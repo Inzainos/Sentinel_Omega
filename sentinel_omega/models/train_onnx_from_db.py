@@ -425,10 +425,7 @@ def _filtro_juez_en_vivo(conn: sqlite3.Connection) -> str:
     cuenta como vivo, igual que en el resto de lectores; una base sin la
     columna (anterior a la bandera) se lee entera, con un aviso.
     """
-    try:
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(TBL_JUEZ_AUDITORIA)")}
-    except sqlite3.Error:
-        return ""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(TBL_JUEZ_AUDITORIA)")}
     if "en_vivo" in cols:
         return " AND COALESCE(en_vivo,1)=1"
     logger.warning("TBL_JUEZ_AUDITORIA sin en_vivo: se entrena con todas las filas viva")

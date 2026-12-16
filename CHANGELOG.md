@@ -1,5 +1,24 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-15 — Fallas silenciosas que cambiaban decisiones
+
+Una tabla ausente es normal; una base bloqueada o dañada no. Se atrapaban juntas.
+
+- `core/errores_sql.py::falta_esquema`: solo «no such table/column» es benigno.
+- **Pesos:** con la base bloqueada todos los bots votaban 1.0. Ahora se conservan
+  los pesos que ya estaban cargados y queda el aviso en el log.
+- **Aprendizaje diario:** el mismo error se leía como «nada aprendido» y volvía a
+  empezar desde el principio de la historia. Ahora esa corrida falla y se reintenta.
+- **Rasgos de las firmas** (VIX, SO2, satélite, tendencias, delta, rayos X),
+  dominios y umbrales de bandas, filtro de exigibles y de lecturas en vivo, y unión
+  del entrenamiento paralelo: el error se propaga en vez de faltar el dato.
+- **Cola de avisos:** un archivo ilegible se guarda aparte (`.ilegible-*`); antes se
+  leía como vacío y el siguiente aviso lo borraba.
+- **Protones:** sin lectura queda NULL; antes 0.0 (663 de 3.581 filas en 0, sin
+  corregir: no se puede saber cuáles fueron lectura).
+- En 14 días de log no hay ningún «database is locked»: es prevención, no explica
+  la ganancia de los bots. 8 de 8 mutaciones detectadas.
+
 ## [Unreleased] - 2026-12-15 — Aprender desde M4.5, alertar igual; parecido de beta1
 
 Orden del Capitán: aprender de todas las magnitudes, alertar solo las grandes.

@@ -17,6 +17,7 @@ import argparse
 import logging
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -943,18 +944,6 @@ def _log_cycle_summary(status, results, repo, config, runner=None):
                 _fase = _lp if _lp is not None else _b1.get("fase_lunar")
                 if _fase is not None and not _np.isfinite(float(_fase)):
                     _fase = None
-            try:
-                _prot = _a1.get("proton_flux") or _a1.get("proton_speed") or _b1.get("proton_speed") or 0.0
-                # Handle numpy arrays and other iterables
-                import numpy as _np
-                if isinstance(_prot, _np.ndarray):
-                    _prot = float(_prot[-1]) if _prot.size > 0 else 0.0
-                elif isinstance(_prot, (list, tuple)):
-                    _prot = float(_prot[-1]) if _prot else 0.0
-                else:
-                    _prot = float(_prot) if _prot else 0.0
-            except Exception:
-                _prot = 0.0
             # Defensive scalar conversion for numpy arrays
             import numpy as _np
             def _scalar(v, default=0.0):
@@ -977,7 +966,8 @@ def _log_cycle_summary(status, results, repo, config, runner=None):
             repo.insert_precursor_cosmico(
                 bz=_scalar(risk.components.get("bz_nT"), None),  # sin dato = NULL, no 0
                 viento=_scalar(risk.components.get("wind_kms"), None),  # sin dato = NULL, no 0
-                protones=_prot,
+                # Solo el flujo: antes caía a la VELOCIDAD y luego a 0.0.
+                protones=_scalar(_a1.get("proton_flux"), None),  # sin dato = NULL, no 0
                 # Sin serie de Kp / sin presión en el gradiente → NULL (regla
                 # 7/8). Antes persistían 0 y 1013 como si estuvieran medidos.
                 kp=_scalar(risk.components.get("kp"), None),
@@ -1533,6 +1523,7 @@ def _build_live_features(runner, conn=None) -> dict:
 def _auditar_ciclo(geo, repo, runner, config=None) -> None:
     """Firma matching + Juez registration/resolution for this cycle."""
     try:
+        from sentinel_omega.core.errores_sql import falta_esquema
         from sentinel_omega.core.firmas.signature_engine import FirmaMemoria
         from sentinel_omega.core.juez.juez import Juez
 
@@ -1588,8 +1579,9 @@ def _auditar_ciclo(geo, repo, runner, config=None) -> None:
                         m["nodo_lat"] = round(nodo[1], 1)
                         m["nodo_lon"] = round(nodo[2], 1)
                         m["nodo_region"] = nodo[3]
-                except Exception:
-                    pass
+                except Exception as e:  # noqa: BLE001 — el aviso sale sin el lugar
+                    logger.warning("Lugar del nodo %s no disponible: %s",
+                                   m.get("id_nodo"), e)
             for m in matches[:3]:
                 ventana = ""
                 try:
@@ -1600,7 +1592,9 @@ def _auditar_ciclo(geo, repo, runner, config=None) -> None:
                             "AND lag_promedio_h IS NOT NULL",
                             (m["firma_id"],),
                         ).fetchone()
-                    except Exception:
+                    except sqlite3.OperationalError as e:
+                        if not falta_esquema(e):
+                            raise
                         # Base sin las columnas del nulo (antes del 2026-10-08):
                         # se lee lo de siempre y se trata como no medido.
                         lag_firma = conn.execute(
@@ -1682,8 +1676,9 @@ def _auditar_ciclo(geo, repo, runner, config=None) -> None:
                                 "AND lag_medido_at IS NOT NULL "
                                 "AND lag_promedio_h IS NULL",
                                 (m["firma_id"],)).fetchone())
-                        except Exception:
-                            pass          # sin la columna, el camino de antes
+                        except sqlite3.OperationalError as e:
+                            if not falta_esquema(e):
+                                raise     # sin la columna, el camino de antes
                         if medida_sin_lag:
                             m["lag_n"] = 0
                             ventana = (
@@ -1708,8 +1703,9 @@ def _auditar_ciclo(geo, repo, runner, config=None) -> None:
                                 f" — ventana típica de su clase ~{lag[0]:.0f} h "
                                 f"({lag[0]/24:.1f} d, hasta {lag[1]:.0f} h)"
                             )
-                except Exception:
-                    pass
+                except Exception as e:  # noqa: BLE001 — el aviso sale sin ventana
+                    logger.warning("Ventana de la firma %s no disponible: %s",
+                                   m.get("firma_id"), e)
                 lugar = m.get("nodo_nombre") or f"nodo {m['id_nodo']}"
                 logger.warning(
                     f"FIRMA MATCH: estado actual se parece {m['similitud']:.0%} "

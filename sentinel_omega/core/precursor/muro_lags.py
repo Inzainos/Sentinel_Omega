@@ -21,6 +21,9 @@ vez de deslizarse siempre hacia adelante.
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 import json
+import logging
+
+logger = logging.getLogger(__name__)
 
 MIN_CONVERGENCIA = 3
 # Cuántas firmas deben seguir compartidas para considerar que es la MISMA señal.
@@ -204,8 +207,8 @@ def guardar_estado_muro_lags(conn, resultado: Dict[str, Any]) -> None:
                 ),
             )
         conn.commit()
-    except Exception:
-        pass
+    except Exception as e:  # noqa: BLE001 — el aviso no depende de guardarlo
+        logger.warning("Muro de lags: no se pudo guardar el estado: %s", e)
 
 
 def format_muro_lags(resultado: Dict[str, Any]) -> str:

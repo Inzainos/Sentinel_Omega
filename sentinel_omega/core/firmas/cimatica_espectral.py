@@ -45,6 +45,7 @@ from typing import Any, Dict, Optional
 
 import numpy as np
 
+from sentinel_omega.core.errores_sql import falta_esquema
 logger = logging.getLogger(__name__)
 
 # ── Configuración (espejo de la medición del audit) ──────────────────────────
@@ -270,7 +271,9 @@ def _cargar_centroides(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
         filas = conn.execute(
             f"SELECT clave, valor_json FROM {TABLA_TONOS}"
         ).fetchall()
-    except sqlite3.Error:
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
         return None
     if not filas:
         return None

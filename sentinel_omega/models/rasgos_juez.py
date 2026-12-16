@@ -256,11 +256,8 @@ def _filtro_en_vivo(conn) -> str:
     Así el vector que reciben los ONNX es el mismo que antes de la bandera:
     hasta el 2026-09-26 los arrastres no se guardaban.
     """
-    try:
-        from sentinel_omega.core.schumann_vivo import filtro_en_vivo
-        return filtro_en_vivo(conn)
-    except Exception:  # noqa: BLE001
-        return ""
+    from sentinel_omega.core.schumann_vivo import filtro_en_vivo
+    return filtro_en_vivo(conn)
 
 
 def _schumann(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:

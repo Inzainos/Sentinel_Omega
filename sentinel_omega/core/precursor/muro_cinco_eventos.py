@@ -111,6 +111,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set
 
+from sentinel_omega.core.errores_sql import falta_esquema
 from sentinel_omega.core.precursor.precursor_types import PrecursorType
 
 logger = logging.getLogger(__name__)
@@ -387,7 +388,10 @@ def cargar_umbral_vivo(
             ).fetchone()
         finally:
             conn.close()
-    except Exception:
+    except Exception as e:  # noqa: BLE001 — se usa el umbral de respaldo
+        if not falta_esquema(e):
+            logger.warning("Umbral del muro para %s no leído (%s): se usa el de "
+                           "respaldo", clase, e)
         return out
     if not row:
         return out

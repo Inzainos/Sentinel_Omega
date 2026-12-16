@@ -43,6 +43,7 @@ import multiprocessing as mp
 import shutil
 import sqlite3
 
+from sentinel_omega.core.errores_sql import falta_esquema
 from sentinel_omega.core.firmas.signature_engine import asegurar_columna_bandas
 import tempfile
 from pathlib import Path
@@ -160,8 +161,9 @@ def entrenar_reconocimiento_paralelo(
                         "(firma_id, evento_ref, ts_evento, orden) VALUES (?,?,?,?)",
                         [(new_fid, ev[0], ev[1], ev[2]) for ev in eventos],
                     )
-                except sqlite3.OperationalError:
-                    pass
+                except sqlite3.OperationalError as e:
+                    if not falta_esquema(e):
+                        raise
             total_firmas += len(filas)
             # Auditoría fase='reconocimiento' del Juez (disjunta por bot)
             try:
@@ -178,8 +180,9 @@ def entrenar_reconocimiento_paralelo(
                     " verdad, resultado, severidad, reincidencia, detalles_json, "
                     " resuelto_at, fase) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", audit,
                 )
-            except sqlite3.OperationalError:
-                pass
+            except sqlite3.OperationalError as e:
+                if not falta_esquema(e):
+                    raise
             origen.close()
             # La copia se borra EN CUANTO se unen sus filas, no al final. Con
             # ocho vivas a la vez el pico son 7,4 GB; así queda en una. Medido:

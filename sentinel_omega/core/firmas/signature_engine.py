@@ -36,6 +36,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from sentinel_omega.core.errores_sql import falta_esquema
 from sentinel_omega.core.firmas import bandas as _bandas
 
 logger = logging.getLogger(__name__)
@@ -314,12 +315,13 @@ def _stats(values: List[float]) -> Optional[Tuple[float, float, float, float]]:
     return float(arr.mean()), float(arr.min()), float(arr.max()), float(arr.std())
 
 
+class _CatalogoVacio(Exception):
+    """El catálogo de desgasificación existe pero no tiene filas."""
+
+
 def _tiene_columna(conn, tabla: str, columna: str) -> bool:
     """¿Existe la columna? Los esquemas antiguos pueden no tenerla."""
-    try:
-        return any(r[1] == columna for r in conn.execute(f"PRAGMA table_info({tabla})"))
-    except sqlite3.Error:
-        return False
+    return any(r[1] == columna for r in conn.execute(f"PRAGMA table_info({tabla})"))
 
 
 
@@ -423,7 +425,9 @@ def _rasgos_xray(conn: sqlite3.Connection, ts_evento: str) -> Dict[str, float]:
             "                WHERE h.timestamp_blk = v.timestamp_blk)",
             params + params,
         ).fetchall()
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
         # Sin tabla histórica todavía: solo el vivo (comportamiento previo).
         try:
             filas = conn.execute(
@@ -432,7 +436,9 @@ def _rasgos_xray(conn: sqlite3.Connection, ts_evento: str) -> Dict[str, float]:
                 "AND timestamp_blk < ? AND timestamp_blk >= datetime(?, ?)",
                 params,
             ).fetchall()
-        except sqlite3.OperationalError:
+        except sqlite3.OperationalError as e:
+            if not falta_esquema(e):
+                raise
             return {}
     out: Dict[str, float] = {}
     picos = [r[0] for r in filas if r[0] is not None]
@@ -588,8 +594,10 @@ def extraer_features_ventana(
         ).fetchone()
         if vix_win and vix_win[0] is not None:
             features["vix"] = float(vix_win[0])
-    except sqlite3.OperationalError:
-        pass    # esquema sin la columna: la feature simplemente no se añade
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
+        # esquema sin la columna: la feature simplemente no se añade
 
     # H11 (2026-12-09): cobertura psique de la ventana, en días distintos
     # con datos — la métrica del marcado del hueco (2026-01-02 → 2026-11-14).
@@ -617,7 +625,7 @@ def extraer_features_ventana(
             "SELECT COUNT(*) FROM tbl_desgasificacion_raw"
         ).fetchone()
         if not catalogo or catalogo[0] == 0:
-            raise sqlite3.OperationalError("catalog empty")
+            raise _CatalogoVacio
         des = conn.execute(
             "SELECT COALESCE(SUM(so2_kt),0), COUNT(*) "
             "FROM tbl_desgasificacion_raw "
@@ -634,8 +642,11 @@ def extraer_features_ventana(
         features["erupciones_win"] = float(des[1])
         features["so2_kt_90d"] = float(des90[0])
         features["erupciones_90d"] = float(des90[1])
-    except sqlite3.OperationalError:
-        pass  # table not present in this database
+    except _CatalogoVacio:
+        pass
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise  # table not present in this database → rasgo ausente
 
     # Near sub-window (last 72h)
     near = conn.execute(
@@ -689,8 +700,10 @@ def extraer_features_ventana(
             revisitas = [r[3] for r in sat if r[3] is not None]
             if revisitas:
                 features["satellite_revisita_dias"] = float(np.mean(revisitas))
-    except Exception:
-        pass  # tabla no existe aún → features de alfa2 ausentes (NaN en vector)
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
+        # tabla no existe aún → features de alfa2 ausentes (NaN en vector)
 
     # ── rayos X GOES (alfa2) + tendencias (delta) ───────────────────────────
     features.update(_rasgos_xray(conn, ts_evento))
@@ -709,8 +722,9 @@ def extraer_features_ventana(
         vals = [r[0] for r in tr if r[0] is not None]
         if vals:
             features["trends_mean"] = float(np.mean(vals))
-    except Exception:
-        pass
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
 
     # Delta cross-correlation coupling (tbl_delta_cross).
     # Populated in live operation by the delta_enriched pipeline.
@@ -730,8 +744,10 @@ def extraer_features_ventana(
             features["delta_geo_coupling"] = float(dc[1])
         if dc and dc[2] is not None:
             features["delta_schumann_coupling"] = float(dc[2])
-    except Exception:
-        pass  # tabla no existe aún → features delta_cross ausentes (NaN en vector)
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
+        # tabla no existe aún → features delta_cross ausentes (NaN en vector)
 
     # ── beta2: marea terrestre en la ventana de la firma ─────────────────────
     # No se consulta ninguna tabla: se CALCULA por efemérides, así que cubre el
@@ -884,10 +900,7 @@ def asegurar_columna_bandas(conn: sqlite3.Connection) -> bool:
 
 
 def _tiene_columna_bandas(conn: sqlite3.Connection) -> bool:
-    try:
-        return "bandas_json" in {r[1] for r in conn.execute("PRAGMA table_info(TBL_FIRMAS)")}
-    except sqlite3.Error:
-        return False
+    return "bandas_json" in {r[1] for r in conn.execute("PRAGMA table_info(TBL_FIRMAS)")}
 
 
 def evaluar_firma(
@@ -1129,10 +1142,9 @@ def _filtro_exigible(conn: sqlite3.Connection) -> str:
     NULL cuenta como exigible: una firma que nadie ha medido todavía no se
     demota en silencio. Lo que se excluye es lo MEDIDO y reprobado.
     """
-    try:
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(TBL_FIRMAS)")}
-    except sqlite3.Error:
-        return ""
+    # Sin `try`: en una tabla ausente el PRAGMA devuelve cero filas, así que un
+    # error aquí es un fallo real, y callarlo leería TODAS las consolidadas.
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(TBL_FIRMAS)")}
     if "exigible" in cols:
         return " AND COALESCE(exigible, 1) = 1"
     logger.debug("TBL_FIRMAS sin columna `exigible`: se leen todas las "

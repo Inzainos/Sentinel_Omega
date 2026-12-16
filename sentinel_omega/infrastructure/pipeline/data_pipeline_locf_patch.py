@@ -82,5 +82,5 @@ def patch_pipeline() -> bool:
 
 try:
     patch_pipeline()
-except Exception:
-    pass
+except Exception as exc:  # noqa: BLE001 — el pipeline sigue con LOCF en memoria
+    logger.warning("LOCF sin persistencia en la base: %s", exc)

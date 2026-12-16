@@ -20,7 +20,7 @@ import logging
 import sqlite3
 from collections import Counter
 from datetime import datetime, timedelta, timezone
-from typing import Dict
+from typing import Dict, List
 
 # Espera por el candado de SQLite en los trabajos por LOTES.
 #
@@ -43,6 +43,7 @@ ESPERA_CANDADO_S = 120
 # el 2026-10-02: 13.571 commits = 207,6 s de 286,1 s). Ver el docstring de
 # `conexion_de_lote` para la medicion completa y lo que se canjea.
 from sentinel_omega.infrastructure.database.schema import conexion_de_lote
+from sentinel_omega.core.errores_sql import falta_esquema
 from sentinel_omega.infrastructure.api._redact import sin_credenciales
 
 logger = logging.getLogger(__name__)
@@ -812,12 +813,9 @@ def evaluar_sesgo_aprendizaje(
             # El conteo se calcula ANTES del INSERT y VIAJA EN LA FILA: hasta el
             # 2026-10-09 salía solo por el log, y el log no es lo que leen los
             # reportes ni `/api/sesgo`.
-            try:
-                cons = conn.execute(
-                    "SELECT COUNT(*) FROM TBL_FIRMAS WHERE bot_name=? AND "
-                    "estado='consolidada'", (bot,)).fetchone()[0]
-            except sqlite3.Error:
-                cons = 0
+            cons = conn.execute(
+                "SELECT COUNT(*) FROM TBL_FIRMAS WHERE bot_name=? AND "
+                "estado='consolidada'", (bot,)).fetchone()[0]
             conn.execute(
                 "INSERT OR REPLACE INTO tbl_sesgo_aprendizaje "
                 "(bot, n, recon_insample, recon_causal, sesgo, castigos, "
@@ -1366,8 +1364,9 @@ def _orden_evento(conn, ts_evento: str, id_nodo: int) -> str:
                 (ts_evento, ini, ts_evento, fin)).fetchone()[0]
             if sch is not None and sch >= 30 and "SCHUMANN" not in activacion:
                 activacion["SCHUMANN"] = seg
-        except sqlite3.OperationalError:
-            pass   # serie viva aún no existe
+        except sqlite3.OperationalError as e:
+            if not falta_esquema(e):
+                raise  # si falta, la serie viva aún no existe
         # COSMICO (omega): sicigia (luna nueva/llena alineada) o fase lunar
         # extrema en el tramo — el ritmo cósmico como precursor de marea.
         cos = conn.execute(
@@ -1515,8 +1514,9 @@ def _catalogo_eventos_energia(conn) -> list:
             "FROM tbl_eventos_no_sismicos"
         ):
             eventos.append((ts, nodo, clase))
-    except sqlite3.OperationalError:
-        pass   # catálogo no-sísmico aún no derivado
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise  # si falta, el catálogo no-sísmico aún no se deriva
     eventos.sort(key=lambda e: e[0])
     return eventos
 

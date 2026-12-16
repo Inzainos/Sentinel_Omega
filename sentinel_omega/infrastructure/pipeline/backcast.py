@@ -33,6 +33,7 @@ import numpy as np
 import pandas as pd
 import requests
 
+from sentinel_omega.core.errores_sql import falta_esquema
 from sentinel_omega.core.shared.geometria_uvg import MATRIZ_UVG_125, nodo_mas_cercano
 from sentinel_omega.infrastructure.api._redact import sin_credenciales
 
@@ -256,7 +257,9 @@ def verificar_ejecucion_previa(conn: sqlite3.Connection) -> bool:
             )
             return True
         return False
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
         return False
 
 
