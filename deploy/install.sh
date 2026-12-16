@@ -115,6 +115,7 @@ ARRANQUE=(
     sentinel-omega-rutinas.timer
     sentinel-omega-mantenimiento.timer
     sentinel-omega-onnx-retrain.timer
+    sentinel-omega-aprendizaje.timer
 )
 
 # --- Guardia: las units de sistema deben seguir enmascaradas ---------------
@@ -264,6 +265,16 @@ else
         && echo "   enable sentinel-omega-onnx-retrain.timer (sin arrancar)" \
         || echo "!! fallo enable sentinel-omega-onnx-retrain.timer"
 fi
+
+# --- Aprendizaje semanal en sombra: hijos + Padre (GO del Capitán 2026-12-16) ---
+for u in sentinel-omega-aprendizaje.service sentinel-omega-aprendizaje.timer; do
+    install_user_unit "$u"
+done
+systemctl --user daemon-reload
+if [ "$DO_START" -eq 1 ]; then APRENDE=(enable --now); else APRENDE=(enable); fi
+systemctl --user "${APRENDE[@]}" sentinel-omega-aprendizaje.timer \
+    && echo "   ${APRENDE[*]} sentinel-omega-aprendizaje.timer (domingos 05:00)" \
+    || echo "!! fallo ${APRENDE[*]} sentinel-omega-aprendizaje.timer"
 
 # --- Guardia: las units de SISTEMA ya migradas deben desaparecer ------------
 # Cada una que siga viva en /etc duplica trabajo con su gemela de usuario. No

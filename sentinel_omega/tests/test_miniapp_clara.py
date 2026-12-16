@@ -122,7 +122,7 @@ def _base():
     c = sqlite3.connect(":memory:")
     c.execute("CREATE TABLE TBL_JUEZ_AUDITORIA (id INTEGER PRIMARY KEY, timestamp REAL,"
               "bot_name TEXT, prediccion TEXT, confianza REAL, verdad TEXT, resultado TEXT,"
-              "detalles_json TEXT, fase TEXT, en_vivo INT, created_at TEXT)")
+              "detalles_json TEXT, fase TEXT, en_vivo INT, created_at TEXT, ventana_h REAL)")
     c.execute("CREATE VIEW viva_real AS SELECT * FROM TBL_JUEZ_AUDITORIA WHERE fase='viva'")
     def mete(ts, bot, pred, det, fase="viva"):
         c.execute("INSERT INTO TBL_JUEZ_AUDITORIA(timestamp,bot_name,prediccion,confianza,"

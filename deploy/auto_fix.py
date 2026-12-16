@@ -263,6 +263,7 @@ SERVICIOS_EXTENDIDOS = ["sentinel-omega-dashboard-api.service",
                         "sentinel-omega-dashboard.service",
                         "sentinel-omega-mantenimiento.timer",
                         "sentinel-omega-onnx-retrain.timer",
+                        "sentinel-omega-aprendizaje.timer",
                         "sentinel-omega-autofix.timer",
                         "sentinel-omega-autofix-full.timer",
                         "sentinel-omega-rebuild-watch.timer"]

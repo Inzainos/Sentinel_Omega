@@ -79,7 +79,7 @@ if grep -q "✔ Generar reportes" "$LOG" 2>/dev/null; then
         sentinel-omega-dashboard-dash.service sentinel-omega-dashboard.service \
         sentinel-omega-watchdog.service \
         sentinel-omega-rutinas.timer sentinel-omega-mantenimiento.timer \
-        sentinel-omega-onnx-retrain.timer sentinel-omega-autofix.timer \
+        sentinel-omega-onnx-retrain.timer sentinel-omega-aprendizaje.timer sentinel-omega-autofix.timer \
         sentinel-omega-autofix-full.timer sentinel-omega-d8-snapshots.timer
     sleep 5
     # verificar el timer de rutinas (la trampa conocida del infinity)

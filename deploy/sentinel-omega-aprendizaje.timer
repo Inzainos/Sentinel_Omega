@@ -1,0 +1,12 @@
+[Unit]
+Description=Timer del aprendizaje semanal en sombra (domingos 05:00)
+
+[Timer]
+# Dos horas después del retrain de producción (domingos 03:00), para no encimarse.
+OnCalendar=Sun *-*-* 05:00:00
+# Si la máquina estaba apagada, corre al encenderla.
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target

@@ -348,7 +348,7 @@ Todos los servicios viven en `~/.config/systemd/user/` y se gestionan con
 | `vigia-sentinel.service` | Dead man's switch del ciclo (sidecar Elixir) | activo | — |
 | `vigia.service` | Dead man's switch del watchdog (sidecar Elixir) | activo | — |
 | `sentinel-omega-scheduler.service` | Scheduler viejo (DUPLICA el launcher) | **disabled** | — |
-| oneshot periódicos | `autofix` (4h) / `autofix-full` (diario 03:30) / `rutinas` (15min) / `mantenimiento` (00:00) / `onnx-retrain` (dom 03:00) / `rebuild-watch` | timers activos | — |
+| oneshot periódicos | `autofix` (4h) / `autofix-full` (diario 03:30) / `rutinas` (15min) / `mantenimiento` (00:00) / `onnx-retrain` (dom 03:00) / `aprendizaje` (dom 05:00) / `rebuild-watch` | timers activos | — |
 | **familia `mantenimiento-*`** (timers **apagados**, medido 2026-12-15) | `cola-alertas` (5min) · `salud-servicios` (5min) · `digest-snapshot` (1h) · `modelos` (1h) · `tuneles` (15min) · `watchdog` (15min) · `dead-letter` (00:45) · `logs` (01:00) · `disco-db` (01:30) · `temporales` (dom 02:00) · `respaldos` (dom 03:00) | timers apagados | — |
 | `chequeo-experto` | Chequeo del despachador (diario 00:30) | timer apagado | — |
 

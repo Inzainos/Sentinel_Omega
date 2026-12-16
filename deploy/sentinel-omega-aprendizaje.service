@@ -1,0 +1,18 @@
+[Unit]
+Description=Sentinel Omega — Los hijos y el Padre aprenden de sus errores (sombra, semanal)
+
+[Service]
+Type=oneshot
+# GO del Capitán 2026-12-16. Solo escribe en models/sombra/. Sin [Install]: la
+# dispara su timer, igual que sentinel-omega-onnx-retrain.service.
+WorkingDirectory=/home/deamon/Sentinel_Omega
+ExecStart=/bin/bash /home/deamon/Sentinel_Omega/deploy/aprendizaje_semanal.sh
+# El launcher guarda la sesión del modelo en memoria: sin reinicio seguiría
+# opinando con el de la semana pasada. Solo si estaba arriba.
+ExecStartPost=/bin/sh -c 'systemctl --user is-active --quiet sentinel-omega.service && systemctl --user restart sentinel-omega.service || true'
+TimeoutStartSec=2h
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+MemoryHigh=2G
+MemoryMax=3G

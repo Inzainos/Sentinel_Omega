@@ -330,6 +330,9 @@ El script:
 3. Migración DB v6 + índices + vistas
 4. ANALYZE + PRAGMA optimize
 5. Entrenamiento: Fase 1 (sísmico) + Fase 1b (volcánico+solar+financiero) + Fase 2 (disciplina) + lags + correlaciones
+   Después: bandas por lugar, y los hijos y el Padre (ONNX en sombra) aprenden de sus
+   errores, de los 30 años y de las rondas vivas (`deploy/aprendizaje_semanal.sh`;
+   el timer `sentinel-omega-aprendizaje` lo repite cada domingo a las 05:00)
 6. Disciplina de trasfondo + barrido diario (todos los cruces)
 7. VACUUM + ANALYZE final
 8. Reportes: generar_reporte.py + reporte_ejecutivo.py

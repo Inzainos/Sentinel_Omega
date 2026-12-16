@@ -94,6 +94,9 @@ def test_meta_real_carga_y_opina_por_su_entrada(tmp_path, monkeypatch):
     assert op_baja["sombra_senal"] == "NEUTRAL"
     assert op_alta["sombra_hijos"] == ["alfa1", "beta1", "omega", "loki"]
     assert op_alta["sombra_peso"] == 0.0     # sin base no hay voto ganado
+    # lo que le dijo cada hijo queda guardado para repasar sus errores
+    assert op_alta["sombra_entrada"]["beta1"] == [0.9, 3.0]
+    assert set(op_alta["sombra_entrada"]) == set(op_alta["sombra_hijos"])
 
 
 def test_meta_con_otra_dimension_no_se_usa(tmp_path, monkeypatch):
@@ -151,12 +154,14 @@ def test_la_fila_del_juez_del_padre_lleva_la_opinion_de_sombra():
     c = _consenso()
     c.metadata["sombra_padre"] = {"sombra_senal": "WATCH", "sombra_conf": 0.8,
                                   "sombra_peso": 0.0, "sombra_hijos": ["beta1"],
+                                  "sombra_entrada": {"beta1": [0.9, 3.0]},
                                   "otra_cosa": 1}
     juez = _JuezFalso()
     register_cycle_predictions(juez, c)
     nombre, pred, conf, d = next(f for f in juez.filas if f[0] == "padre")
     assert (pred, conf) == ("neutral", 0.31)          # el voto no cambia
     assert d["sombra_senal"] == "WATCH" and d["sombra_hijos"] == ["beta1"]
+    assert d["sombra_entrada"] == {"beta1": [0.9, 3.0]}
     assert "otra_cosa" not in d
 
 

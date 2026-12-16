@@ -28,8 +28,10 @@ corrección del vector, no discriminación --- y el contrato de dimensiones
 """
 from __future__ import annotations
 
+import bisect
 import dataclasses
 import logging
+import math
 import sqlite3
 import time
 from pathlib import Path
@@ -106,6 +108,19 @@ def _binom_cola_superior(k: int, n: int, p: float) -> float:
     return float(binom.sf(k - 1, n, p))
 
 
+def _valor_independiente(filas) -> list:
+    """1/N por fila (timestamp, ventana_h); N = filas a menos de una ventana,
+    del lado más poblado (igual que `Juez._parte`)."""
+    ts = sorted(float(t) for t, _ in filas)
+    fuera = []
+    for t, v in filas:
+        t, ancho = float(t), float(v) * 3600.0
+        antes = bisect.bisect_right(ts, t) - bisect.bisect_right(ts, t - ancho)
+        despues = bisect.bisect_left(ts, t + ancho) - bisect.bisect_left(ts, t)
+        fuera.append(1.0 / max(1, antes, despues))
+    return fuera
+
+
 def medir_sombra(conn: sqlite3.Connection, bot: str,
                  dias: int = VENTANA_DIAS) -> Dict[str, Any]:
     """Califica las opiniones de sombra del bot contra la verdad del Juez.
@@ -113,9 +128,15 @@ def medir_sombra(conn: sqlite3.Connection, bot: str,
     Universo: filas vivas (`fase='viva'`, `en_vivo` 1) ya resueltas del bot,
     de los últimos `dias`, con `sombra_senal`. Evento = la verdad de la fila
     registró al menos un sismo en su ventana y sus nodos.
+
+    La significancia NO se calcula sobre filas sueltas: con ventanas de 72 h y
+    una fila cada ~2 h, un solo sismo aparece en unas 36 filas y una racha de
+    suerte parecería 36 aciertos. Cada fila vale 1/N, con N = filas cuya ventana
+    se encima con la suya; así n, eventos y aciertos son los independientes.
     """
     filas = conn.execute(
-        "SELECT json_extract(detalles_json,'$.sombra_senal'), verdad "
+        "SELECT json_extract(detalles_json,'$.sombra_senal'), verdad, "
+        "timestamp, COALESCE(ventana_h, 0) "
         "FROM TBL_JUEZ_AUDITORIA "
         "WHERE fase='viva' AND COALESCE(en_vivo,1)=1 AND lower(bot_name)=? "
         "AND resultado IN ('ACIERTO','FALLO','FALSO_POSITIVO') "
@@ -129,8 +150,8 @@ def medir_sombra(conn: sqlite3.Connection, bot: str,
                            "p": None, "peso": 0.0}
     if n == 0:
         return out
-    ev = [bool(v) and not str(v).startswith("sin eventos") for _, v in filas]
-    al = [str(s).lower() in _SENALES_ALARMA for s, _ in filas]
+    ev = [bool(v) and not str(v).startswith("sin eventos") for _, v, _, _ in filas]
+    al = [str(s).lower() in _SENALES_ALARMA for s, _, _, _ in filas]
     n_ev, n_al = sum(ev), sum(al)
     ac = sum(1 for e, a in zip(ev, al) if e and a)
     out.update(eventos=n_ev, alarmas=n_al, aciertos=ac)
@@ -138,7 +159,13 @@ def medir_sombra(conn: sqlite3.Connection, bot: str,
         return out                     # sin eventos o sin alarmas: G indefinida
     tasa_alarma = n_al / n
     ganancia = (ac / n_ev) / tasa_alarma
-    p = _binom_cola_superior(ac, n_ev, tasa_alarma)
+    vale = _valor_independiente([(f[2], f[3]) for f in filas])
+    ev_ind = sum(v for v, e in zip(vale, ev) if e)
+    ac_ind = sum(v for v, e, a in zip(vale, ev, al) if e and a)
+    # Redondeo en contra del modelo: la duda no regala voto.
+    p = _binom_cola_superior(int(ac_ind + 1e-9), max(1, math.ceil(ev_ind - 1e-9)),
+                             tasa_alarma)
+    out.update(eventos_independientes=round(ev_ind, 2))
     out.update(ganancia=round(ganancia, 4), p=round(p, 6))
     if ganancia > 1.0 and p < ALFA_SIGNIFICANCIA:
         out["peso"] = round(1.0 - 1.0 / ganancia, 4)
@@ -268,6 +295,7 @@ def senal_padre_meta(rasgos: Dict[str, Any], callados=(),
     None si no hay meta-modelo o si ningún hijo pudo opinar (el meta solo se
     entrenó con ventanas donde al menos un hijo tenía predicción)."""
     from sentinel_omega.core.onnx_mixin import predict_signal
+    from sentinel_omega.models.train_padre_meta import HIJOS_META
 
     inf = inferencia_padre_meta()
     if inf is None:
@@ -284,4 +312,8 @@ def senal_padre_meta(rasgos: Dict[str, Any], callados=(),
         "sombra_conf": round(float(salida[1]), 4),
         "sombra_peso": peso,
         "sombra_hijos": presentes,
+        # Lo que le dijo cada hijo, crudo: con esto y lo que pasó después, el
+        # reentrenamiento puede aprender a quién no debió creerle.
+        "sombra_entrada": {b: [round(float(vec[3 * HIJOS_META.index(b) + k]), 5)
+                               for k in (0, 1)] for b in presentes},
     }

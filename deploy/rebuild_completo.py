@@ -261,6 +261,21 @@ def bandas_por_lugar():
             for b, e in entrenar_bandas_lugar(DB).items()}
 
 
+def aprender_de_errores():
+    """Arma a los hijos y al Padre ONNX con la historia y con sus errores.
+
+    Hasta el 2026-12-16 el rebuild botaba firmas y pesos pero dejaba los modelos
+    de la corrida anterior: el Padre no se armaba aquí en ninguna fase. Es el
+    mismo script del timer semanal, para que no haya dos maneras de entrenarlo.
+    Va después de `entrenar` porque ese paso deja al día los eventos."""
+    import subprocess
+    r = subprocess.run(["bash", str(RAIZ / "deploy" / "aprendizaje_semanal.sh"),
+                        "--en-rebuild"], check=False)
+    if r.returncode:
+        raise RuntimeError(f"{r.returncode} paso(s) fallaron; siguen los modelos anteriores")
+    return "hijos y Padre reentrenados (models/sombra)"
+
+
 def disciplina_y_barrido():
     from sentinel_omega.infrastructure.pipeline.entrenamiento import (
         disciplina_trasfondo,
@@ -487,6 +502,7 @@ def main():
                      "sobre memoria a medias")
         raise SystemExit(1)
     _paso("Bandas por lugar (víspera/calma)", bandas_por_lugar)
+    _paso("Hijos y Padre aprenden de sus errores", aprender_de_errores)
     _paso("Disciplina + barrido (cruces)", disciplina_y_barrido)
     _paso("Tuning final (VACUUM + ANALYZE)",
           lambda: tuning(vacuum=not args.no_vacuum))

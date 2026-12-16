@@ -125,6 +125,20 @@ def construir_meta(ventanas: Dict[str, tuple]):
 
 
 def entrenar(db_path: str, n_ventanas: Optional[int] = None) -> dict:
+    """Entrena al Padre con la vara de sus hijos en sombra: aprende desde M4.5.
+
+    Corriendo solo, `piso_de_etiqueta()` daba 5.5 y un M4.5-5.4 se le enseñaba
+    como CALMA, al revés que a los hijos que escucha (2026-12-16)."""
+    from sentinel_omega.models import train_onnx_from_db as tr
+
+    previo, tr._MODO_SOMBRA = tr._MODO_SOMBRA, True
+    try:
+        return _entrenar(db_path, n_ventanas)
+    finally:
+        tr._MODO_SOMBRA = previo
+
+
+def _entrenar(db_path: str, n_ventanas: Optional[int]) -> dict:
     from skl2onnx import convert_sklearn
     from skl2onnx.common.data_types import FloatTensorType
 
@@ -136,6 +150,15 @@ def entrenar(db_path: str, n_ventanas: Optional[int] = None) -> dict:
                 "cobertura por hijo %s", len(Xm), cobertura)
     if len(Xm) == 0:
         return {"escrito": False, "motivo": "sin ventanas con predicción de hijos"}
+
+    # Primero repasa su historia sin castigo y se anota dónde falló; luego esos
+    # errores pesan lo que a él le sirva (pre y entrenamiento, 2026-12-16).
+    from sentinel_omega.models.lecciones_juez import (
+        castigar_repaso, conviene, lecciones_del_padre, medir_efecto,
+    )
+    w_igual = w
+    w, repaso = castigar_repaso(Xm, yc, ys, w, ts)
+    logger.info("Padre meta: errores de su repaso histórico %s", repaso)
 
     # Habilidad del Padre con la vara de los hijos (corte temporal, nulo por
     # nodo, barra de error). Se mide con nombre propio para que la etiqueta de
@@ -149,7 +172,7 @@ def entrenar(db_path: str, n_ventanas: Optional[int] = None) -> dict:
         cols = [3 * j, 3 * j + 1, 3 * j + 2]
         if Xm[:, 3 * j + 2].sum() < 30:
             continue
-        h = tr.medir_habilidad(CLAVE_META, Xm[:, cols], yc, ys, w, ts, nd)
+        h = tr.medir_habilidad(CLAVE_META, Xm[:, cols], yc, ys, w_igual, ts, nd)
         if h.get("auc") is not None and (mejor_hijo is None or h["auc"] > mejor_hijo[1]):
             mejor_hijo = (b, h["auc"])
     hab["mejor_hijo_solo"] = ({"bot": mejor_hijo[0], "auc": mejor_hijo[1]}
@@ -159,8 +182,23 @@ def entrenar(db_path: str, n_ventanas: Optional[int] = None) -> dict:
                 hab.get("auc_nulo_por_nodo"), hab.get("ganancia_sobre_nulo"),
                 hab["mejor_hijo_solo"])
 
+    # Aprende de SUS errores en vivo, con el mismo freno que los hijos: la
+    # lección entra solo si no estropea lo que ya sabía (`conviene`).
+    leccion, efecto = lecciones_del_padre(db_path, ventanas), None
+    Xe, ye, we = Xm, np.column_stack([yc, ys]), w
+    if leccion is not None:
+        efecto = medir_efecto((Xm, yc, ys, w, ts), leccion)
+        efecto.update(aplicada=conviene(efecto), rondas=len(leccion[0]),
+                      errores=int(leccion[5].sum()))
+        logger.info("Padre meta: lección de errores %s", efecto)
+        if efecto["aplicada"]:
+            Xe = np.vstack([Xm, leccion[0]])
+            ye = np.vstack([ye, np.column_stack(leccion[1:3])])
+            we = np.r_[w, leccion[3]]
+    hab["leccion_errores"], hab["repaso_historico"] = efecto, repaso
+
     modelo = _modelo_hijo()
-    modelo.fit(Xm, np.column_stack([yc, ys]), sample_weight=w)
+    modelo.fit(Xe, ye, sample_weight=we)
     onnx_model = convert_sklearn(
         modelo, initial_types=[("input", FloatTensorType([None, Xm.shape[1]]))],
         target_opset=12)

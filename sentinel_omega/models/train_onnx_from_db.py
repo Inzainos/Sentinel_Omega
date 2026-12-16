@@ -1176,7 +1176,7 @@ def retrain(db_path: str, min_samples: int = MIN_SAMPLES,
     if _MODO_SOMBRA and fuente == "ventanas":
         # Los errores en vivo enseñan, de momento solo a la sombra (2026-12-15).
         from sentinel_omega.models.lecciones_juez import (
-            conviene, construir_lecciones, medir_efecto,
+            castigar_repaso, conviene, construir_lecciones, medir_efecto,
         )
         lecciones = construir_lecciones(db_path)
 
@@ -1208,7 +1208,10 @@ def retrain(db_path: str, min_samples: int = MIN_SAMPLES,
         if nd is not None and len(nd) != len(X):
             nd = None          # el bootstrap desalineo: sin modelo nulo por nodo
         leccion = lecciones.get(bot)
-        efecto = None
+        efecto = repaso = None
+        if _MODO_SOMBRA and fuente == "ventanas" and ts is not None and w is not None:
+            w, repaso = castigar_repaso(X, yc, ys, w, ts)
+            logger.info("  %s: errores de su repaso histórico %s", bot, repaso)
         if leccion is not None and ts is not None and w is not None:
             efecto = medir_efecto((X, yc, ys, w, ts), leccion)
             logger.info("  %s: lección de errores, AUC sin %s / con %s (%d de prueba)", bot,
@@ -1222,7 +1225,7 @@ def retrain(db_path: str, min_samples: int = MIN_SAMPLES,
             leccion = None     # sin fechas no se puede medir: no entra a ciegas
         path, habilidad = train_export(bot, X, yc, ys, w, ts=ts, nodos=nd,
                                        con_compuerta=con_compuerta, leccion=leccion)
-        habilidad["leccion_errores"] = efecto
+        habilidad["leccion_errores"], habilidad["repaso_historico"] = efecto, repaso
         results[bot] = {
             "path": str(path) if path else None,
             "n": int(len(X)),

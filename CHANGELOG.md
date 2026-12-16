@@ -1,5 +1,26 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-16 — El Padre y sus hijos aprenden de sus errores, en el rebuild y cada semana
+
+- **Hueco encontrado:** el rebuild no armaba el ONNX del Padre ni los de sombra; se
+  quedaban los anteriores. Nuevo paso «Hijos y Padre aprenden de sus errores», después
+  de las bandas por lugar. Si falla, siguen los modelos anteriores y el reporte lo marca.
+- **Errores en vivo:** el Padre ya aprende de sus rondas calificadas por el Juez, igual
+  que los hijos. Cada desenlace cuenta una vez (3,001 rondas = 170 desenlaces).
+- **Errores de los 30 años** (`castigar_repaso`): cada modelo repasa la historia sin
+  castigo y luego sus errores pesan ×1, ×2 o ×3, lo que mejor le salga en el último
+  30 %. Medido hoy: al Padre no le sirve (AUC .786 sin castigo, .780 con ×2, .776 con
+  ×3, .750 con ×5) y a beta1 tampoco (.795 / .787 / .779 / .763): ven más sismos, pero
+  porque avisan más. Los demás siguen cerca del azar (.49 a .53).
+- El Padre aprendía desde M5.5 y sus hijos desde M4.5: ahora los dos desde M4.5.
+- **Tarea semanal** `sentinel-omega-aprendizaje.timer` (domingos 05:00): primero los
+  hijos, después el Padre, solo en `models/sombra/`, con respaldo del anterior.
+- `medir_sombra`: las ventanas de 72 h que se enciman cuentan 1/N.
+- **Ideas de los documentos, medidas y no adoptadas** (M5.5+ a 72 h, examen 2016-2026,
+  base AUC .8415): energía liberada .8415, Kp/Bz .8413, luna .8408, red de nodos .8386.
+- Pruebas: `test_oitem56` corría un paso real contra la base en vivo (solo lectura, no
+  escribió); ahora ningún paso del rebuild se ejecuta en las pruebas.
+
 ## [Unreleased] - 2026-12-15 — Medición: bandas propias por rasgo y lugar, y datos locales
 
 Solo medición: no cambia votos, alertas ni pesos. Pares = mismo lugar, otra fecha a

@@ -56,6 +56,7 @@ def test_entrenar_escribe_solo_en_sombra_con_habilidad(tmp_path, monkeypatch):
     monkeypatch.setattr(tr, "MODELS_DIR", tmp_path)       # NUNCA los modelos reales
     monkeypatch.setattr(tr, "construir_ventanas_etiquetadas", lambda db, n=None: vent)
     monkeypatch.setattr(pm, "HIJOS_META", ("alfa1", "beta1"))
+    monkeypatch.setattr("sentinel_omega.models.lecciones_juez.lecciones_del_padre", lambda db, v: None)
     r = pm.entrenar("no_importa.db")
     out = tmp_path / "sombra" / pm.ARCHIVO
     assert r["escrito"] and out.exists()

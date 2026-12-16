@@ -47,15 +47,16 @@ def _run(monkeypatch, parar_falla):
         llamadas["vaciar"] = True
         return {}
 
+    # TODOS los pasos, no una lista a mano: «Bandas por lugar» se añadió sin
+    # tocar esta prueba y aquí corría de verdad contra la base de producción
+    # (15 min, encontrado el 2026-12-16).
+    for nombre, f in list(vars(mod).items()):
+        if (getattr(f, "__module__", None) == mod.__name__ and callable(f)
+                and nombre not in ("main", "_paso")):
+            monkeypatch.setattr(mod, nombre, lambda *a, **k: "ok")
     monkeypatch.setattr(mod, "parar_launcher", parar)
     monkeypatch.setattr(mod, "respaldo_o_abortar", respaldo)
     monkeypatch.setattr(mod, "vaciar_memoria", vaciar)
-    monkeypatch.setattr(mod, "inicializar", lambda: "ok")
-    monkeypatch.setattr(mod, "tuning", lambda vacuum: "ok")
-    monkeypatch.setattr(mod, "entrenar", lambda **k: "ok")
-    monkeypatch.setattr(mod, "disciplina_y_barrido", lambda: {})
-    monkeypatch.setattr(mod, "generar_reportes", lambda: "ok")
-    monkeypatch.setattr(mod, "escribir_reporte_rebuild", lambda: "ok")
     monkeypatch.setattr(sys, "argv", ["rebuild_completo.py"])
     return mod, llamadas
 
@@ -78,3 +79,42 @@ def test_oitem56_sigue_si_parar_launcher_ok(monkeypatch):
         "con el launcher parado, el wipe sí corre"
     )
     assert llamadas["respaldo"] is True
+
+
+def test_el_rebuild_arma_al_padre_con_sus_errores(monkeypatch):
+    """El Padre ONNX se arma DENTRO del rebuild, después de entrenar y antes de
+    los reportes (2026-12-16). Con el entrenamiento caído no se arma."""
+    mod, _ = _run(monkeypatch, parar_falla=False)
+    orden = []
+    for paso in ("entrenar", "aprender_de_errores", "generar_reportes"):
+        monkeypatch.setattr(mod, paso, lambda *a, _p=paso, **k: orden.append(_p))
+    mod.main()
+    assert orden == ["entrenar", "aprender_de_errores", "generar_reportes"]
+
+    mod, _ = _run(monkeypatch, parar_falla=False)
+    armado = []
+
+    def truena(**k):
+        raise RuntimeError("entrenamiento caído (simulado)")
+    monkeypatch.setattr(mod, "entrenar", truena)
+    monkeypatch.setattr(mod, "aprender_de_errores", lambda: armado.append(1))
+    with pytest.raises(SystemExit):
+        mod.main()
+    assert not armado
+
+
+def test_aprender_de_errores_no_calla_un_fallo(monkeypatch):
+    import subprocess
+    mod = _load()
+    visto = {}
+
+    def corre(cmd, **k):
+        visto["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, visto["salida"])
+    monkeypatch.setattr(subprocess, "run", corre)
+    visto["salida"] = 0
+    assert "Padre" in mod.aprender_de_errores()
+    assert visto["cmd"][-1] == "--en-rebuild"      # si no, se saltaría a sí mismo
+    visto["salida"] = 1
+    with pytest.raises(RuntimeError):
+        mod.aprender_de_errores()

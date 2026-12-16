@@ -185,7 +185,8 @@ def register_cycle_predictions(
                         (getattr(geo, "metadata", None) or {})
                         .get("sombra_padre") or {}).items()
                        if k in ("sombra_senal", "sombra_conf",
-                                "sombra_peso", "sombra_hijos", "sombra_gano",
+                                "sombra_peso", "sombra_hijos", "sombra_entrada",
+                                "sombra_gano",
                                 "consenso_senal", "consenso_conf")},
                 },
                 fase="viva",
