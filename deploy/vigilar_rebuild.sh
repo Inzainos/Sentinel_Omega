@@ -71,12 +71,16 @@ if grep -q "✔ Generar reportes" "$LOG" 2>/dev/null; then
     # 'Unit sos70-descarga.timer could not be found' (no existe en
     # list-unit-files ni en ~/.config/systemd/user/). Se anade
     # dashboard-dash, que nunca se arrancaba tras un rebuild.
+    # 2026-12-16: dashboard-web -> dashboard-spa. La vite está deshabilitada
+    # desde el 25-nov (sin node_modules) y arrancarla aquí la dejó en bucle:
+    # 1.693 reinicios en 6 h. Se añaden autofix-full y d8-snapshots.
     systemctl --user start sentinel-omega.service vigia-sentinel.service \
-        sentinel-omega-dashboard-api.service sentinel-omega-dashboard-web.service \
+        sentinel-omega-dashboard-api.service sentinel-omega-dashboard-spa.service \
         sentinel-omega-dashboard-dash.service sentinel-omega-dashboard.service \
         sentinel-omega-watchdog.service \
         sentinel-omega-rutinas.timer sentinel-omega-mantenimiento.timer \
-        sentinel-omega-onnx-retrain.timer sentinel-omega-autofix.timer
+        sentinel-omega-onnx-retrain.timer sentinel-omega-autofix.timer \
+        sentinel-omega-autofix-full.timer sentinel-omega-d8-snapshots.timer
     sleep 5
     # verificar el timer de rutinas (la trampa conocida del infinity)
     NEXT=$(systemctl --user show sentinel-omega-rutinas.timer -p NextElapseUSecMonotonic --value)

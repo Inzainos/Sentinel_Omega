@@ -259,7 +259,7 @@ SERVICIOS_CRITICOS = ["sentinel-omega.service",
                       "sentinel-omega-rutinas.timer"]
 SERVICIOS_EXTENDIDOS = ["sentinel-omega-dashboard-api.service",
                         "sentinel-omega-dashboard-dash.service",
-                        "sentinel-omega-dashboard-web.service",
+                        "sentinel-omega-dashboard-spa.service",
                         "sentinel-omega-dashboard.service",
                         "sentinel-omega-mantenimiento.timer",
                         "sentinel-omega-onnx-retrain.timer",
