@@ -250,6 +250,18 @@ def barrido_diario(db_path: str, dias_full: int = DIAS_RETENCION_FULL,
             except Exception as e:  # noqa: BLE001 — el barrido sigue sin esto
                 logger.warning("No se pudo guardar la competencia: %s", sin_credenciales(e))
 
+            # Castigo contra el azar, EN SOMBRA: se anota cada noche junto al
+            # peso real para compararlos. No cambia ningún voto (2026-12-15).
+            try:
+                from sentinel_omega.core.juez.castigo_azar import guardar_sombra
+                _c = conexion_de_lote(db_path)
+                try:
+                    stats["castigo_sombra"] = guardar_sombra(_c)
+                finally:
+                    _c.close()
+            except Exception as e:  # noqa: BLE001 — el barrido sigue sin esto
+                logger.warning("Castigo en sombra falló: %s", sin_credenciales(e))
+
         # El catálogo volcánico NASA (MSVOLSO2L4, versión nueva cada pocas
         # semanas) solo se bajaba en el backcast manual: erupciones nuevas
         # nunca llegaban a la Fase 1b (hallazgo 2026-12-14). Idempotente.

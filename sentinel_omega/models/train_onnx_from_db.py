@@ -975,6 +975,7 @@ def train_export(
     ts: Optional[np.ndarray] = None,
     nodos: Optional[np.ndarray] = None,
     con_compuerta: bool = True,
+    leccion: Optional[tuple] = None,
 ) -> Tuple[Optional[Path], dict]:
     """Entrena y escribe el `.onnx` **solo si pasa la compuerta de habilidad**.
 
@@ -1057,6 +1058,14 @@ def train_export(
                        habilidad["motivo"] or f"AUC {auc:.3f} < {AUC_MINIMA}")
         habilidad["forzado"] = True
 
+    if leccion is not None:
+        # DESPUÉS de medir la habilidad: las rondas vivas son todas recientes y
+        # caerían enteras en la prueba. Aquí solo entran al ajuste final.
+        X = np.vstack([X, leccion[0]])
+        y_conf = np.concatenate([y_conf, leccion[1]])
+        y_sig = np.concatenate([y_sig, leccion[2]])
+        previos = pesos if pesos is not None else np.ones(len(X) - len(leccion[0]))
+        pesos = np.concatenate([previos, leccion[3]])
     y = np.column_stack([y_conf, y_sig])
     model = MultiOutputRegressor(
         RandomForestRegressor(
@@ -1149,6 +1158,14 @@ def retrain(db_path: str, min_samples: int = MIN_SAMPLES,
     else:
         raise ValueError(f"fuente desconocida: {fuente!r} (ventanas|firmas)")
 
+    lecciones: Dict[str, tuple] = {}
+    if _MODO_SOMBRA and fuente == "ventanas":
+        # Los errores en vivo enseñan, de momento solo a la sombra (2026-12-15).
+        from sentinel_omega.models.lecciones_juez import (
+            conviene, construir_lecciones, medir_efecto,
+        )
+        lecciones = construir_lecciones(db_path)
+
     results = {}
     for bot in bots:
         X, yc, ys, w, source = merge_or_bootstrap(bot, firmas, min_samples)
@@ -1176,8 +1193,22 @@ def retrain(db_path: str, min_samples: int = MIN_SAMPLES,
         nd = nds.get(bot)
         if nd is not None and len(nd) != len(X):
             nd = None          # el bootstrap desalineo: sin modelo nulo por nodo
+        leccion = lecciones.get(bot)
+        efecto = None
+        if leccion is not None and ts is not None and w is not None:
+            efecto = medir_efecto((X, yc, ys, w, ts), leccion)
+            logger.info("  %s: lección de errores, AUC sin %s / con %s (%d de prueba)", bot,
+                        *(f"{efecto[k]:.3f}" if efecto[k] is not None else "sin dato"
+                          for k in ("auc_sin", "auc_con")), efecto["n_prueba"])
+            efecto["aplicada"] = conviene(efecto)
+            if not efecto["aplicada"]:
+                logger.warning("  %s: la lección lo empeora; entrena sin ella", bot)
+                leccion = None
+        elif leccion is not None:
+            leccion = None     # sin fechas no se puede medir: no entra a ciegas
         path, habilidad = train_export(bot, X, yc, ys, w, ts=ts, nodos=nd,
-                                       con_compuerta=con_compuerta)
+                                       con_compuerta=con_compuerta, leccion=leccion)
+        habilidad["leccion_errores"] = efecto
         results[bot] = {
             "path": str(path) if path else None,
             "n": int(len(X)),

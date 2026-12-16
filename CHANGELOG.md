@@ -1,5 +1,20 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-15 — Castigo contra el azar y lecciones del error (sombra)
+
+GO del Capitán, sin cambiar alertas ni votos. Suite: exit 0; 5 de 5 mutaciones.
+
+- `core/juez/castigo_azar.py`: peso = sismos vistos / los que se verían por azar
+  avisando lo mismo en esas fechas. Se recalcula de todo el historial vivo
+  (también `pre_*`), así que reentrenar no lo borra. Cada noche en `tbl_peso_sombra`.
+- `models/lecciones_juez.py`: donde el bot se equivocó, esa ventana pesa 3 veces
+  más en el entrenamiento de sombra. Misma extracción y etiqueta que el resto. Si
+  empeora al bot no entra (beta1: AUC 0.764 -> 0.608, entrena sin ella).
+- **Primera foto:** ninguno de los nueve supera al azar en 68 rondas con sismo.
+- **Hallazgo sin corregir:** desde el 2026-11-12 el Juez exige M5.5+ con ventana
+  de 2 h en 5 nodos: cero sismos en 33 días, callar siempre «acierta» y nadie
+  recibe castigo por perder un sismo.
+
 ## [Unreleased] - 2026-12-15 — La suite escribía en la base viva
 
 - **Dato falso en producción.** `test_pipeline` simula las fuentes pero no la
