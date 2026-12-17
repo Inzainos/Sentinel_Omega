@@ -37,6 +37,7 @@ from sentinel_omega.core.nodos import (
     sitio_nodo_desde_fila,
 )
 
+from sentinel_omega.core.sismicidad import filtro_validos
 from sentinel_omega.infrastructure.messaging import lenguaje_claro as claro
 
 logger = logging.getLogger(__name__)
@@ -757,7 +758,8 @@ def snapshot_miniapp(conn: sqlite3.Connection) -> Dict[str, Any]:
             {"ts": r[0], "mag": r[1], "lugar": r[2]}
             for r in conn.execute(
                 "SELECT timestamp, magnitude, region FROM TBL_HISTORICO_SISMICO "
-                "WHERE magnitude >= 4.5 ORDER BY timestamp DESC LIMIT 5"
+                f"WHERE magnitude >= 4.5 AND {filtro_validos(conn, tabla='TBL_HISTORICO_SISMICO')} "
+                "ORDER BY timestamp DESC LIMIT 5"
             ).fetchall()
         ]
     except sqlite3.Error:

@@ -80,6 +80,16 @@ _src = _src.replace(
     "    fantasma            REAL    DEFAULT 0.0,\n    nivel_riesgo        TEXT    DEFAULT 'LOW',\n    precursors_count",
     "    fantasma            REAL    DEFAULT 0.0,\n    nivel_riesgo        TEXT    DEFAULT 'LOW',\n    escala_version      TEXT,\n    precursors_count",
 )
+
+# Parche T1c (2026-12-16): TBL_HISTORICO_SISMICO gana `duplicado_de TEXT`
+# para marcar repetidos/retirados igual que tbl_eventos_sismicos_fuente.
+# El DDL expandido trae la tabla con columnas base; aquí añadimos la columna
+# y la migración forward-only.
+_src = _src.replace(
+    "    event_id        TEXT    PRIMARY KEY,\n    timestamp       REAL    NOT NULL,\n    lat             REAL    NOT NULL,\n    lon             REAL    NOT NULL,\n    depth_km        REAL    DEFAULT 0.0,\n    magnitude       REAL    NOT NULL,\n    mag_type        TEXT    DEFAULT '',\n    region          TEXT    DEFAULT '',\n    source          TEXT    DEFAULT 'USGS',\n    created_at      TEXT    DEFAULT (datetime('now'))",
+    "    event_id        TEXT    PRIMARY KEY,\n    timestamp       REAL    NOT NULL,\n    lat             REAL    NOT NULL,\n    lon             REAL    NOT NULL,\n    depth_km        REAL    DEFAULT 0.0,\n    magnitude       REAL    NOT NULL,\n    mag_type        TEXT    DEFAULT '',\n    region          TEXT    DEFAULT '',\n    source          TEXT    DEFAULT 'USGS',\n    duplicado_de    TEXT,\n    created_at      TEXT    DEFAULT (datetime('now'))",
+)
+
 # D1 (2026-11-12): EXPECTED_COLUMNS — migración forward-only para DBs ya
 # creadas (regla 5 del repo). TBL_PRECURSORES_COSMICOS no estaba en
 # EXPECTED_COLUMNS; se añade. La columna se añade con ALTER si falta, sin
@@ -87,6 +97,12 @@ _src = _src.replace(
 _src = _src.replace(
     '    "TBL_CICLOS": {\n        "precursor_types": "TEXT DEFAULT \'[]\'",\n    },',
     '    "TBL_PRECURSORES_COSMICOS": {\n        "escala_version": "TEXT",\n    },\n    "TBL_CICLOS": {\n        "precursor_types": "TEXT DEFAULT \'[]\'",\n        "escala_version": "TEXT",\n    },',
+)
+
+# T1c (2026-12-16): añadir duplicado_de a TBL_HISTORICO_SISMICO en EXPECTED_COLUMNS
+_src = _src.replace(
+    '    "TBL_FIRMAS": {\n        # Per-signature anticipation: this firma\'s own typical lead time\n        "lag_promedio_h": "REAL",\n        "lag_n": "INTEGER DEFAULT 0",\n    },',
+    '    "TBL_FIRMAS": {\n        # Per-signature anticipation: this firma\'s own typical lead time\n        "lag_promedio_h": "REAL",\n        "lag_n": "INTEGER DEFAULT 0",\n    },\n    "TBL_HISTORICO_SISMICO": {\n        "duplicado_de": "TEXT",\n    },',
 )
 # D1 (2026-11-12): vistas que normalizan la escala del Fantasma al leer
 # (misma definición que d1_escala_version.sql; el coordinador aplica ese

@@ -23,6 +23,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from sentinel_omega.core.juez.pesos import PESO_MAX, PESO_MIN
+from sentinel_omega.core.sismicidad import filtro_validos
 
 logger = logging.getLogger(__name__)
 
@@ -62,13 +63,16 @@ def rondas_vivas(conn: sqlite3.Connection,
     sismos = conn.execute(
         "SELECT CAST(strftime('%s', time_utc) AS REAL), id_nodo, usgs_id "
         "FROM tbl_eventos_sismicos_fuente WHERE mag >= ? AND id_nodo IS NOT NULL "
-        "ORDER BY 1", (MAG_LECCION,)).fetchall()
+        f"AND {filtro_validos(conn)} ORDER BY 1", (MAG_LECCION,)).fetchall()
     if not sismos:
         return {}
     horas = [e[0] for e in sismos]
     # El catálogo se baja por lotes: más allá de su último dato no hay verdad.
-    fin = conn.execute("SELECT MAX(CAST(strftime('%s', time_utc) AS REAL)) "
-                       "FROM tbl_eventos_sismicos_fuente").fetchone()[0]
+    # fin usa la tabla SIN filtro de magnitud (incluye la fila marca 'fin' con mag<4.5)
+    fin = conn.execute(
+        "SELECT MAX(CAST(strftime('%s', time_utc) AS REAL)) "
+        "FROM tbl_eventos_sismicos_fuente"
+    ).fetchone()[0]
     filas = conn.execute(
         "SELECT LOWER(bot_name), timestamp, LOWER(prediccion), "
         "json_extract(detalles_json, '$.nodos'), "

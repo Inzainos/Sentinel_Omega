@@ -474,6 +474,7 @@ def health() -> Dict[str, Any]:
     last_cycle_ts = _scalar("SELECT timestamp FROM TBL_CICLOS ORDER BY timestamp DESC LIMIT 1", default=None)
     now = time.time()
     stale = True if last_cycle_ts is None else (now - float(last_cycle_ts)) > STALE_SECONDS
+    # Contar total de filas de la fuente (como estaba antes)
     fuente = int(_scalar("SELECT COUNT(*) FROM tbl_eventos_sismicos_fuente", default=0) or 0)
     antiguedad = None if last_cycle_ts is None else max(0.0, now - float(last_cycle_ts))
     # El estado tiene que mirar si el sistema ESTÁ CORRIENDO, no solo si el
@@ -1544,8 +1545,8 @@ def telemetry() -> Dict[str, Any]:
     c0 = ciclo[0] if ciclo else {}
 
     usgs_ts = _scalar("SELECT MAX(timestamp) FROM TBL_HISTORICO_SISMICO", default=None)
-    usgs_n = int(_scalar("SELECT COUNT(*) FROM TBL_HISTORICO_SISMICO", default=0) or 0)
-    usgs_m45 = int(_scalar("SELECT COUNT(*) FROM TBL_HISTORICO_SISMICO WHERE magnitude>=4.5", default=0) or 0)
+    usgs_n = int(_scalar("SELECT COUNT(*) FROM TBL_HISTORICO_SISMICO WHERE (duplicado_de IS NULL OR duplicado_de = '')", default=0) or 0)
+    usgs_m45 = int(_scalar("SELECT COUNT(*) FROM TBL_HISTORICO_SISMICO WHERE magnitude>=4.5 AND (duplicado_de IS NULL OR duplicado_de = '')", default=0) or 0)
 
     clima_ts = _scalar("SELECT MAX(timestamp_blk) FROM tbl_clima_espacial_raw", default=None) if _table_exists("tbl_clima_espacial_raw") else None
     clima_n = int(_scalar("SELECT COUNT(*) FROM tbl_clima_espacial_raw", default=0) or 0) if _table_exists("tbl_clima_espacial_raw") else 0
@@ -2147,16 +2148,16 @@ def consenso(limit: int = Query(50, ge=1, le=500)) -> Dict[str, Any]:
     """Consensus state: recent cycles + bot weights + latest layer signals."""
     if not _table_exists("TBL_CICLOS"):
         return {"present": False, "cycles": [], "bots": [], "latest": None}
-    
+
     cycles = _rows("""SELECT id, timestamp, geo_signal, geo_confidence, geo_consensus,
                           fantasma, nivel_riesgo, precursors_count, precursor_types,
                           muro_walls_active, muro_breach, alerts_dispatched
                    FROM TBL_CICLOS ORDER BY timestamp DESC LIMIT ?""", (limit,))
-    
+
     bots = _rows("SELECT bot_name, peso, aciertos, fallos, updated_at FROM TBL_PESOS_BOTS ORDER BY bot_name")
     # Retirados fuera de las superficies activas (BOTS_RETIRADOS, ver arriba).
     bots = [r for r in bots if str(r.get("bot_name") or "").lower() not in BOTS_RETIRADOS]
-    
+
     # Enrich bots with asertividad
     enriched_bots = []
     for r in bots:
@@ -2165,9 +2166,9 @@ def consenso(limit: int = Query(50, ge=1, le=500)) -> Dict[str, Any]:
         den = a + f
         rate = (a / den) if den else None
         enriched_bots.append({**r, 'asertividad_viva': rate, 'n': den})
-    
+
     latest = cycles[0] if cycles else None
-    
+
     return _jsonable({
         'present': True,
         'cycles': cycles,
@@ -2185,9 +2186,9 @@ def telegram_status() -> Dict[str, Any]:
     token = os.environ.get('TELEGRAM_BOT_TOKEN', '').strip()
     chat_id = os.environ.get('TELEGRAM_CHAT_ID', '').strip()
     webapp_url = os.environ.get('TELEGRAM_WEBAPP_URL', '').strip()
-    
+
     configured = bool(token and chat_id and 'TU_TOKEN' not in token and not token.startswith('REPLACE'))
-    
+
     return _jsonable({
         'configured': configured,
         'has_token': bool(token),
@@ -2230,10 +2231,10 @@ def telegram_test(request: Request, payload: Dict[str, Any] = Body(...)) -> Dict
     """Send a test Telegram message (protegido: ver _require_api_token)."""
     _require_api_token(request)
     from sentinel_omega.infrastructure.api.telegram import send_alert
-    
+
     message = payload.get('message', '🧪 Test desde Sentinel Omega Dashboard')
     ok = send_alert(message)
-    
+
     return _jsonable({
         'sent': ok,
         'message': message,

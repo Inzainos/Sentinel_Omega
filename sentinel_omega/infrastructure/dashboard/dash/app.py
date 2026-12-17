@@ -266,8 +266,8 @@ def layout_presentacion():
         html.H4("Uptime Sistema", style={"margin":"4px 0 2px 0","fontSize":"13px","color":"var(--muted)","textTransform":"uppercase","letterSpacing":".5px"}),
         html.P(uptime_str, className="accent")
     ], className="card kpi-card", style={"display":"inline-block","width":"22%","margin":"1%"})
-    # Top 5 sismos recientes as table
-    top5 = query_df("SELECT event_id, datetime(timestamp,'unixepoch') as ts, magnitude, lat, lon FROM TBL_HISTORICO_SISMICO ORDER BY timestamp DESC LIMIT 5")
+    # Top 5 sismos recientes as table (excluir duplicado_de IS NOT NULL)
+    top5 = query_df("SELECT event_id, datetime(timestamp,'unixepoch') as ts, magnitude, lat, lon FROM TBL_HISTORICO_SISMICO WHERE (duplicado_de IS NULL OR duplicado_de = '') ORDER BY timestamp DESC LIMIT 5")
     if not top5.empty:
         header = html.Thead(html.Tr([html.Th(c) for c in top5.columns]))
         body = html.Tbody([html.Tr([html.Td(str(v)) for v in row.values()]) for row in top5.to_dict('records')])
@@ -275,10 +275,10 @@ def layout_presentacion():
         top_card = html.Div([html.H4("Top 5 sismos recientes"), top_table], className="card")
     else:
         top_card = html.Div([html.H4("Top 5 sismos recientes"), html.P("Sin datos")], className="card")
-    # Mapa sismos M5+ with continent silhouettes
-    map_df = query_df("SELECT lat, lon, magnitude FROM TBL_HISTORICO_SISMICO WHERE magnitude >=5.0 ORDER BY timestamp DESC LIMIT 500")
+    # Mapa sismos M5+ with continent silhouettes (excluir duplicado_de IS NOT NULL)
+    map_df = query_df("SELECT lat, lon, magnitude FROM TBL_HISTORICO_SISMICO WHERE magnitude >=5.0 AND (duplicado_de IS NULL OR duplicado_de = '') ORDER BY timestamp DESC LIMIT 500")
     if not map_df.empty:
-        fig = px.scatter_geo(map_df, lat="lat", lon="lon", size="magnitude", color="magnitude", 
+        fig = px.scatter_geo(map_df, lat="lat", lon="lon", size="magnitude", color="magnitude",
                              hover_name="magnitude", projection="natural earth",
                              title="Sismos M5+ - Siluetas continentales")
         fig.update_geos(showcoastlines=True, coastlinecolor="LightGray",
@@ -440,8 +440,8 @@ def layout_graficas():
                 fig = px.line(dff_s.sort_values('timestamp_blk'), x='timestamp_blk', y='schumann_activity', title="Schumann actividad últimas 24h")
                 fig.update_layout(template="plotly_white", paper_bgcolor="white", plot_bgcolor="#fffdf6", xaxis_title="Tiempo", yaxis_title="Actividad")
                 graphs.append(html.Div(dcc.Graph(figure=fig, config={"displayModeBar": False}), className="card"))
-    # Sismos por día
-    sismo = query_df("SELECT timestamp, magnitude FROM TBL_HISTORICO_SISMICO ORDER BY timestamp DESC LIMIT 10000")
+    # Sismos por día (excluir duplicado_de IS NOT NULL)
+    sismo = query_df("SELECT timestamp, magnitude FROM TBL_HISTORICO_SISMICO WHERE (duplicado_de IS NULL OR duplicado_de = '') ORDER BY timestamp DESC LIMIT 10000")
     if not sismo.empty:
         sismo['ts_dt'] = pd.to_datetime(sismo['timestamp'], unit='s', errors='coerce')
         sismo = sismo.dropna(subset=['ts_dt'])
@@ -456,7 +456,7 @@ def layout_graficas():
             graphs.append(html.Div(dcc.Graph(figure=fig, config={"displayModeBar": False}), className="card"))
     # Correlación KP vs Sismos scatter
     kp_daily = query_df("SELECT date(timestamp_blk) as d, AVG(kp_max) as kp_mean FROM tbl_clima_espacial_raw GROUP BY d ORDER BY d DESC LIMIT 365")
-    sismo_daily = query_df("SELECT date(datetime(timestamp,'unixepoch')) as d, COUNT(*) as cnt FROM TBL_HISTORICO_SISMICO GROUP BY d ORDER BY d DESC LIMIT 365")
+    sismo_daily = query_df("SELECT date(datetime(timestamp,'unixepoch')) as d, COUNT(*) as cnt FROM TBL_HISTORICO_SISMICO WHERE (duplicado_de IS NULL OR duplicado_de = '') GROUP BY d ORDER BY d DESC LIMIT 365")
     if not kp_daily.empty and not sismo_daily.empty:
         kp_daily['d'] = pd.to_datetime(kp_daily['d'], errors='coerce')
         sismo_daily['d'] = pd.to_datetime(sismo_daily['d'], errors='coerce')
@@ -588,7 +588,7 @@ def layout_predicciones():
 def layout_ml():
     sesgo = query_df("SELECT bot, n, recon_insample, recon_causal, sesgo, castigos, n_calma, falsa_alarma, ganancia, consolidadas_sin_exigir, evaluada_at FROM tbl_sesgo_aprendizaje ORDER BY bot")
     pesos = query_df("SELECT bot_name, peso, aciertos, fallos, updated_at FROM TBL_PESOS_BOTS ORDER BY peso DESC")
-    
+
     if not pesos.empty:
         pesos['tasa_acierto'] = pesos.apply(lambda r: r['aciertos']/(r['aciertos']+r['fallos']) if (r['aciertos']+r['fallos'])>0 else None, axis=1)
         total_aciertos = int(pesos['aciertos'].sum())
@@ -601,7 +601,7 @@ def layout_ml():
         ], className="card")
     else:
         metric_card = html.Div([html.H4("Métricas TBL_PESOS_BOTS"), html.P("Sin datos")], className="card")
-    
+
     def make_table(df, title):
         if df.empty:
             return html.Div([html.H4(title), html.P("Sin datos")], className="card")
@@ -618,7 +618,7 @@ def layout_ml():
                                            style_data_conditional=[{"if":{"row_mod":2},"backgroundColor":"#fffdf6"}]
         )
         return html.Div([html.H4(title), table], className="card")
-    
+
     return html.Div([
         html.H2("INFERENCIA ML", className="accent"),
         html.Div([
@@ -641,7 +641,7 @@ def layout_asertividad():
         return empty_state("ASERTIVIDAD")
     fig = px.bar(df, x="bot_name", y="cnt", color="resultado", barmode="group", title="Aciertos/Fallos por bot")
     fig.update_layout(template="plotly_white", paper_bgcolor="white", plot_bgcolor="#fffdf6")
-    
+
     pivot = df.pivot(index='bot_name', columns='resultado', values='cnt').fillna(0)
     pivot['total'] = pivot.sum(axis=1)
     pivot['tasa_acierto'] = pivot.apply(lambda r: r.get('ACIERTO',0)/r['total'] if r['total']>0 else None, axis=1)
@@ -655,9 +655,9 @@ def layout_asertividad():
         style_header={"backgroundColor":"#f7f2e8", "color":"#111111", "fontWeight":"600", "borderBottom":"1px solid #e8e0d0"},
         style_cell={"backgroundColor":"#ffffff", "color":"#111111", "fontFamily":"Inter, Consolas, monospace", "padding":"8px"}
     )
-    
+
     roc_card = html.Div([html.H4("ROC AUC"), html.P("Placeholder: métrica ROC AUC no calculada en DB. Valor pendiente de implementación.")], className="card")
-    
+
     return html.Div([html.H2("ASERTIVIDAD", className="accent"),
                      html.Div([
                          html.H4("Descripción de la pestaña", className="accent"),
@@ -696,7 +696,7 @@ def layout_simulaciones():
     ])
 
 def layout_globo():
-    df = query_df("SELECT lat, lon, magnitude, datetime(timestamp,'unixepoch') as ts FROM TBL_HISTORICO_SISMICO WHERE magnitude >=4.5 ORDER BY timestamp DESC LIMIT 2000")
+    df = query_df("SELECT lat, lon, magnitude, datetime(timestamp,'unixepoch') as ts FROM TBL_HISTORICO_SISMICO WHERE magnitude >=4.5 AND (duplicado_de IS NULL OR duplicado_de = '') ORDER BY timestamp DESC LIMIT 2000")
     if df.empty:
         return empty_state("GLOBO 3D")
     fig = px.scatter_geo(df, lat="lat", lon="lon", size="magnitude", color="magnitude", hover_name="magnitude",
@@ -865,6 +865,7 @@ def layout_huerfanos():
         SELECT magnitude, datetime(timestamp,'unixepoch') as timestamp, region
         FROM TBL_HISTORICO_SISMICO
         WHERE event_id NOT IN (SELECT CAST(event_id AS TEXT) FROM tbl_eventos_catalogo)
+        AND (duplicado_de IS NULL OR duplicado_de = '')
         ORDER BY timestamp DESC
         LIMIT 500
     """)

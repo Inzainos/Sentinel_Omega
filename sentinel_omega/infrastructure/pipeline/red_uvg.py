@@ -47,6 +47,8 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 
+from sentinel_omega.core.sismicidad import filtro_validos
+
 logger = logging.getLogger("sentinel_omega.red_uvg")
 
 RADIO_KM = 6371.0
@@ -278,7 +280,8 @@ def clasificar_enlaces(ts_s, nodos, coords: Dict[int, Tuple[float, float]],
 def _eventos(conn, piso=MAG_PISO):
     filas = conn.execute(
         "SELECT CAST(strftime('%s', substr(time_utc,1,19)) AS REAL), id_nodo, mag "
-        "FROM tbl_eventos_sismicos_fuente WHERE mag >= ?", (piso,)).fetchall()
+        "FROM tbl_eventos_sismicos_fuente WHERE mag >= ? "
+        f"AND {filtro_validos(conn)}", (piso,)).fetchall()
     if not filas:
         return np.array([]), np.array([], dtype=int), np.array([])
     arr = np.array(filas, dtype=float)

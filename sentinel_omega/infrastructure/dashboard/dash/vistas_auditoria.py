@@ -385,7 +385,7 @@ def construir(query_df: Callable[..., pd.DataFrame], dir_estado: Path):
     def layout_traza():
         ev = query_df(
             "SELECT event_id, timestamp, magnitude, region, lat, lon FROM TBL_HISTORICO_SISMICO "
-            "WHERE magnitude >= 5.5 ORDER BY timestamp DESC LIMIT 200")
+            "WHERE magnitude >= 5.5 AND (duplicado_de IS NULL OR duplicado_de = '') ORDER BY timestamp DESC LIMIT 200")
         if ev.empty:
             return html.Div([html.H2("🧭 TRAZABILIDAD POR EVENTO", className="accent"),
                              _card("Sin eventos M≥5.5 en TBL_HISTORICO_SISMICO.")])
@@ -426,7 +426,7 @@ def construir(query_df: Callable[..., pd.DataFrame], dir_estado: Path):
                       dash.dependencies.Input("traza-evento", "value"))
         def _mostrar_traza(event_id):
             ev = query_df("SELECT timestamp, magnitude, region, lat, lon FROM TBL_HISTORICO_SISMICO "
-                          "WHERE event_id = ?", (event_id,))
+                          "WHERE event_id = ? AND (duplicado_de IS NULL OR duplicado_de = '')", (event_id,))
             if ev.empty:
                 return _card("Evento no encontrado.")
             ts = float(ev["timestamp"][0])

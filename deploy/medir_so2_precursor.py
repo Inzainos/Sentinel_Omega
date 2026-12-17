@@ -36,6 +36,11 @@ import numpy as np
 # diario) el estudio no puede medir; la decisión (fuente o archivar) queda
 # para Elán/coordinador.
 
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # raíz del repo
+from sentinel_omega.core.sismicidad import filtro_validos
+
 # Parámetros por defecto
 VENTANA_H = 720          # 30 días antes del sismo
 RADIO_KM = 200           # Radio alrededor del volcán para buscar sismos
@@ -212,9 +217,13 @@ def main():
 
     # Cargar sismos M≥MAG_MIN
     print("Cargando sismos...")
+    filtro = filtro_validos(c)
+    where_clause = f"WHERE mag >= ?"
+    if filtro != "1=1":
+        where_clause += f" AND {filtro}"
     sismos = c.execute(
         f"SELECT time_utc, lat, lon, mag, depth_km FROM {TABLA_SISMOS} "
-        f"WHERE mag >= ? ORDER BY time_utc", (MAG_MIN,)).fetchall()
+        f"{where_clause} ORDER BY time_utc", (MAG_MIN,)).fetchall()
     print(f"Sismos M≥{MAG_MIN}: {len(sismos):,}")
 
     if not sismos:

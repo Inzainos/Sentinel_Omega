@@ -28,6 +28,11 @@ import numpy as np
 # hay_mainshock_en_horizonte y el chequeo de usados usan bisect sobre listas
 # ordenadas (antes: escaneo lineal por nodo / por lista de usados).
 
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # raíz del repo
+from sentinel_omega.core.sismicidad import filtro_validos
+
 # Parámetros por defecto
 VENTANA_H = 336          # 14 días antes del mainshock
 RADIO_KM = 100           # Radio alrededor del mainshock para buscar pre-sismicidad
@@ -153,9 +158,13 @@ def main():
 
     # Cargar TODOS los eventos M≥MAG_MIN
     print("Cargando catálogo completo...")
+    filtro = filtro_validos(c)
+    where_clause = f"WHERE mag >= ?"
+    if filtro != "1=1":
+        where_clause += f" AND {filtro}"
     all_ev = c.execute(
         f"SELECT time_utc, lat, lon, mag, depth_km, id_nodo FROM {TABLA_EVENTOS} "
-        f"WHERE mag >= ? ORDER BY time_utc", (MAG_MIN,)).fetchall()
+        f"{where_clause} ORDER BY time_utc", (MAG_MIN,)).fetchall()
     print(f"Eventos totales M≥{MAG_MIN}: {len(all_ev):,}")
 
     if not all_ev:

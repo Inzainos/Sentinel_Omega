@@ -420,19 +420,10 @@ def reconstruir_tabla_sismica_agregada(conn: sqlite3.Connection, dry_run: bool) 
     if dry_run:
         logger.info("[DRY-RUN] No se reconstruye la tabla real")
         return
-    conn.execute("DELETE FROM tbl_historico_sismico_raw")
-    conn.execute(
-        """INSERT INTO tbl_historico_sismico_raw
-           (timestamp_blk, id_nodo, sismo_count, sismo_max_mag)
-           SELECT strftime('%Y-%m-%d %H:00', time_utc) AS timestamp_blk,
-                  id_nodo,
-                  COUNT(*) AS sismo_count,
-                  MAX(mag) AS sismo_max_mag
-           FROM tbl_eventos_sismicos_fuente
-           GROUP BY timestamp_blk, id_nodo"""
-    )
+    from sentinel_omega.core.sismicidad import asegurar_columnas, reconstruir_todo
+    asegurar_columnas(conn)
+    n = reconstruir_todo(conn)
     conn.commit()
-    n = conn.execute("SELECT COUNT(*) FROM tbl_historico_sismico_raw").fetchone()[0]
     logger.info(f"tbl_historico_sismico_raw reconstruida: {n} filas (hora x nodo)")
 
 

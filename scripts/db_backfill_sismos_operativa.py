@@ -25,6 +25,10 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # raíz del repo
+from sentinel_omega.core.sismicidad import filtro_validos
+
 DB = Path(__file__).resolve().parents[1] / "sentinel_omega" / "data" / "SENTINEL_OMEGA_PRO.db"
 
 
@@ -50,12 +54,18 @@ def main() -> int:
     con.execute("PRAGMA busy_timeout=60000")
     cur = con.cursor()
 
+    filtro = filtro_validos(con)
+    where_extra = f"WHERE {filtro}" if filtro != "1=1" else ""
+    if where_extra:
+        where_extra = "WHERE " + where_extra.replace("WHERE ", "", 1)
+
     if args.todo:
-        q = "SELECT usgs_id, time_utc, lat, lon, mag FROM tbl_eventos_sismicos_fuente"
+        q = f"SELECT usgs_id, time_utc, lat, lon, mag FROM tbl_eventos_sismicos_fuente {where_extra}"
         params: tuple = ()
     else:
-        q = ("SELECT usgs_id, time_utc, lat, lon, mag FROM tbl_eventos_sismicos_fuente "
-             "WHERE time_utc >= ?")
+        q = (f"SELECT usgs_id, time_utc, lat, lon, mag FROM tbl_eventos_sismicos_fuente "
+             f"{where_extra} AND time_utc >= ?" if where_extra else
+             "SELECT usgs_id, time_utc, lat, lon, mag FROM tbl_eventos_sismicos_fuente WHERE time_utc >= ?")
         params = (args.desde,)
 
     filas = cur.execute(q, params).fetchall()

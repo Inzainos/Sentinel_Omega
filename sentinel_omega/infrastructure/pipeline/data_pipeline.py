@@ -343,6 +343,7 @@ class GeodynamicPipeline:
             # que persistir estos sismos (el runner los inserta, INSERT OR IGNORE
             # dedup por event_id). Se exponen mapeados y filtrados. Cero
             # sintético: se omite toda fila sin event_id/time/lat/lon/magnitud.
+            # Omitir filas cuyo type exista y no sea 'earthquake'.
             eventos = []
             if {"event_id", "time", "latitude", "longitude"}.issubset(eq_df.columns):
                 for _, r in eq_df.iterrows():
@@ -350,7 +351,12 @@ class GeodynamicPipeline:
                     lat, lon, mag = r.get("latitude"), r.get("longitude"), r.get("magnitude")
                     if not eid or pd.isna(t) or pd.isna(lat) or pd.isna(lon) or pd.isna(mag):
                         continue
+                    # Filtrar por type: solo 'earthquake' o NULL
+                    ev_type = r.get("type")
+                    if ev_type is not None and str(ev_type).strip() != "" and str(ev_type).lower() != "earthquake":
+                        continue
                     depth = r.get("depth_km")
+                    mag_type_val = r.get("mag_type")
                     eventos.append({
                         "event_id": str(eid),
                         "timestamp": float(pd.Timestamp(t).timestamp()),
@@ -360,6 +366,7 @@ class GeodynamicPipeline:
                         "magnitude": float(mag),
                         "region": str(r.get("place") or ""),
                         "source": "USGS",
+                        "mag_type": (mag_type_val if mag_type_val is not None and str(mag_type_val).strip() != "" else None),
                     })
             if eventos:
                 result["seismic_events"] = eventos
