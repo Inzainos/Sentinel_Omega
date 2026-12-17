@@ -11,6 +11,7 @@ idioma (mismas claves) y la comparación sea real.
 """
 from __future__ import annotations
 
+import heapq
 import json
 import logging
 import sqlite3
@@ -369,15 +370,26 @@ def _scan_biblioteca(conn: sqlite3.Connection, clave_figura: str) -> List[Dict[s
     if encontrados is not None:
         return encontrados
     a = set(clave_figura.split("|")) if clave_figura else set()
-    encontrados = []
+    # Selección ACOTADA en una sola pasada por el cursor (2026-12-17): antes
+    # `fetchall()` + una lista con un dict por fila y un sort de todo. Con
+    # 379.951 filas eso eran +663 MB de pico y 8,7 s en CADA ciclo (medido en
+    # producción) en una máquina de 7 GB. El orden es el mismo que el sort
+    # estable de antes: (similitud, n_eventos) descendente y, en empate, la
+    # fila que sale primero. Las 20 mejores del mínimo de los bots para
+    # arriba y la mejor de abajo: sin esto, 20 vísperas de sismos chicos
+    # tapaban a las que importan.
+    from sentinel_omega.infrastructure.pipeline.entrenamiento import es_prioridad
+    prio_heap: List[Tuple[float, int, int, Dict[str, Any]]] = []
+    chico_heap: List[Tuple[float, int, int, Dict[str, Any]]] = []
     # Acceso POSICIONAL: el SELECT lo controla este módulo, y la conexión
     # del launcher viene SIN row_factory (tuplas) — la del dashboard usa
     # sqlite3.Row. Por nombre reventaba en el launcher (medido 2026-10-26:
     # «tuple indices must be integers or slices, not str»).
-    for clave_b, clase_b, n_ev, upd in conn.execute(
+    cursor = conn.execute(
         "SELECT clave_figura, event_class, n_eventos, updated_at "
         "FROM tbl_cimatica_biblioteca"
-    ).fetchall():
+    )
+    for orden, (clave_b, clase_b, n_ev, upd) in enumerate(cursor):
         k = str(clave_b or "")
         if not k or not clave_figura:
             continue
@@ -391,25 +403,27 @@ def _scan_biblioteca(conn: sqlite3.Connection, clave_figura: str) -> List[Dict[s
             sim = round(inter / max(1, len(a | b)), 4)
         else:
             continue
-        encontrados.append(
-            {
-                "source": "tbl_cimatica_biblioteca",
-                "clave": k,
-                "event_class": clase_b,
-                "n_eventos": int(n_ev or 0),
-                "similarity": sim,
-                "updated_at": upd,
-            }
-        )
-    encontrados.sort(
-        key=lambda x: (x["similarity"], x["n_eventos"]), reverse=True
+        n_eventos = int(n_ev or 0)
+        heap, tope = (prio_heap, 20) if es_prioridad(clase_b) else (chico_heap, 1)
+        rango = (sim, n_eventos, -orden)
+        if len(heap) >= tope and rango <= heap[0][:3]:
+            continue
+        item = (sim, n_eventos, -orden, {
+            "source": "tbl_cimatica_biblioteca",
+            "clave": k,
+            "event_class": clase_b,
+            "n_eventos": n_eventos,
+            "similarity": sim,
+            "updated_at": upd,
+        })
+        if len(heap) < tope:
+            heapq.heappush(heap, item)
+        else:
+            heapq.heapreplace(heap, item)
+    encontrados = (
+        [x[3] for x in sorted(prio_heap, key=lambda x: x[:3], reverse=True)]
+        + [x[3] for x in sorted(chico_heap, key=lambda x: x[:3], reverse=True)]
     )
-    # Las 20 mejores del mínimo de los bots para arriba y la mejor de abajo:
-    # sin esto, 20 vísperas de sismos chicos tapaban a las que importan.
-    from sentinel_omega.infrastructure.pipeline.entrenamiento import es_prioridad
-    prio = [e for e in encontrados if es_prioridad(e["event_class"])][:20]
-    chico = [e for e in encontrados if not es_prioridad(e["event_class"])][:1]
-    encontrados = prio + chico
     _CONSULTA_CACHE[cache_key] = encontrados
     if len(_CONSULTA_CACHE) > 8:
         _CONSULTA_CACHE.pop(next(iter(_CONSULTA_CACHE)))
