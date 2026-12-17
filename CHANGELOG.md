@@ -1,5 +1,16 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-17 — La cimática prioriza del mínimo de los bots para arriba
+
+- **Hallazgo:** cada patrón cimático se quedaba con la clase del PRIMER evento que lo vio.
+  Con 280 mil sismos M2.5-4.4, 17,424 de los 22,948 patrones consistentes quedaron como
+  víspera de un sismo chico, y beta2 cargaba solo los 10 mil más frecuentes.
+- La etiqueta ahora es la del evento de mayor prioridad (M4.5+ y no sísmicos, el mayor
+  gana). Beta2 carga y compara primero esos; el Padre reporta la víspera grande. Los
+  chicos se siguen registrando y se identifican aparte (`identifica_chico`).
+- **Corrección contra el USGS dos veces al día** (00:00 y 12:00, últimos 7 días):
+  `sentinel-omega-reconciliar-usgs.timer`. El repaso semanal de 45 días sigue.
+
 ## [Unreleased] - 2026-12-16 (noche) — Sismos chicos, y el vivo con la vara del entrenamiento
 
 - **Carga:** 279,744 sismos nuevos del USGS, M2.5+ de 2013 a hoy (conteos iguales a los
