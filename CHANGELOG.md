@@ -17,6 +17,10 @@
   ciclo llama a `extraer_features_ventana` (133 ms); el feed queda de respaldo, con aviso.
 - omega: su regla de tormenta sigue mirando el Bz de las últimas horas (`bz_reciente`).
 - `--fuente firmas` deja fuera a beta1: sus rasgos de ritmo no están en las firmas.
+- **Reentrenado en sombra y verificado en vivo** (21:26): beta1 AUC .795 -> .887, Padre
+  .783 -> .882. Siguen por debajo de saber solo qué lugar tiembla más (.901 y .898): mejoró
+  el DÓNDE; el CUÁNDO no está demostrado. Los demás, en el azar. En la primera ronda viva,
+  los rasgos de las 8 filas del Juez salen idénticos a los del entrenamiento.
 - Índices del entrenamiento en el código: `idx_sismico_raw_nodo_blk` e
   `idx_fuente_nodo_tiempo_mag`.
 
