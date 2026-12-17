@@ -10,7 +10,7 @@ from pathlib import Path
 import sentinel_omega
 
 RAIZ = Path(sentinel_omega.__file__).parent
-SIN_ESPERA = re.compile(r"\.connect\(\s*(str\()?db_path\)?\s*\)")
+SIN_ESPERA = re.compile(r"\.connect\(\s*(?:str\(db_path\)|db_path)\s*\)")
 
 
 def test_ninguna_conexion_a_la_base_usa_los_5_segundos_por_defecto():
