@@ -183,8 +183,12 @@ def registrar_snapshot(
         return (cur.lastrowid, True, 1)
 
     patron_id, frecuencia, ec_previa = fila
-    # Etiquetar el tipo de evento si antes no lo tenía y ahora sí se conoce
-    nueva_ec = ec_previa or event_class
+    # La etiqueta es la del evento de MAYOR prioridad que precedió (2026-12-17).
+    # Antes ganaba el primero: con 280 mil sismos chicos llegando antes, 17 mil
+    # de los 23 mil patrones consistentes quedaron como «víspera de un M2».
+    from sentinel_omega.infrastructure.pipeline.entrenamiento import rango_clase
+    nueva_ec = (event_class if rango_clase(event_class) > rango_clase(ec_previa)
+                else ec_previa)
     conn.execute(
         "UPDATE tbl_cimatica_patrones SET frecuencia = frecuencia + 1, "
         "event_class = ?, "
