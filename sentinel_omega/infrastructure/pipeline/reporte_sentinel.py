@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from sentinel_omega.infrastructure.api._redact import sin_credenciales
+from sentinel_omega.infrastructure.database.schema import ESPERA_CANDADO_S
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +103,7 @@ def _sparkline(values: List[float], width: int = 20) -> str:
 
 
 def _conn(db_path: str) -> sqlite3.Connection:
-    c = sqlite3.connect(db_path)
+    c = sqlite3.connect(db_path, timeout=ESPERA_CANDADO_S)
     c.row_factory = sqlite3.Row
     return c
 

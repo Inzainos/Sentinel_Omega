@@ -48,6 +48,7 @@ from sentinel_omega.core.firmas.signature_engine import asegurar_columna_bandas
 import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional
+from sentinel_omega.infrastructure.database.schema import ESPERA_CANDADO_S
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +114,7 @@ def entrenar_reconocimiento_paralelo(
                 resultados.append(res)
 
         # Unión: pegar las firmas y la auditoría de cada copia en la base madre.
-        destino = sqlite3.connect(db_path)
+        destino = sqlite3.connect(db_path, timeout=ESPERA_CANDADO_S)
         total_firmas = 0
         for res in resultados:
             # Idempotente: la copia partió del estado de db_path y lo re-generó

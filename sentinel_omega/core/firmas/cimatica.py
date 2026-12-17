@@ -24,6 +24,7 @@ import logging
 import math
 import sqlite3
 from typing import Any, Dict, Optional, Tuple
+from sentinel_omega.infrastructure.database.schema import ESPERA_CANDADO_S
 
 logger = logging.getLogger(__name__)
 
@@ -246,7 +247,7 @@ def entrenar_cimatica(
         MIN_MAGNITUD_OBSERVAR, _event_class,
     )
 
-    conn = _sq.connect(db_path)
+    conn = _sq.connect(db_path, timeout=ESPERA_CANDADO_S)
     descontados = _preparar_reentrenamiento(conn)
     eventos = conn.execute(
         "SELECT timestamp_blk, id_nodo, sismo_max_mag "
