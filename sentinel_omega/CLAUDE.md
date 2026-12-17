@@ -133,7 +133,13 @@ con el código nuevo). Estudio completo: `docs/ESTUDIO_SATURA_H06_2026-11-26.md`
   "filtro armónico"/coherencia era numerología y se eliminó.
 - **Molchan**: ganancia = hit_rate ÷ tasa base (modelo nulo alertar-siempre,
   `core/precursor/baseline.py`). Ganancia ≤ 1 = sin habilidad real.
-- **Pisos**: el sistema MIDE desde M3.3 (piso real del backcast); ALERTA solo
+- **Sismos chicos (2026-12-16)**: la base tiene M2.5+ completo desde 2013 y
+  M4.5+ desde 1994. Siempre por separado: `sismo_count` = M≥4.5,
+  `chicos_count` = 2.5-4.5, y beta1 los ve en 20 rasgos de ritmo
+  (`core/sismicidad.rasgos_por_tamano`). Antes de 2014 los `chicos_*` van
+  ausentes: no hubo calma, no hubo catálogo. Todo lector de sismos filtra con
+  `sismicidad.filtro_validos` (repetidos entre redes, avisos `pt`/`at`, voladuras).
+- **Pisos**: el sistema MIDE desde M2.5 (M4.5 antes de 2013); ALERTA solo
   desde M5.5 (solo el Padre avisa; Molchan gain > 1). `MIN_MAGNITUD_FIRMA=5.5`.
 - **Vara de asertividad**: SOLO la vista `viva_real` (fase='viva', append-only);
   verdad POR FILA — ventana propia de 72h + nodos de la propia predicción.
@@ -388,7 +394,10 @@ sentinel_omega/
     modelo recibe en vivo**. Regla que gobierna este archivo: cada rasgo se
     calcula de la MISMA fuente y con la MISMA ventana que lo calcula la firma
     (`signature_engine.extraer_features_ventana`), o el modelo responde a una
-    magnitud que no es la que aprendió. Tres casos ya medidos y arreglados:
+    magnitud que no es la que aprendió. Desde el 2026-12-16 la LLAMA, en
+    el nodo con más sismos grandes; `_rasgos_del_feed` (lo que sigue) es solo
+    el respaldo, con aviso, y `bz_reciente` existe solo para la regla de
+    tormenta de omega. Tres casos ya medidos y arreglados:
     los conteos sísmicos (globales y topados a 500 → del nodo, 336 h/72 h),
     `proton_max` (nunca llegaba) y el Kp. El del Kp es el ejemplo a recordar:
     `planetary_k_index_1m.json` es de **1 minuto** y trae ~6 h, así que
