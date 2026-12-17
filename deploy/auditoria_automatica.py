@@ -252,7 +252,7 @@ def chequeo_escrituras_perdidas(horas: int = 2) -> List[Hallazgo]:
 def chequeo_fugas() -> List[Hallazgo]:
     """Fuga de etiqueta por procedencia, y su variante silenciosa."""
     try:
-        from sentinel_omega.core.features_onnx import FEATURE_ORDER
+        from sentinel_omega.core.features_onnx import FEATURE_ORDER, SOLO_MODELO
         from sentinel_omega.core.firmas.signature_engine import FEATURE_KEYS
         from sentinel_omega.infrastructure.pipeline.entrenamiento import (
             BOT_FEATURES,
@@ -264,7 +264,8 @@ def chequeo_fugas() -> List[Hallazgo]:
         declarados = BOT_FEATURES.get(bot)
         if declarados is None:
             continue
-        fugas = sorted(set(orden) - set(declarados))
+        # SOLO_MODELO: su bot no se entrena con firmas, no hay mitad en cero.
+        fugas = sorted(set(orden) - set(declarados) - SOLO_MODELO.get(bot, frozenset()))
         if fugas:
             fuera.append(Hallazgo(
                 chequeo="fuga_procedencia",
