@@ -1,5 +1,34 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-17 — Cuatro pendientes medidos: beta2, Padre, alfa2, Schumann, y la biblioteca cimática
+
+- **Biblioteca cimática (arreglado):** `_scan_biblioteca` hacía `fetchall()` de 379,951 filas
+  y un dict por fila en CADA ciclo: +663 MB y 8.7 s en una máquina de 7 GB. Ahora lee por
+  cursor y guarda solo las 20 mejores prioritarias y la mejor chica, con el mismo orden
+  (medido idéntico contra producción; pico 689 -> 148 MB, 9.6 -> 7.1 s). Prueba de
+  equivalencia con empates validada por mutación (`test_biblioteca_barrido_acotado.py`).
+  En vivo tras reiniciar (17:30): ciclos completos, pico del proceso 648 MB.
+- **Tamaño de la cimática (medido, sin cambio):** 6.9 GB; la clave de ~911 caracteres se
+  guarda en la tabla y otra vez en su índice único (patrones 2.7 GB + 1.8 GB de índice;
+  biblioteca 1.4 GB + 1.0 GB). Reducirlo exige reconstruir la tabla con una clave hash
+  (cambio de esquema) y el disco está al 17 %: no se hace sin decisión del Capitán.
+- **Figura de beta2 (Fase 4 / A-18) medida, NO construida:** espectro del Kp de 7 días, fase
+  lunar y LOD sobre 11,997 días (1994-2026) contra sismo M6+/M6.5+ en 72 h: todas las AUC
+  entre 0.486 y 0.536, ninguna sobre 0.55, y son globales (no dicen dónde).
+  `_trabajo/investigaciones/BETA2-FIGURA-2026-12-17/`.
+- **El Padre no alerta (medido, sin cambio):** 0 ALERT en 2,667 ciclos desde el 15-oct. La
+  regla pide >= 2 hijos en ALERT y los hijos casi nunca alertan (septiembre: beta1 58 y
+  jupiter 8 de ~3,500; desde el rebuild, ninguno). No se baja la regla: el camino es el
+  meta-modelo en sombra, que ya opina en vivo y vota cuando el Juez le mida ganancia.
+- **alfa2 con pocas ventanas (medido, sin cambio):** el sorteo toma 7,000 horas de 30 años y
+  alfa2 solo tiene datos desde el 2026-07-24 (~1 %), de ahí sus 79. Con 3,000 ventanas de
+  su propio periodo: AUC 0.509 [0.167, 0.686] contra 0.640 del nulo por nodo; sus rasgos
+  satelitales son globales (sin filtro de zona). El límite es la historia, no el sorteo.
+  `_trabajo/investigaciones/ALFA2-VENTANAS-2026-12-17/`.
+- **Schumann de beta1:** las rutas siguen muertas y además la fuente viva se está apagando:
+  el TXT de Tomsk responde 404 (760 avisos desde el 13-dic) y las lecturas archivadas bajaron
+  de 249 en octubre a 21 en noviembre y 15 en diciembre; solo 2 de 285 pasaron el 15 %.
+
 ## [Unreleased] - 2026-12-17 — La cimática prioriza del mínimo de los bots para arriba
 
 - **Hallazgo:** cada patrón cimático se quedaba con la clase del PRIMER evento que lo vio.
