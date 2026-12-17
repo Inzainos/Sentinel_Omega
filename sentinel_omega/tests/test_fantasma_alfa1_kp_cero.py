@@ -180,6 +180,6 @@ def test_el_ciclo_canonico_si_trae_el_kp():
 
     from sentinel_omega import launcher
 
-    fuente = inspect.getsource(launcher._build_live_features)
+    fuente = inspect.getsource(launcher._rasgos_del_feed)
     assert 'features["kp_mean"]' in fuente
     assert "kp_series" in fuente

@@ -1,5 +1,25 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-16 (noche) — Sismos chicos, y el vivo con la vara del entrenamiento
+
+- **Carga:** 279,744 sismos nuevos del USGS, M2.5+ de 2013 a hoy (conteos iguales a los
+  del USGS). Respaldo previo verificado. Grandes y chicos van separados en cada bloque.
+- **Repetidos:** 2,138 de los 3,466 sismos del SSN ya estaban por USGS; se marcan
+  (`duplicado_de`), no se borran. Solo cuenta como repetido si viene de otra red:
+  sin esa condición se marcaban 1,745 réplicas reales.
+- **`reconciliar_catalogo`** (semanal): corrige magnitudes contra el USGS, sustituye
+  preliminares y retira avisos falsos.
+- **beta1** pasa de 16 a 36 rasgos: ritmo de 7 y 30 días de grandes y de chicos contra lo
+  normal de su nodo.
+- **El vivo no medía lo mismo que el entrenamiento:** Bz y viento de 6 h contra 336 h,
+  magnitud máxima del mundo contra la del nodo, rayos X de una hora, VIX instantáneo,
+  beta2 sin erupciones ni SO2, y `trends_mean` repitiendo un valor de noviembre. Ahora el
+  ciclo llama a `extraer_features_ventana` (133 ms); el feed queda de respaldo, con aviso.
+- omega: su regla de tormenta sigue mirando el Bz de las últimas horas (`bz_reciente`).
+- `--fuente firmas` deja fuera a beta1: sus rasgos de ritmo no están en las firmas.
+- Índices del entrenamiento en el código: `idx_sismico_raw_nodo_blk` e
+  `idx_fuente_nodo_tiempo_mag`.
+
 ## [Unreleased] - 2026-12-16 — El Padre y sus hijos aprenden de sus errores, en el rebuild y cada semana
 
 - **Hueco encontrado:** el rebuild no armaba el ONNX del Padre ni los de sombra; se

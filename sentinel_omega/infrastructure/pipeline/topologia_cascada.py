@@ -420,8 +420,11 @@ def reconstruir_tabla_sismica_agregada(conn: sqlite3.Connection, dry_run: bool) 
     if dry_run:
         logger.info("[DRY-RUN] No se reconstruye la tabla real")
         return
-    from sentinel_omega.core.sismicidad import asegurar_columnas, reconstruir_todo
+    from sentinel_omega.core.sismicidad import (
+        asegurar_columnas, asegurar_indices, reconstruir_todo,
+    )
     asegurar_columnas(conn)
+    asegurar_indices(conn)
     n = reconstruir_todo(conn)
     conn.commit()
     logger.info(f"tbl_historico_sismico_raw reconstruida: {n} filas (hora x nodo)")

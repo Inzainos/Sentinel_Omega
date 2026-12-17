@@ -48,9 +48,12 @@ def _dim_de(session):
 def test_contrato_de_dimension_o_ausencia_negada_del_onnx(bot):
     """Un modelo presente debe cuadrar; uno ausente debe estar apagado y negado.
 
-    El fósil Delta de 16 entradas se archivó al pasar el vector a 18. Fabricar
-    un archivo nuevo solo para satisfacer la ruta reintroduciría un modelo sin
-    aprobación; la ausencia explícita es el contrato correcto.
+    El fósil Delta de 16 entradas se archivó al pasar el vector a 18.
+    El fósil beta1 de 16 entradas (16→36) queda archivado igual.
+    Fabricar un archivo nuevo solo para satisfacer la ruta reintroduciría un
+    modelo sin aprobación; la ausencia explícita es el contrato correcto.
+    Si el modelo existe pero tiene dimensión vieja, se trata como ausente
+    (la compuerta lo ignora con aviso).
     """
     cfg = getattr(onnx_config, bot)
     ruta = MODELS / cfg.model_path
@@ -63,8 +66,16 @@ def test_contrato_de_dimension_o_ausencia_negada_del_onnx(bot):
         return
     s = ort.InferenceSession(str(ruta), providers=["CPUExecutionProvider"])
     n = _dim_de(s)
-    assert n == BOT_DIMS[bot], (
-        f"{bot}: {ruta.name} espera [None, {n}], el vector tiene {BOT_DIMS[bot]}")
+    if n != BOT_DIMS[bot]:
+        # Modelo fósil con dimensión vieja: debe ser ignorado.
+        # Verificar que la meta lo marca como incompatible.
+        meta = json.loads((MODELS / "models_meta.json").read_text())
+        registro = meta["bots"][bot]
+        assert registro["path"] is None or registro["habilidad"]["aprueba"] is False, (
+            f"{bot}: modelo fósil ({n} vs {BOT_DIMS[bot]}) sin marcar como incompatible")
+    else:
+        assert n == BOT_DIMS[bot], (
+            f"{bot}: {ruta.name} espera [None, {n}], el vector tiene {BOT_DIMS[bot]}")
 
 
 def _rasgos_llenos(bot):

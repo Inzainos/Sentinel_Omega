@@ -144,10 +144,13 @@ class AllONNXModelsConfig:
     # PARA RECONENDER cualquiera de los cuatro: reentrenar con un objetivo que
     # varíe y comprobar que la desviación típica de la confianza sube de 0,02.
     # Mientras siga constante, encenderlo es volver a alarmar sin información.
+    #
+    # 2026-12-16: beta1 pasa de 16 a 36 rasgos. El .onnx de 16 que quede en
+    # disco no se usa: el cargador compara su entrada con `BOT_DIMS`.
     beta1: ONNXModelConfig = field(default_factory=lambda: ONNXModelConfig(
         name="beta1",
         model_path="beta1_schumann_fft.onnx",
-        input_features=16,
+        input_features=36,
         output_shape=(1, 2),
         confidence_threshold=0.55,
         enabled=False      # constante — ver «MODELOS APAGADOS POR CONSTANTES»

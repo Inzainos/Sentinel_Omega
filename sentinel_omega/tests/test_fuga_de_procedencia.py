@@ -50,9 +50,10 @@ leyendo 0 en la mitad etiquetada como alarma. La verificación de que la fuga
 murió es que `P(alarma | rasgo=0)` colapse del 98-100 % a la tasa base --- y esa
 medición también hay que verificarla.
 """
+import numpy as np
 import pytest
 
-from sentinel_omega.core.features_onnx import FEATURE_ORDER
+from sentinel_omega.core.features_onnx import FEATURE_ORDER, SOLO_MODELO
 from sentinel_omega.core.firmas.signature_engine import FEATURE_KEYS
 from sentinel_omega.infrastructure.pipeline.entrenamiento import BOT_FEATURES
 
@@ -83,7 +84,26 @@ def _fugas(bot):
     bf = BOT_FEATURES.get(bot)
     if bf is None:          # el padre lleva el vector completo: no hay fuga posible
         return set()
-    return set(FEATURE_ORDER[bot]) - set(bf)
+    # Los de SOLO_MODELO no salen de la firma, y su bot no entra a la ruta que
+    # entrena con firmas (`test_solo_modelo_no_entrena_con_firmas`).
+    return set(FEATURE_ORDER[bot]) - set(bf) - SOLO_MODELO.get(bot, frozenset())
+
+
+def test_solo_modelo_no_entrena_con_firmas(monkeypatch):
+    """La excepción vale mientras la ruta de las firmas deje fuera a ese bot."""
+    from sentinel_omega.models import train_onnx_from_db as T
+
+    bots = sorted(SOLO_MODELO)
+    assert bots == ["beta1"]
+    tres = (np.ones((3, 1)), np.ones(3), np.ones(3))
+    monkeypatch.setattr(T, "load_firmas_from_db", lambda _: {b: tres for b in bots})
+    monkeypatch.setattr(T, "load_juez_feedback", lambda _: {b: tres for b in bots})
+    llegaron = {}
+    monkeypatch.setattr(T, "merge_or_bootstrap", lambda bot, firmas, *a: (
+        llegaron.setdefault(bot, firmas.get(bot)), 1 / 0))
+    with pytest.raises(ZeroDivisionError):
+        T.retrain("no-existe.db", bots=bots, fuente="firmas")
+    assert llegaron == {"beta1": None}
 
 
 @pytest.mark.parametrize("bot", sorted(FEATURE_ORDER))

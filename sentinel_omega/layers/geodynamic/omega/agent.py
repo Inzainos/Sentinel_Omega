@@ -45,6 +45,9 @@ from sentinel_omega.core.shared.agent_base import valor_medido as _primero
 # que ve `_aplicar_modelos` y que guarda el Juez) y aquí se aceptan los alias.
 # El primer nombre de cada tupla es el canónico.
 CLAVES_BZ = ("bz_mean", "bz_gsm", "bz", "bz_nT")
+# La REGLA de tormenta mira las últimas horas (`bz_reciente`, del feed corto):
+# desde el 2026-12-16 `bz_mean` es la media de 14 días, como en el vector.
+CLAVES_BZ_TORMENTA = ("bz_reciente",) + CLAVES_BZ
 CLAVES_KP_REGLA = ("kp_max", "kp", "kp_mean")   # ventana: para el VECTOR
 
 # ─── El umbral de tormenta mira el Kp RECIENTE, no el máximo de la ventana ───
@@ -156,7 +159,7 @@ class OmegaAgent(BaseAgent):
 
     def analyze(self) -> AgentSignal:
         d = self._data
-        bz = _primero(d, *CLAVES_BZ)
+        bz = _primero(d, *CLAVES_BZ_TORMENTA)
         # El Kp del UMBRAL DE TORMENTA, que es el reciente --- ver
         # `CLAVES_KP_TORMENTA`. Sin respaldo al máximo de la ventana.
         kp = _primero(d, *CLAVES_KP_TORMENTA)

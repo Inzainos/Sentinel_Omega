@@ -3,6 +3,7 @@ import sqlite3
 import tempfile
 import pytest
 import os
+import numpy as np
 from pathlib import Path
 
 from sentinel_omega.core.sismicidad import (
@@ -851,3 +852,222 @@ class TestChicosCountNullEnBloquesViejos:
             "WHERE timestamp_blk='2026-01-01 12:00' AND id_nodo=1"
         ).fetchone()
         assert row[0] is None  # NULL = no medido
+
+
+class TestRasgosPorTamano:
+    """Tests para rasgos_por_tamano."""
+
+    @pytest.fixture
+    def db_con_eventos(self, db):
+        """Base con eventos sísmicos en diferentes rangos de tiempo y magnitud."""
+        # Eventos para nodo 1
+        # Grandes (M≥4.5) en últimos 7 días: 2 eventos (M5.0, M5.5)
+        _insert_evento(db, "g1", "2026-01-05 12:00:00", 19.0, -99.0, 5.0, id_nodo=1)
+        _insert_evento(db, "g2", "2026-01-03 12:00:00", 19.0, -99.0, 5.5, id_nodo=1)
+        # Grandes en últimos 30 días: +3 eventos (M4.5, M6.0, M4.8) = 5 total
+        _insert_evento(db, "g3", "2025-12-20 12:00:00", 19.0, -99.0, 4.5, id_nodo=1)
+        _insert_evento(db, "g4", "2025-12-15 12:00:00", 19.0, -99.0, 6.0, id_nodo=1)
+        _insert_evento(db, "g5", "2025-12-10 12:00:00", 19.0, -99.0, 4.8, id_nodo=1)
+        # Grandes en anual (395-30 días antes): 10 eventos
+        for i in range(10):
+            _insert_evento(db, f"ga{i}", f"2025-06-{10+i:02d} 12:00:00", 19.0, -99.0, 4.5 + i*0.1, id_nodo=1)
+        
+        # Chicos (2.5≤M<4.5) en últimos 7 días: 3 eventos
+        _insert_evento(db, "c1", "2026-01-05 12:00:00", 19.0, -99.0, 3.0, id_nodo=1)
+        _insert_evento(db, "c2", "2026-01-04 12:00:00", 19.0, -99.0, 3.5, id_nodo=1)
+        _insert_evento(db, "c3", "2026-01-02 12:00:00", 19.0, -99.0, 4.0, id_nodo=1)
+        # Chicos en últimos 30 días: +7 eventos = 10 total
+        for i in range(7):
+            _insert_evento(db, f"c{i+4}", f"2025-12-{20+i:02d} 12:00:00", 19.0, -99.0, 2.5 + i*0.2, id_nodo=1)
+        # Chicos en anual: 50 eventos
+        for i in range(50):
+            _insert_evento(db, f"ca{i}", f"2025-06-{10+i:02d} 12:00:00", 19.0, -99.0, 2.5 + i*0.01, id_nodo=1)
+        
+        # Eventos para nodo 2 (menos activos)
+        _insert_evento(db, "g_n2", "2026-01-05 12:00:00", 20.0, -100.0, 5.0, id_nodo=2)
+        _insert_evento(db, "c_n2", "2026-01-05 12:00:00", 20.0, -100.0, 3.0, id_nodo=2)
+        
+        db.commit()
+        return db
+
+    def test_rasgos_grandes_basicos(self, db_con_eventos):
+        """Rasgos básicos para grandes: conteos y máximos en 7 y 30 días."""
+        from sentinel_omega.core.sismicidad import rasgos_por_tamano
+        
+        # ts_evento = 2026-01-06 (después de todos los eventos de prueba)
+        rasgos = rasgos_por_tamano(db_con_eventos, "2026-01-06 12:00", 1)
+        
+        # Grandes: 2 en 7d, 5 en 30d, 10 en anual (solo los 10 de junio, 395-30 días antes)
+        assert rasgos["grandes_n7"] == 2.0
+        assert rasgos["grandes_max7"] == pytest.approx(5.5)
+        assert rasgos["grandes_n30"] == 5.0
+        assert rasgos["grandes_max30"] == pytest.approx(6.0)
+        assert rasgos["grandes_anual"] == 10.0  # solo los 10 de junio (395-30 días)
+
+    def test_rasgos_chicos_basicos(self, db_con_eventos):
+        """Rasgos básicos para chicos: conteos y máximos en 7 y 30 días."""
+        from sentinel_omega.core.sismicidad import rasgos_por_tamano
+        
+        rasgos = rasgos_por_tamano(db_con_eventos, "2026-01-06 12:00", 1)
+        
+        # Chicos: 3 en 7d (max 4.0), 10 en 30d (max 4.0), 50 en anual (solo los 50 de junio)
+        assert rasgos["chicos_n7"] == 3.0
+        assert rasgos["chicos_max7"] == pytest.approx(4.0)
+        assert rasgos["chicos_n30"] == 10.0
+        assert rasgos["chicos_max30"] == pytest.approx(4.0)
+        assert rasgos["chicos_anual"] == 50.0
+
+    def test_rasgos_z_scores(self, db_con_eventos):
+        """Z-scores para grandes y chicos."""
+        from sentinel_omega.core.sismicidad import rasgos_por_tamano
+        
+        rasgos = rasgos_por_tamano(db_con_eventos, "2026-01-06 12:00", 1)
+        
+        for g, n7, n30, anual in (("grandes", 2, 5, 10), ("chicos", 3, 10, 50)):
+            for n, d in ((n7, 7), (n30, 30)):
+                e = anual * d / 365
+                assert rasgos[f"{g}_z{d}"] == pytest.approx((n - e) / (e + 1) ** .5)
+
+    def test_rasgos_aceleracion(self, db_con_eventos):
+        """Aceleración para grandes y chicos."""
+        from sentinel_omega.core.sismicidad import rasgos_por_tamano
+        
+        rasgos = rasgos_por_tamano(db_con_eventos, "2026-01-06 12:00", 1)
+        
+        for g, n7, n30 in (("grandes", 2, 5), ("chicos", 3, 10)):
+            assert rasgos[f"{g}_acel"] == pytest.approx(
+                np.log((n7 + .5) / 7) - np.log((n30 - n7 + .5) / 23))
+
+    def test_lo_anterior_a_395_dias_no_cuenta(self, db_con_eventos):
+        """El ritmo normal es el último año del nodo, no toda su historia."""
+        from sentinel_omega.core.sismicidad import rasgos_por_tamano
+
+        antes = rasgos_por_tamano(db_con_eventos, "2026-01-06 12:00", 1)
+        for i in range(40):
+            _insert_evento(db_con_eventos, f"v{i}", "2024-12-06 12:00:00", 19.0,
+                           -99.0, 3.0 + (i % 2) * 2, id_nodo=1)
+        assert rasgos_por_tamano(db_con_eventos, "2026-01-06 12:00", 1) == antes
+
+    def test_nodo_callado_se_mide_en_cero(self, db_con_eventos):
+        """Cero sismos es un dato; el máximo de cero sismos, no."""
+        from sentinel_omega.core.sismicidad import rasgos_por_tamano
+
+        r = rasgos_por_tamano(db_con_eventos, "2026-01-06 12:00", 99)
+        assert r["chicos_medidos"] == 1.0
+        assert r["grandes_n7"] == r["chicos_n336h"] == r["chicos_z30"] == 0.0
+        assert not [k for k in r if "_max" in k]
+
+    def test_rasgos_ventanas_extra_chicos(self, db_con_eventos):
+        """Ventanas extra para chicos: 336h y 72h."""
+        from sentinel_omega.core.sismicidad import rasgos_por_tamano
+        
+        rasgos = rasgos_por_tamano(db_con_eventos, "2026-01-06 12:00", 1)
+        
+        # Desde el 23-dic 12:00: los del 23 al 26 (4) y los 3 de enero.
+        assert rasgos["chicos_n336h"] == 7.0
+        assert rasgos["chicos_max336h"] == pytest.approx(4.0)
+        assert rasgos["chicos_n72h"] == 2.0
+
+    def test_chicos_medidos_cobertura(self, db_con_eventos):
+        """chicos_medidos = 1.0 si ts_evento >= CHICOS_DESDE + 395 días."""
+        from sentinel_omega.core.sismicidad import rasgos_por_tamano, CHICOS_DESDE
+        from datetime import datetime, timedelta
+        
+        # Fecha bien posterior a 2013-01-01 + 395 días
+        rasgos = rasgos_por_tamano(db_con_eventos, "2026-01-06 12:00", 1)
+        assert rasgos["chicos_medidos"] == 1.0
+        
+        # Fecha ANTES de la cobertura (simular evento en 2013)
+        # Necesitamos eventos en esa época
+        db2 = db_con_eventos
+        # Limpiar y poner eventos viejos
+        db2.execute("DELETE FROM tbl_eventos_sismicos_fuente")
+        _insert_evento(db2, "old1", "2013-02-01 12:00:00", 19.0, -99.0, 3.0, id_nodo=1)
+        _insert_evento(db2, "old2", "2013-02-01 12:00:00", 19.0, -99.0, 4.0, id_nodo=1)
+        db2.commit()
+        
+        # 2013-02-01 es ANTES de 2013-01-01 + 395 días (~2014-01-31)
+        rasgos_viejos = rasgos_por_tamano(db2, "2013-02-01 12:00", 1)
+        assert {k: v for k, v in rasgos_viejos.items() if "chicos" in k} == {
+            "chicos_medidos": 0.0}
+        assert rasgos_viejos["grandes_n7"] == 0.0
+
+    def test_excluye_evento_mismo_tiempo(self, db_con_eventos):
+        """El sismo a predecir (time_utc == ts_evento) NO entra en los conteos."""
+        from sentinel_omega.core.sismicidad import rasgos_por_tamano
+        
+        # Evento exactamente a la hora del ts_evento
+        db_con_eventos.execute(
+            "INSERT INTO tbl_eventos_sismicos_fuente "
+            "(usgs_id, time_utc, lat, lon, mag, id_nodo, topologia_version) "
+            "VALUES (?,?,?,?,?,?,?)",
+            ("exacto", "2026-01-06 12:00:00", 19.0, -99.0, 5.0, 1, "v1")
+        )
+        db_con_eventos.commit()
+        
+        rasgos = rasgos_por_tamano(db_con_eventos, "2026-01-06 12:00", 1)
+        # El evento a las 12:00 NO debe contar (time_utc < ts_evento estricto)
+        assert rasgos["grandes_n7"] == 2.0  # solo los 2 anteriores
+
+    def test_ignora_duplicados_y_no_earthquake(self, db_con_eventos):
+        """Ignora eventos con duplicado_de y event_type != earthquake."""
+        from sentinel_omega.core.sismicidad import rasgos_por_tamano
+        
+        db = db_con_eventos
+        # Marcar uno como duplicado
+        db.execute("UPDATE tbl_eventos_sismicos_fuente SET duplicado_de='g1' WHERE usgs_id='g2'")
+        # Cambiar uno a quarry blast
+        db.execute("UPDATE tbl_eventos_sismicos_fuente SET event_type='quarry blast' WHERE usgs_id='g3'")
+        db.commit()
+        
+        rasgos = rasgos_por_tamano(db, "2026-01-06 12:00", 1)
+        # g2 (duplicado) y g3 (no earthquake) no deben contar
+        assert rasgos["grandes_n7"] == 1.0  # solo g1
+        assert rasgos["grandes_n30"] == 3.0  # g1, g4, g5 (g2 dup, g3 no earthquake)
+
+    def test_fecha_con_segundos_y_microsegundos(self, db_con_eventos):
+        """Normaliza timestamps con segundos y microsegundos."""
+        from sentinel_omega.core.sismicidad import rasgos_por_tamano
+        
+        # Mismo test con diferentes formatos de fecha
+        r1 = rasgos_por_tamano(db_con_eventos, "2026-01-06 12:00", 1)
+        r2 = rasgos_por_tamano(db_con_eventos, "2026-01-06 12:00:00", 1)
+        r3 = rasgos_por_tamano(db_con_eventos, "2026-01-06 12:00:00.123456", 1)
+        
+        assert r1 == r2 == r3
+
+    def test_tabla_inexistente_devuelve_vacio(self, db):
+        """Si falta la tabla, devuelve dict vacío."""
+        from sentinel_omega.core.sismicidad import rasgos_por_tamano
+        
+        db.execute("DROP TABLE tbl_eventos_sismicos_fuente")
+        db.commit()
+        
+        rasgos = rasgos_por_tamano(db, "2026-01-06 12:00", 1)
+        assert rasgos == {}
+
+    def test_sin_columna_duplicado_de_funciona(self, db):
+        """Si falta columna duplicado_de, funciona sin ese filtro."""
+        from sentinel_omega.core.sismicidad import rasgos_por_tamano
+        
+        db.execute("DROP TABLE tbl_eventos_sismicos_fuente")
+        db.execute("""
+            CREATE TABLE tbl_eventos_sismicos_fuente (
+                usgs_id TEXT PRIMARY KEY,
+                time_utc TEXT NOT NULL,
+                lat REAL NOT NULL,
+                lon REAL NOT NULL,
+                mag REAL,
+                id_nodo INTEGER NOT NULL,
+                topologia_version TEXT NOT NULL,
+                event_type TEXT
+                -- SIN duplicado_de
+            )
+        """)
+        _insert_evento(db, "e1", "2026-01-05 12:00:00", 19.0, -99.0, 5.0, id_nodo=1)
+        _insert_evento(db, "e2", "2026-01-04 12:00:00", 19.0, -99.0, 3.0, id_nodo=1)
+        db.commit()
+        
+        rasgos = rasgos_por_tamano(db, "2026-01-06 12:00", 1)
+        assert rasgos["grandes_n7"] == 1.0
+        assert rasgos["chicos_n7"] == 1.0

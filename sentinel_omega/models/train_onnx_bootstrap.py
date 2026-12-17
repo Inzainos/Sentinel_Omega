@@ -50,12 +50,71 @@ def gen_alfa1(n=4000):
     return X, y_conf, y_sig
 
 def gen_beta1(n=4000):
+    # beta1: 36 rasgos (2026-12-16).
+    # Primeras 16: Kp, Schumann, sismicidad, lunar, subventana 72h (con repeticiones).
+    # Siguientes 8: grandes_n7, grandes_max7, grandes_n30, grandes_max30,
+    #               grandes_anual, grandes_z7, grandes_z30, grandes_acel
+    # Últimas 12: chicos_n7, chicos_max7, chicos_n30, chicos_max30,
+    #             chicos_anual, chicos_z7, chicos_z30, chicos_acel,
+    #             chicos_n336h, chicos_max336h, chicos_n72h, chicos_medidos
     energy = RNG.exponential(2, n); hf = RNG.uniform(0, 1, n); period = RNG.uniform(3, 72, n)
     kp_mean = RNG.uniform(0, 7, n); kp_max = np.clip(kp_mean + RNG.uniform(0, 3, n), 0, 9)
     sch_hz = RNG.normal(7.83, 0.3, n); sch_pct = RNG.uniform(0, 50, n)
     lod = RNG.normal(0, 0.5, n); lunar = RNG.uniform(0, 1, n); electron = RNG.exponential(1, n)
-    pads = RNG.normal(0, 1, (n, 6))
-    X = np.column_stack([energy, hf, period, kp_mean, kp_max, sch_hz, sch_pct, lod, lunar, electron, pads]).astype(np.float32)
+    # Rasgos sísmicos base
+    sismo_count_win = RNG.poisson(5, n).astype(float)
+    sismo_max_mag_win = RNG.uniform(2.5, 7.0, n)
+    fase_lunar = RNG.uniform(0, 1, n)
+    es_sicigia = (RNG.random(n) < 0.15).astype(float)
+    kp_max_72h = np.clip(kp_max + RNG.normal(0, 1, n), 0, 9)
+    sismo_count_72h = RNG.poisson(2, n).astype(float)
+    # Grandes (M≥4.5) - 8 rasgos
+    grandes_n7 = RNG.poisson(1, n).astype(float)
+    grandes_max7 = np.where(grandes_n7 > 0, RNG.uniform(4.5, 7.5, n), 0.0)
+    grandes_n30 = RNG.poisson(3, n).astype(float)
+    grandes_max30 = np.where(grandes_n30 > 0, RNG.uniform(4.5, 8.0, n), 0.0)
+    grandes_anual = RNG.poisson(15, n).astype(float)
+    # z7, z30: (n_d - anual*d/365) / sqrt(anual*d/365 + 1)
+    esperados_7 = grandes_anual * 7 / 365.0
+    esperados_30 = grandes_anual * 30 / 365.0
+    grandes_z7 = (grandes_n7 - esperados_7) / np.sqrt(esperados_7 + 1.0)
+    grandes_z30 = (grandes_n30 - esperados_30) / np.sqrt(esperados_30 + 1.0)
+    # acel: ln((n7+.5)/7) - ln((n30-n7+.5)/23)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        grandes_acel = np.log((grandes_n7 + 0.5) / 7.0) - np.log((grandes_n30 - grandes_n7 + 0.5) / 23.0)
+    grandes_acel = np.nan_to_num(grandes_acel, nan=0.0, posinf=0.0, neginf=0.0)
+    # Chicos (2.5≤M<4.5) - 12 rasgos
+    chicos_n7 = RNG.poisson(3, n).astype(float)
+    chicos_max7 = np.where(chicos_n7 > 0, RNG.uniform(2.5, 4.5, n), 0.0)
+    chicos_n30 = RNG.poisson(10, n).astype(float)
+    chicos_max30 = np.where(chicos_n30 > 0, RNG.uniform(2.5, 4.5, n), 0.0)
+    chicos_anual = RNG.poisson(100, n).astype(float)
+    esperados_7_c = chicos_anual * 7 / 365.0
+    esperados_30_c = chicos_anual * 30 / 365.0
+    chicos_z7 = (chicos_n7 - esperados_7_c) / np.sqrt(esperados_7_c + 1.0)
+    chicos_z30 = (chicos_n30 - esperados_30_c) / np.sqrt(esperados_30_c + 1.0)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        chicos_acel = np.log((chicos_n7 + 0.5) / 7.0) - np.log((chicos_n30 - chicos_n7 + 0.5) / 23.0)
+    chicos_acel = np.nan_to_num(chicos_acel, nan=0.0, posinf=0.0, neginf=0.0)
+    chicos_n336h = RNG.poisson(20, n).astype(float)
+    chicos_max336h = np.where(chicos_n336h > 0, RNG.uniform(2.5, 4.5, n), 0.0)
+    chicos_n72h = RNG.poisson(5, n).astype(float)
+    chicos_medidos = np.ones(n, dtype=float)  # asumimos cobertura completa en bootstrap
+
+    X = np.column_stack([
+        # 16 originales
+        kp_mean, kp_max, sch_hz, sch_pct,
+        sismo_count_win, sismo_max_mag_win, fase_lunar, es_sicigia,
+        kp_max_72h, sismo_count_72h,
+        sch_hz, sch_pct, kp_mean, kp_max, fase_lunar, sismo_max_mag_win,
+        # 8 grandes
+        grandes_n7, grandes_max7, grandes_n30, grandes_max30,
+        grandes_anual, grandes_z7, grandes_z30, grandes_acel,
+        # 12 chicos
+        chicos_n7, chicos_max7, chicos_n30, chicos_max30,
+        chicos_anual, chicos_z7, chicos_z30, chicos_acel,
+        chicos_n336h, chicos_max336h, chicos_n72h, chicos_medidos,
+    ]).astype(np.float32)
     y_sig = np.full(n, NEUTRAL, dtype=float); y_conf = np.full(n, 0.25)
     watch = (sch_pct > 30) & (kp_max < 3); alert = (sch_pct > 40) & (kp_max >= 5)
     y_sig[watch] = WATCH; y_conf[watch] = 0.55 + np.clip((sch_pct[watch] - 30) / 40, 0, 0.3)
@@ -134,7 +193,7 @@ if __name__ == '__main__':
     specs = {
         "alfa1": ("alfa1_spaceweather_rf.onnx", gen_alfa1, 10),
         "alfa2": ("alfa2_satellite_cnn.onnx", gen_alfa2, 8),
-        "beta1": ("beta1_schumann_fft.onnx", gen_beta1, 16),
+        "beta1": ("beta1_schumann_fft.onnx", gen_beta1, 36),
         "beta2": ("beta2_atmospheric_cnn.onnx", gen_beta2, 16),
         "delta": ("delta_financial_lstm.onnx", gen_delta, 16),
         "omega": ("omega_espacial_rf.onnx", gen_omega, 12),

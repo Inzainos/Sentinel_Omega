@@ -1185,7 +1185,63 @@ def _registrar_racha_viva(conn, matches) -> None:
 
 
 def _build_live_features(runner, conn=None) -> dict:
-    """Build the firma feature vector from the live pipeline cache.
+    """Los rasgos del ciclo, con el MISMO extractor del entrenamiento.
+
+    Hasta el 2026-12-16 se calculaban aparte, en `_rasgos_del_feed`, y no
+    medían lo mismo. Medido en 36 rondas vivas contra las ventanas con que se
+    entrenó: Bz y viento salían de ~6 h de feed en vez de 336 h, la magnitud
+    máxima era del mundo en 30 días y no del nodo en 14, los rayos X eran de
+    la última hora, el VIX era instantáneo, beta2 nunca recibía erupciones ni
+    SO2 y `trends_mean` repetía un valor de noviembre. A un modelo hay que
+    preguntarle con la vara con que aprendió.
+
+    La firma es por nodo y el ciclo es global: se mira el nodo con más sismos
+    grandes en la ventana, la pregunta de siempre («¿hay algún nodo
+    enjambrado?»). Lo que el extractor deja ausente queda ausente: no se
+    rellena con el feed. Sin conexión, o si el extractor falla, se usan los
+    rasgos del feed y se avisa.
+
+    `bz_reciente` es el Bz medio del feed corto, para la regla de tormenta de
+    omega: una tormenta dura horas y la media de 14 días la taparía. No entra
+    a ningún vector ni a las firmas.
+    """
+    feed = _rasgos_del_feed(runner, None)
+    rasgos = None
+    if conn is not None:
+        try:
+            rasgos = _rasgos_del_extractor(conn)
+        except Exception as e:  # noqa: BLE001 — el ciclo sigue con el feed
+            logger.warning("El extractor del entrenamiento falló en vivo (%s): "
+                           "este ciclo usa los rasgos del feed", e)
+    if not rasgos:
+        rasgos = _rasgos_del_feed(runner, conn)
+    if "bz_mean" in feed:
+        rasgos["bz_reciente"] = feed["bz_mean"]
+    return rasgos
+
+
+def _rasgos_del_extractor(conn) -> dict:
+    """`extraer_features_ventana` a esta hora, en el nodo más activo."""
+    from datetime import datetime, timezone
+
+    from sentinel_omega.core.firmas.signature_engine import (
+        extraer_features_ventana,
+    )
+    fila = conn.execute(
+        "SELECT id_nodo FROM tbl_historico_sismico_raw "
+        "WHERE timestamp_blk >= datetime('now','-336 hours') "
+        "GROUP BY id_nodo ORDER BY SUM(sismo_count) DESC, id_nodo LIMIT 1"
+    ).fetchone()
+    if not fila:
+        logger.warning("Sin sismos en 14 días: no hay nodo que mirar y este "
+                       "ciclo usa los rasgos del feed")
+        return {}
+    ahora = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:00")
+    return dict(extraer_features_ventana(conn, ahora, int(fila[0])) or {})
+
+
+def _rasgos_del_feed(runner, conn=None) -> dict:
+    """RESPALDO de `_build_live_features`: los rasgos desde el caché del ciclo.
 
     Extrae features para los 5 bots entrenados:
       alfa1  — clima espacial (Bz, viento solar)

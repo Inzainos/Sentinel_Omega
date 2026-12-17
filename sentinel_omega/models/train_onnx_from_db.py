@@ -91,6 +91,7 @@ PESO_BOOTSTRAP = 1.0   # el prior sintético no manda sobre lo medido
 from sentinel_omega.core.features_onnx import (  # noqa: E402
     BOT_DIMS,
     FEATURE_ORDER,
+    SOLO_MODELO,
     vector_para,
 )
 
@@ -1165,6 +1166,11 @@ def retrain(db_path: str, min_samples: int = MIN_SAMPLES,
         nds = {}
         firmas = load_firmas_from_db(db_path)
         juez = load_juez_feedback(db_path)
+        for bot in SOLO_MODELO:
+            logger.warning("%s: fuera de fuente='firmas', las firmas no traen "
+                           "%d de sus rasgos", bot, len(SOLO_MODELO[bot]))
+            firmas.pop(bot, None)
+            juez.pop(bot, None)
         for bot, xy in juez.items():
             firmas[bot] = _merge_xy(firmas.get(bot), xy)
             logger.info(f"  merge juez→{bot}: n={len(firmas[bot][0])}")
