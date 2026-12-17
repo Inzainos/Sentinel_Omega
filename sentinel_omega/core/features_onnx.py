@@ -31,7 +31,7 @@ import numpy as np
 BOT_DIMS: Dict[str, int] = {
     "alfa1": 10,
     "alfa2": 8,
-    "beta1": 16,
+    "beta1": 36,
     "beta2": 16,
     "delta": 18,
     "omega": 12,
@@ -93,12 +93,23 @@ FEATURE_ORDER: Dict[str, List[str]] = {
         "satellite_coverage_score", "satellite_clear_passes",
         "satellite_revisita_dias", "satellite_thermal_anomalies",
     ],
+    # beta1: 16 → 36 el 2026-12-16 (el Capitán: «el aprendizaje de los ritmos
+    # chicos, entre la magnitud mínima a la máxima»). A las 16 de siempre se
+    # suman 8 de los sismos grandes y 12 de los chicos, por separado y contra
+    # lo normal de su nodo: `sismicidad.rasgos_por_tamano`.
     "beta1": [
         "kp_mean", "kp_max", "schumann_mean", "schumann_std",
         "sismo_count_win", "sismo_max_mag_win", "fase_lunar",
         "es_sicigia", "kp_max_72h", "sismo_count_72h",
         "schumann_mean", "schumann_std", "kp_mean", "kp_max",
         "fase_lunar", "sismo_max_mag_win",
+        # Grandes (M≥4.5)
+        "grandes_n7", "grandes_max7", "grandes_n30", "grandes_max30",
+        "grandes_anual", "grandes_z7", "grandes_z30", "grandes_acel",
+        # Chicos (2.5≤M<4.5)
+        "chicos_n7", "chicos_max7", "chicos_n30", "chicos_max30",
+        "chicos_anual", "chicos_z7", "chicos_z30", "chicos_acel",
+        "chicos_n336h", "chicos_max336h", "chicos_n72h", "chicos_medidos",
     ],
     # beta2, rehecho el 2026-09-26. Tenía CUATRO rasgos repetidos cuatro veces,
     # y los cuatro llegan ausentes desde que `tbl_desgasificacion_raw` se paró
@@ -175,6 +186,16 @@ FEATURE_ORDER: Dict[str, List[str]] = {
     ],
     # jupiter retirado 2026-10-18: sus señales únicas (xray, trends) viven
     # ahora en alfa2 y delta.
+}
+
+
+# Rasgos que mira el modelo y NO la firma. Solo los puede llenar la extracción
+# de ventanas, así que la ruta vieja `--fuente firmas` no sirve para estos bots:
+# valdrían 0 en todas las firmas. En las firmas sumarían 20 dimensiones a la
+# similitud de beta1, que con más dimensiones casi nunca cruza su umbral.
+SOLO_MODELO: Dict[str, frozenset] = {
+    "beta1": frozenset(k for k in FEATURE_ORDER["beta1"]
+                       if k.startswith(("grandes_", "chicos_"))),
 }
 
 

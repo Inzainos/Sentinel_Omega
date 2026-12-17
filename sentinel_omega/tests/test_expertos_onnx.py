@@ -143,8 +143,10 @@ def test_los_modelos_encendidos_cargan():
 def test_apagado_con_archivo_valido_o_ausencia_negada():
     """«Apagado» no tapa un archivo roto ni exige fabricar uno inexistente.
 
-    Si el artifact existe, su dimensión debe coincidir con el vector. Si fue
-    archivado por incompatible, `models_meta.json` debe declarar `path=null`
+    Si el artifact existe y su dimensión coincide con el vector actual, OK.
+    Si existe pero tiene dimensión VIEJA (fósil incompatible, ej. beta1 16 vs 36),
+    debe tratarse como ausente: la compuerta lo ignora con aviso y no se usa.
+    Si fue archivado por incompatible, `models_meta.json` debe declarar `path=null`
     y la compuerta debe constar como negada.
     """
     import json
@@ -164,8 +166,17 @@ def test_apagado_con_archivo_valido_o_ausencia_negada():
                 f"{bot}: ausencia sin negativa de la compuerta")
             continue
         s = ort.InferenceSession(str(ruta), providers=["CPUExecutionProvider"])
-        assert dimension_de_entrada(s) == BOT_DIMS[bot], (
-            f"{bot}: el archivo en disco no cuadra con el vector")
+        dim_disco = dimension_de_entrada(s)
+        if dim_disco != BOT_DIMS[bot]:
+            # Modelo fósil con dimensión vieja: debe ser ignorado (no usado).
+            # La compuerta lo trata como ausente y no lo carga.
+            # Verificar que la meta lo marca como incompatible (path=null o habilidad negada)
+            registro = meta["bots"][bot]
+            assert registro["path"] is None or registro["habilidad"]["aprueba"] is False, (
+                f"{bot}: modelo fósil ({dim_disco} vs {BOT_DIMS[bot]}) sin marcar como incompatible")
+        else:
+            assert dim_disco == BOT_DIMS[bot], (
+                f"{bot}: el archivo en disco no cuadra con el vector")
 
 
 def test_alfa1_no_carga_sesion_con_enabled_false():

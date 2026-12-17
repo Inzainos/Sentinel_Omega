@@ -42,11 +42,16 @@ def test_la_alerta_sale_desde_m6():
 
 
 def test_el_onnx_no_crece():
-    assert len(FEATURE_ORDER["beta1"]) == 16
+    # 2026-12-16: beta1 pasa de 16 a 36 features (rasgos por tamaño M≥4.5 y 2.5≤M<4.5)
+    assert len(FEATURE_ORDER["beta1"]) == 36
+    # Las claves NUEVAS originales (sismo_depth_mean_win, etc.) siguen sin estar en el vector ONNX
     for k in NUEVAS:
         assert k not in FEATURE_ORDER["beta1"]
         assert k in FEATURE_KEYS
         assert k in BOT_FEATURES["beta1"]
+    # Las de ritmo (grandes_*, chicos_*) SÍ están en el vector ONNX de beta1
+    ritmo = [k for k in FEATURE_ORDER["beta1"] if k.startswith(("grandes_", "chicos_"))]
+    assert len(ritmo) == 20  # 8 grandes + 12 chicos
 
 
 def _tabla(conn):

@@ -38,6 +38,7 @@ import numpy as np
 
 from sentinel_omega.core.errores_sql import falta_esquema
 from sentinel_omega.core.firmas import bandas as _bandas
+from sentinel_omega.core.sismicidad import MAG_GRANDE, rasgos_por_tamano
 
 logger = logging.getLogger(__name__)
 
@@ -334,12 +335,13 @@ _COLS_SISMOS_VENTANA = (
 
 
 def _sismos_de_ventana(conn, ts_evento: str, id_nodo: int) -> Dict[str, float]:
-    """Agregados de los sismos ya guardados en la ventana, anteriores al evento.
+    """Agregados de los sismos grandes (M≥4.5) de la ventana, anteriores al evento.
 
     El sismo que se predice no entra: el corte es time_utc < ts_evento, el
     mismo de sismo_count_win. Lo que no es earthquake no entra a depth,
     segmento, mag_type, tsunami, alert, mmi, cdi, felt ni sig. event_type
     sí se cuenta, para dejar fuera del resto lo que no sea earthquake.
+    Los chicos tienen sus propios rasgos (`sismicidad.rasgos_por_tamano`).
 
     Si falta la medición, la clave no se escribe (NULL). Un 0 medido se
     queda 0. Estas claves no alargan el vector ONNX.
@@ -358,8 +360,9 @@ def _sismos_de_ventana(conn, ts_evento: str, id_nodo: int) -> Dict[str, float]:
         "alert, mmi, cdi, felt, sig "
         "FROM tbl_eventos_sismicos_fuente "
         "WHERE id_nodo = ? AND time_utc < ? " + sin_repetidos +
+        "AND mag >= ? "
         "AND time_utc >= datetime(?, ?)",
-        (id_nodo, ts_evento, ts_evento, "-%d hours" % VENTANA_HORAS),
+        (id_nodo, ts_evento, MAG_GRANDE, ts_evento, "-%d hours" % VENTANA_HORAS),
     ).fetchall()
     if not filas:
         return {}
@@ -536,15 +539,18 @@ def extraer_features_ventana(
 
     # Seismic context at the same node: foreshocks / quiescence / swarm
     sis = conn.execute(
-        "SELECT COALESCE(SUM(sismo_count),0), COALESCE(MAX(sismo_max_mag),0) "
+        "SELECT COALESCE(SUM(sismo_count),0), "
+        "COALESCE(MAX(CASE WHEN sismo_max_mag >= ? THEN sismo_max_mag END),0) "
         "FROM tbl_historico_sismico_raw "
         "WHERE id_nodo = ? AND timestamp_blk < ? "
         "AND timestamp_blk >= datetime(?, ?)",
-        (id_nodo, ts_evento, ts_evento, f"-{VENTANA_HORAS} hours"),
+        (MAG_GRANDE, id_nodo, ts_evento, ts_evento, f"-{VENTANA_HORAS} hours"),
     ).fetchone()
     features["sismo_count_win"] = float(sis[0])
     features["sismo_max_mag_win"] = float(sis[1])
     features.update(_sismos_de_ventana(conn, ts_evento, id_nodo))
+
+    features.update(rasgos_por_tamano(conn, ts_evento, id_nodo))
 
     # Lunar state at event time (tidal trigger context)
     luna = conn.execute(

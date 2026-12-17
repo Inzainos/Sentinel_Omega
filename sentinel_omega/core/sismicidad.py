@@ -6,12 +6,15 @@ el recálculo de bloques hora×nodo, y el marcado de duplicados USGS.
 """
 import sqlite3
 import math
-from typing import List, Tuple, Optional
+from typing import Dict, List, Tuple
 from datetime import datetime, timedelta, timezone
 
 # ─── Constantes de magnitud ──────────────────────────────────────────────
 MAG_GRANDE = 4.5
 MAG_CHICO_MIN = 2.5
+
+# ─── Desde cuándo está completo el catálogo de chicos en la base ─────────
+CHICOS_DESDE = "2013-01-01"
 
 # ─── Constantes para marcado de repetidos ────────────────────────────────
 REPETIDO_SEG = 16.0
@@ -347,3 +350,86 @@ def asegurar_columnas(conn: sqlite3.Connection) -> None:
             conn.execute(
                 "ALTER TABLE TBL_HISTORICO_SISMICO ADD COLUMN duplicado_de TEXT"
             )
+
+
+def asegurar_indices(conn: sqlite3.Connection) -> None:
+    """Índices de las dos búsquedas que el entrenamiento repite por evento.
+
+    Medido el 2026-12-16 con 502,768 sismos: bloque de 14 días 0,07 → 0,01 ms;
+    395 días de la fuente 1,04 → 0,38 ms.
+    """
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_sismico_raw_nodo_blk ON "
+        "tbl_historico_sismico_raw"
+        "(id_nodo, timestamp_blk, sismo_count, sismo_max_mag)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_fuente_nodo_tiempo_mag ON "
+        "tbl_eventos_sismicos_fuente"
+        "(id_nodo, time_utc, mag, event_type, duplicado_de)")
+
+
+# Marcas de tiempo, en días antes del evento, de cada ventana de conteo.
+_DIAS_RECIENTE, _DIAS_MES, _DIAS_FONDO = 7, 30, 395
+
+
+def rasgos_por_tamano(conn: sqlite3.Connection, ts_evento: str,
+                      id_nodo: int) -> Dict[str, float]:
+    """El ritmo del nodo antes de `ts_evento`, con grandes y chicos por separado.
+
+    Para `grandes` (M≥4.5) y `chicos` (2.5≤M<4.5): conteo y máximo de 7 y 30
+    días, lo normal del nodo (`anual`: los 365 días previos a esos 30), cuánto
+    se sale de lo normal (`z7`, `z30`) y si se acelera (`acel`: 7 días contra
+    los 23 anteriores). De los chicos, además, 336 h y 72 h.
+
+    Cero sismos es una medición y va como 0; el máximo de cero sismos no existe
+    y se omite. Antes de que el catálogo chico cubra los 395 días, los
+    `chicos_*` se omiten y `chicos_medidos` vale 0: ahí no hubo calma, no hubo
+    quien mirara. El sismo que se predice no entra (`time_utc < ts_evento`).
+    """
+    if not _tiene_columna(conn, "tbl_eventos_sismicos_fuente", "time_utc"):
+        return {}
+    fin = datetime.fromisoformat(str(ts_evento)).replace(tzinfo=None)
+
+    def hace(**lapso) -> str:
+        return (fin - timedelta(**lapso)).strftime("%Y-%m-%d %H:%M:%S")
+
+    filas = conn.execute(
+        "SELECT time_utc, mag FROM tbl_eventos_sismicos_fuente "
+        "WHERE id_nodo = ? AND time_utc >= ? AND time_utc < ? AND mag >= ? "
+        f"AND {filtro_validos(conn)}",
+        (id_nodo, hace(days=_DIAS_FONDO), hace(), MAG_CHICO_MIN)).fetchall()
+
+    def ventana(sismos, **lapso):
+        corte = hace(**lapso)
+        mags = [m for t, m in sismos if t >= corte]
+        return len(mags), (max(mags) if mags else None)
+
+    medidos = fin >= datetime.fromisoformat(CHICOS_DESDE) + timedelta(
+        days=_DIAS_FONDO)
+    out: Dict[str, float] = {"chicos_medidos": float(medidos)}
+    grupos = {"grandes": [f for f in filas if f[1] >= MAG_GRANDE]}
+    if medidos:
+        grupos["chicos"] = [f for f in filas if f[1] < MAG_GRANDE]
+    for g, sismos in grupos.items():
+        n7, max7 = ventana(sismos, days=_DIAS_RECIENTE)
+        n30, max30 = ventana(sismos, days=_DIAS_MES)
+        anual = len(sismos) - n30
+        out.update({f"{g}_n7": float(n7), f"{g}_n30": float(n30),
+                    f"{g}_anual": float(anual)})
+        if max7 is not None:
+            out[f"{g}_max7"] = float(max7)
+        if max30 is not None:
+            out[f"{g}_max30"] = float(max30)
+        for n, dias in ((n7, _DIAS_RECIENTE), (n30, _DIAS_MES)):
+            normal = anual * dias / 365.0
+            out[f"{g}_z{dias}"] = (n - normal) / math.sqrt(normal + 1.0)
+        out[f"{g}_acel"] = (
+            math.log((n7 + 0.5) / _DIAS_RECIENTE)
+            - math.log((n30 - n7 + 0.5) / (_DIAS_MES - _DIAS_RECIENTE)))
+    if medidos:
+        n336, max336 = ventana(grupos["chicos"], hours=336)
+        out["chicos_n336h"] = float(n336)
+        if max336 is not None:
+            out["chicos_max336h"] = float(max336)
+        out["chicos_n72h"] = float(ventana(grupos["chicos"], hours=72)[0])
+    return out

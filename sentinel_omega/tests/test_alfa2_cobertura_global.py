@@ -153,7 +153,7 @@ def test_los_cuatro_rasgos_salen_DE_LA_VENTANA_no_de_las_zonas():
 
     from sentinel_omega import launcher
 
-    fuente = inspect.getsource(launcher._build_live_features)
+    fuente = inspect.getsource(launcher._rasgos_del_feed)
     # Los cuatro rasgos salen de la MISMA ventana que la firma, y no hay
     # respaldo por ciclo --- un respaldo a otra escala es el desajuste con un
     # `if` delante. Medido el 2026-10-02 mirando las firmas de alfa2 antes de
