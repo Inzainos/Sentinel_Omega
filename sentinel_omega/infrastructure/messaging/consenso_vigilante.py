@@ -1152,6 +1152,7 @@ class ConsensoVigilante:
     def _cimatica_is_nuevo(self, conn: Any, extra: Dict[str, Any]) -> bool:
         patron_id = extra.get("patron_id")
         clave = extra.get("clave")
+        from sentinel_omega.core.firmas.cimatica import clave_hash
         try:
             if patron_id:
                 row = conn.execute(
@@ -1164,9 +1165,10 @@ class ConsensoVigilante:
                 return freq <= 1
             if clave:
                 row = conn.execute(
-                    "SELECT frecuencia FROM tbl_cimatica_patrones WHERE clave = ? "
+                    "SELECT frecuencia FROM tbl_cimatica_patrones "
+                    "WHERE clave_h = ? AND clave = ? "
                     "ORDER BY patron_id DESC LIMIT 1",
-                    (clave,),
+                    (clave_hash(clave), clave),
                 ).fetchone()
                 if row is None:
                     return True

@@ -90,6 +90,24 @@ _src = _src.replace(
     "    event_id        TEXT    PRIMARY KEY,\n    timestamp       REAL    NOT NULL,\n    lat             REAL    NOT NULL,\n    lon             REAL    NOT NULL,\n    depth_km        REAL    DEFAULT 0.0,\n    magnitude       REAL    NOT NULL,\n    mag_type        TEXT    DEFAULT '',\n    region          TEXT    DEFAULT '',\n    source          TEXT    DEFAULT 'USGS',\n    duplicado_de    TEXT,\n    created_at      TEXT    DEFAULT (datetime('now'))",
 )
 
+# Parche cimática clave_h (2026-12-17): la clave del patrón mide ~911
+# caracteres y el UNIQUE(clave, ambito, id_nodo) la copiaba entera en un
+# índice de 1.8 GB (más el idx_cimatica_clave aparte, otra copia de 502 MB,
+# ya retirado de la DB viva el 2026-12-15). Ahora la unicidad va sobre
+# `clave_h` (número de 64 bits, `cimatica.clave_hash`) y la búsqueda compara
+# además la clave completa. Mismo DDL que `cimatica._ensure_tabla`. Las DBs ya
+# creadas se pasan con deploy/migrar_cimatica_clave_h.py (reconstrucción de
+# tabla con respaldo previo); el código falla a la vista si no se migró.
+_src = _src.replace(
+    "\n    ultima_vez      TEXT    DEFAULT (datetime('now')),\n    UNIQUE(clave, ambito, id_nodo)\n);",
+    "\n    ultima_vez      TEXT    DEFAULT (datetime('now')),\n    frec_entrenada  INTEGER,\n    clave_h         INTEGER NOT NULL\n);",
+).replace(
+    "CREATE INDEX IF NOT EXISTS idx_cimatica_clave\n    ON tbl_cimatica_patrones(clave);",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_cimatica_clave_h\n    ON tbl_cimatica_patrones(clave_h, ambito, id_nodo);",
+)
+assert "UNIQUE(clave, ambito, id_nodo)" not in _src, "parche clave_h no aplicó"
+assert "ON tbl_cimatica_patrones(clave);" not in _src, "parche idx_cimatica_clave no aplicó"
+
 # D1 (2026-11-12): EXPECTED_COLUMNS — migración forward-only para DBs ya
 # creadas (regla 5 del repo). TBL_PRECURSORES_COSMICOS no estaba en
 # EXPECTED_COLUMNS; se añade. La columna se añade con ALTER si falta, sin

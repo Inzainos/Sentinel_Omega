@@ -17,7 +17,7 @@ import logging
 import sqlite3
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from .cimatica import clave_patron
+from .cimatica import clave_hash, clave_patron
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +39,7 @@ def ensure_biblioteca(conn: sqlite3.Connection) -> None:
 
     En dashboard RO esto puede fallar (expected) y el caller debe tolerarlo.
 
-    El índice ÚNICO (clave_figura, event_class) es lo que hace posible el
+    El índice ÚNICO (clave_h, event_class) es lo que hace posible el
     upsert del integrador por evento (integrar_evento_biblioteca). Si la
     tabla existiera con duplicados (nunca tras construir_biblioteca, que
     agrega), el índice falla y se LOGUEA — no se traga en silencio (regla
@@ -54,26 +54,68 @@ def ensure_biblioteca(conn: sqlite3.Connection) -> None:
             n_eventos INTEGER DEFAULT 0,
             figura_json TEXT,
             factores_json TEXT,
-            updated_at TEXT DEFAULT (datetime('now'))
+            updated_at TEXT DEFAULT (datetime('now')),
+            clave_h INTEGER
         )
         """
     )
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(tbl_cimatica_biblioteca)")}
+    if "clave_h" not in cols:
+        raise RuntimeError(
+            "tbl_cimatica_biblioteca tiene el formato viejo (sin clave_h): "
+            "correr deploy/migrar_cimatica_clave_h.py")
+    # Único por (clave_h, clase) y no por (clave_figura, clase): la clave
+    # entera en el índice eran 1.0 GB (medido 2026-12-17). El upsert del
+    # integrador se apoya en este índice.
     try:
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS "
-            "idx_cimatica_bib_clave_clase "
-            "ON tbl_cimatica_biblioteca(clave_figura, event_class)"
+            "idx_cimatica_bib_h_clase "
+            "ON tbl_cimatica_biblioteca(clave_h, event_class)"
         )
     except sqlite3.Error as e:
         logger.warning(
-            "BIBLIOTECA: índice único (clave, clase) no creado — hay "
+            "BIBLIOTECA: índice único (clave_h, clase) no creado — hay "
             "duplicados y el integrador por evento queda inerte: %s", e,
         )
-        # Solo aquí hace falta: el único (clave, clase) ya cubre `clave_figura`.
         conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_cimatica_bib_clave "
-            "ON tbl_cimatica_biblioteca(clave_figura)"
+            "CREATE INDEX IF NOT EXISTS idx_cimatica_bib_h "
+            "ON tbl_cimatica_biblioteca(clave_h)"
         )
+
+
+def migrar_clave_h(conn: sqlite3.Connection) -> int:
+    """Pasa tbl_cimatica_biblioteca al formato de `clave_h`. Idempotente.
+
+    Aquí no hace falta reconstruir la tabla (el índice viejo es un índice
+    aparte): columna nueva, relleno, índice nuevo y se quita el viejo, todo en
+    una transacción. Devuelve filas rellenadas."""
+    tablas = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    if "tbl_cimatica_biblioteca" not in tablas:
+        ensure_biblioteca(conn)
+        return 0
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(tbl_cimatica_biblioteca)")}
+    if "clave_h" in cols:
+        return 0
+    conn.create_function("clave_hash", 1, clave_hash, deterministic=True)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("ALTER TABLE tbl_cimatica_biblioteca ADD COLUMN clave_h INTEGER")
+        n = conn.execute(
+            "UPDATE tbl_cimatica_biblioteca SET clave_h = clave_hash(clave_figura) "
+            "WHERE clave_figura IS NOT NULL").rowcount
+        conn.execute("DROP INDEX IF EXISTS idx_cimatica_bib_clave_clase")
+        conn.execute("DROP INDEX IF EXISTS idx_cimatica_bib_clave")
+        conn.execute(
+            "CREATE UNIQUE INDEX idx_cimatica_bib_h_clase "
+            "ON tbl_cimatica_biblioteca(clave_h, event_class)")
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    logger.info("BIBLIOTECA: migrada a clave_h (%d filas)", n)
+    return n
 
 
 def _norm(v: Any) -> float:
@@ -307,10 +349,10 @@ def construir_biblioteca(
     conn.execute("DELETE FROM tbl_cimatica_biblioteca")
     conn.executemany(
         "INSERT INTO tbl_cimatica_biblioteca "
-        "(clave_figura, event_class, n_eventos, figura_json) "
-        "VALUES (?, ?, ?, ?)",
+        "(clave_figura, clave_h, event_class, n_eventos, figura_json) "
+        "VALUES (?, ?, ?, ?, ?)",
         [
-            (clave, clase, n, json.dumps(figura, default=float))
+            (clave, clave_hash(clave), clase, n, json.dumps(figura, default=float))
             for (clave, clase), (n, figura) in agg.items()
         ],
     )
@@ -576,11 +618,11 @@ def integrar_evento_biblioteca(
             try:
                 conn.execute(
                     "INSERT INTO tbl_cimatica_biblioteca "
-                    "(clave_figura, event_class, n_eventos, figura_json) "
-                    "VALUES (?, ?, 1, ?) "
-                    "ON CONFLICT(clave_figura, event_class) DO UPDATE SET "
+                    "(clave_figura, clave_h, event_class, n_eventos, figura_json) "
+                    "VALUES (?, ?, ?, 1, ?) "
+                    "ON CONFLICT(clave_h, event_class) DO UPDATE SET "
                     "n_eventos = n_eventos + 1, updated_at = datetime('now')",
-                    (clave, clase, tel or "{}"),
+                    (clave, clave_hash(clave), clase, tel or "{}"),
                 )
                 nuevas += 1
             except sqlite3.Error as e:

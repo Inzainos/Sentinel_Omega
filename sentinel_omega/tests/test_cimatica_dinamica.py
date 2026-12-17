@@ -13,6 +13,7 @@ from pathlib import Path
 import cv2
 import pytest
 
+from sentinel_omega.core.firmas.cimatica import clave_hash
 from sentinel_omega.infrastructure.database.schema import init_database
 from sentinel_omega.infrastructure.messaging.charts import (
     _colores_cimatica_por_lag,
@@ -34,6 +35,7 @@ def charts_dir(tmp_path, monkeypatch):
 @pytest.fixture
 def db(tmp_path):
     conn = init_database(str(tmp_path / "test_cimatica_dinamica.db"))
+    conn.create_function("clave_hash", 1, clave_hash)
     yield conn
     conn.close()
 
@@ -118,20 +120,20 @@ class TestCableado:
         ahora = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         db.execute(
             "INSERT INTO tbl_cimatica_patrones "
-            "(clave, ambito, id_nodo, event_class, frecuencia, ultima_vez) "
-            "VALUES ('VIEJO', 'general', NULL, 'SISMO_M3', 5, ?)",
+            "(clave, clave_h, ambito, id_nodo, event_class, frecuencia, ultima_vez) "
+            "VALUES ('VIEJO', clave_hash('VIEJO'), 'general', NULL, 'SISMO_M3', 5, ?)",
             (ahora,),
         )
         db.execute(
             "INSERT INTO tbl_cimatica_patrones "
-            "(clave, ambito, id_nodo, event_class, frecuencia, ultima_vez) "
-            "VALUES ('TOP', 'general', NULL, 'SISMO_M3', 147, ?)",
+            "(clave, clave_h, ambito, id_nodo, event_class, frecuencia, ultima_vez) "
+            "VALUES ('TOP', clave_hash('TOP'), 'general', NULL, 'SISMO_M3', 147, ?)",
             (ahora,),
         )
         db.execute(
             "INSERT INTO tbl_cimatica_patrones "
-            "(clave, ambito, id_nodo, event_class, frecuencia, ultima_vez) "
-            "VALUES ('CHICO', 'general', NULL, 'SISMO_M3', 1, ?)",
+            "(clave, clave_h, ambito, id_nodo, event_class, frecuencia, ultima_vez) "
+            "VALUES ('CHICO', clave_hash('CHICO'), 'general', NULL, 'SISMO_M3', 1, ?)",
             (ahora,),
         )
         db.commit()
@@ -144,8 +146,8 @@ class TestCableado:
         ahora = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         db.execute(
             "INSERT INTO tbl_cimatica_patrones "
-            "(clave, ambito, id_nodo, event_class, frecuencia, ultima_vez) "
-            "VALUES ('SOLO1', 'general', NULL, 'SISMO_M3', 1, ?)",
+            "(clave, clave_h, ambito, id_nodo, event_class, frecuencia, ultima_vez) "
+            "VALUES ('SOLO1', clave_hash('SOLO1'), 'general', NULL, 'SISMO_M3', 1, ?)",
             (ahora,),
         )
         db.commit()
@@ -169,8 +171,8 @@ class TestCableado:
         ahora = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         db.execute(
             "INSERT INTO tbl_cimatica_patrones "
-            "(clave, ambito, id_nodo, event_class, frecuencia, ultima_vez) "
-            "VALUES ('TOP', 'general', NULL, 'SISMO_M3', 147, ?)",
+            "(clave, clave_h, ambito, id_nodo, event_class, frecuencia, ultima_vez) "
+            "VALUES ('TOP', clave_hash('TOP'), 'general', NULL, 'SISMO_M3', 147, ?)",
             (ahora,),
         )
         db.commit()

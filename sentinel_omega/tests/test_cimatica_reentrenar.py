@@ -85,6 +85,7 @@ def test_patron_que_ya_no_sale_se_retira_salvo_que_se_viera_en_vivo(ruta, monkey
 def test_tabla_vieja_sin_la_columna_se_migra_sin_tocar_frecuencias(ruta):
     with sqlite3.connect(ruta) as c:
         cimatica._ensure_tabla(c)
-        c.execute("INSERT INTO tbl_cimatica_patrones (clave, ambito, frecuencia) VALUES ('x:1','general',9)")
+        c.execute("INSERT INTO tbl_cimatica_patrones (clave, clave_h, ambito, frecuencia) "
+                  "VALUES ('x:1', ?, 'general', 9)", (cimatica.clave_hash("x:1"),))
     cimatica.entrenar_cimatica(ruta)
     assert _frec(ruta)[("general", None, "x:1")] == (9, None)

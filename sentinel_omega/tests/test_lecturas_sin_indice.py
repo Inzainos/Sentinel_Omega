@@ -30,9 +30,10 @@ def conn(tmp_path):
         [(i, "padre", "alert", 72, "M5.6", "ACIERTO",
           "viva" if i % 200 == 0 else "reconocimiento") for i in range(4000)])
     c.executemany(
-        "INSERT INTO tbl_cimatica_patrones (clave, event_class, ultima_vez) "
-        "VALUES (?,?,'2026-12-01 00:00:00')",
-        [(f"k{i}", None if i % 50 == 0 else "SISMO_M5") for i in range(4000)])
+        "INSERT INTO tbl_cimatica_patrones (clave, clave_h, event_class, ultima_vez) "
+        "VALUES (?,?,?,'2026-12-01 00:00:00')",
+        [(f"k{i}", cimatica.clave_hash(f"k{i}"), None if i % 50 == 0 else "SISMO_M5")
+         for i in range(4000)])
     c.commit()
     c.execute("ANALYZE")
     yield c

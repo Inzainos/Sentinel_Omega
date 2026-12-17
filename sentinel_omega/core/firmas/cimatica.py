@@ -19,6 +19,7 @@ de escala, agrupa estados parecidos bajo la misma clave y no necesita
 configuración por variable.
 """
 
+import hashlib
 import json
 import logging
 import math
@@ -59,9 +60,32 @@ def clave_patron(features: Dict[str, Any]) -> str:
     return "|".join(partes)
 
 
+def clave_hash(clave: str) -> int:
+    """Número de 64 bits (con signo, cabe en INTEGER de SQLite) de la clave.
+
+    La clave mide ~911 caracteres y el índice único la guardaba entera: 1.8 GB
+    de índice sobre 2.7 GB de tabla, y otro 1.0 GB en la biblioteca (medido
+    2026-12-17). Los índices van sobre este número. Las búsquedas de patrones
+    comparan ADEMÁS la clave completa: una colisión nunca suma al patrón ajeno,
+    y su alta la rechaza el índice único a la vista. El upsert de la biblioteca no puede (lo
+    decide el índice), así que dos claves distintas con el mismo número y la
+    misma clase se sumarían: probabilidad ~4e-9 con 380 mil figuras."""
+    return int.from_bytes(
+        hashlib.blake2b(clave.encode("utf-8"), digest_size=8).digest(),
+        "big", signed=True)
+
+
+def _columnas(conn: sqlite3.Connection, tabla: str) -> set:
+    return {r[1] for r in conn.execute(f"PRAGMA table_info({tabla})")}
+
+
 def _ensure_tabla(conn: sqlite3.Connection) -> None:
-    """Crea tbl_cimatica_patrones si no existe (DDL espejo de schema.py) —
-    para conexiones que no pasaron por init_database (scripts, DB viejas)."""
+    """Crea tbl_cimatica_patrones si no existe —
+    para conexiones que no pasaron por init_database (scripts, DB viejas).
+
+    Una tabla del formato viejo (sin `clave_h`) NO se migra aquí: son 2.7 GB
+    y no deben reconstruirse a mitad de un ciclo. Falla a la vista y dice qué
+    correr (`deploy/migrar_cimatica_clave_h.py`)."""
     conn.execute(
         "CREATE TABLE IF NOT EXISTS tbl_cimatica_patrones ("
         "patron_id INTEGER PRIMARY KEY AUTOINCREMENT, "
@@ -73,10 +97,20 @@ def _ensure_tabla(conn: sqlite3.Connection) -> None:
         "frecuencia INTEGER NOT NULL DEFAULT 1, "
         "primera_vez TEXT DEFAULT (datetime('now')), "
         "ultima_vez TEXT DEFAULT (datetime('now')), "
-        "UNIQUE(clave, ambito, id_nodo))"
+        "frec_entrenada INTEGER, "
+        "clave_h INTEGER NOT NULL)"
     )
-    # Buscar por `clave` ya lo cubre el UNIQUE(clave, ambito, id_nodo); el índice
-    # aparte sobre (clave) era una copia de 502 MB (medido 2026-12-15).
+    if "clave_h" not in _columnas(conn, "tbl_cimatica_patrones"):
+        raise RuntimeError(
+            "tbl_cimatica_patrones tiene el formato viejo (sin clave_h): "
+            "correr deploy/migrar_cimatica_clave_h.py")
+    # Único por (clave_h, ámbito, nodo): reemplaza al UNIQUE(clave, ...) que
+    # copiaba la clave entera en el índice. Igual que antes, id_nodo NULL no
+    # choca en un índice único de SQLite; la unicidad la da el SELECT previo.
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_cimatica_clave_h "
+        "ON tbl_cimatica_patrones(clave_h, ambito, id_nodo)"
+    )
     # Víspera de cada evento (retroetiquetar, biblioteca). Sin este índice cada
     # sismo leía la tabla entera: 2,266 MB x ~30 sismos = 66 GB por
     # verificación, que llenaban la RAM y trababan Kali (medido 2026-12-15).
@@ -88,6 +122,82 @@ def _ensure_tabla(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_cimatica_ultima "
         "ON tbl_cimatica_patrones(ultima_vez)"
     )
+
+
+def migrar_clave_h(conn: sqlite3.Connection) -> int:
+    """Pasa tbl_cimatica_patrones del formato viejo al de `clave_h`.
+
+    Reconstruye la tabla (SQLite no quita un UNIQUE de tabla sin hacerlo):
+    tabla nueva con las MISMAS columnas más `clave_h`, copia de todas las filas
+    con sus patron_id, verificación de conteo, y solo entonces se cambia el
+    nombre. Todo en una transacción: si algo falla, queda la tabla vieja.
+    Idempotente: con `clave_h` ya presente no hace nada. Devuelve filas
+    copiadas (0 si no había nada que migrar)."""
+    tablas = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    if "tbl_cimatica_patrones" not in tablas:
+        _ensure_tabla(conn)
+        return 0
+    cols = _columnas(conn, "tbl_cimatica_patrones")
+    if "clave_h" in cols:
+        return 0
+    conn.create_function("clave_hash", 1, clave_hash, deterministic=True)
+    viejas = ["patron_id", "clave", "ambito", "id_nodo", "event_class",
+              "telemetria_json", "frecuencia", "primera_vez", "ultima_vez"]
+    # `frec_entrenada` llega por ALTER en el primer reentrenamiento: una base
+    # que nunca reentrenó no la tiene, y en la nueva queda NULL (no se rellena).
+    if "frec_entrenada" in cols:
+        viejas.append("frec_entrenada")
+    faltan = [c for c in viejas if c not in cols]
+    extra = sorted(cols - set(viejas))
+    if faltan or extra:
+        raise RuntimeError(f"tbl_cimatica_patrones inesperada: faltan {faltan}, sobran {extra}")
+    n_antes = conn.execute("SELECT COUNT(*) FROM tbl_cimatica_patrones").fetchone()[0]
+    # El contador del AUTOINCREMENT: sin conservarlo, la tabla nueva volvería a
+    # repartir los patron_id de patrones ya podados, y un id viejo en una
+    # alerta o en el log apuntaría a otro patrón.
+    fila_seq = conn.execute(
+        "SELECT seq FROM sqlite_sequence WHERE name='tbl_cimatica_patrones'").fetchone()
+    seq_antes = int(fila_seq[0]) if fila_seq else 0
+    lista = ", ".join(viejas)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("ALTER TABLE tbl_cimatica_patrones RENAME TO tbl_cimatica_patrones__viejo")
+        for idx in ("idx_cimatica_clase_ultima", "idx_cimatica_ultima", "idx_cimatica_frecuencia"):
+            conn.execute(f"DROP INDEX IF EXISTS {idx}")
+        conn.execute(
+            "CREATE TABLE tbl_cimatica_patrones ("
+            "patron_id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "clave TEXT NOT NULL, "
+            "ambito TEXT NOT NULL DEFAULT 'general' "
+            "CHECK(ambito IN ('general','nodo')), "
+            "id_nodo INTEGER, event_class TEXT, "
+            "telemetria_json TEXT NOT NULL DEFAULT '{}', "
+            "frecuencia INTEGER NOT NULL DEFAULT 1, "
+            "primera_vez TEXT DEFAULT (datetime('now')), "
+            "ultima_vez TEXT DEFAULT (datetime('now')), "
+            "frec_entrenada INTEGER, "
+            "clave_h INTEGER NOT NULL)")
+        conn.execute(
+            f"INSERT INTO tbl_cimatica_patrones ({lista}, clave_h) "
+            f"SELECT {lista}, clave_hash(clave) FROM tbl_cimatica_patrones__viejo "
+            "ORDER BY patron_id")
+        n_despues = conn.execute("SELECT COUNT(*) FROM tbl_cimatica_patrones").fetchone()[0]
+        if n_despues != n_antes:
+            raise RuntimeError(f"copia incompleta: {n_despues} de {n_antes}")
+        conn.execute("DROP TABLE tbl_cimatica_patrones__viejo")
+        conn.execute(
+            "UPDATE sqlite_sequence SET seq = MAX(seq, ?) "
+            "WHERE name = 'tbl_cimatica_patrones'", (seq_antes,))
+        _ensure_tabla(conn)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cimatica_frecuencia "
+                     "ON tbl_cimatica_patrones(frecuencia DESC)")
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    logger.info("CIMÁTICA: tabla migrada a clave_h (%d filas)", n_despues)
+    return n_despues
 
 
 def _preparar_reentrenamiento(conn: sqlite3.Connection) -> int:
@@ -142,18 +252,18 @@ def registrar_snapshot(
 
     fila = conn.execute(
         "SELECT patron_id, frecuencia, event_class FROM tbl_cimatica_patrones "
-        "WHERE clave = ? AND ambito = ? AND id_nodo IS ?",
-        (clave, ambito, id_nodo),
+        "WHERE clave_h = ? AND ambito = ? AND id_nodo IS ? AND clave = ?",
+        (clave_hash(clave), ambito, id_nodo, clave),
     ).fetchone()
 
     if fila is None:
         cur = conn.execute(
             "INSERT INTO tbl_cimatica_patrones "
-            "(clave, ambito, id_nodo, event_class, telemetria_json, "
+            "(clave, clave_h, ambito, id_nodo, event_class, telemetria_json, "
             " primera_vez, ultima_vez) "
-            "VALUES (?, ?, ?, ?, ?, datetime(COALESCE(?, 'now')), "
+            "VALUES (?, ?, ?, ?, ?, ?, datetime(COALESCE(?, 'now')), "
             " datetime(COALESCE(?, 'now')))",
-            (clave, ambito, id_nodo, event_class,
+            (clave, clave_hash(clave), ambito, id_nodo, event_class,
              json.dumps(features, default=float), cuando, cuando),
         )
         if entrenamiento:

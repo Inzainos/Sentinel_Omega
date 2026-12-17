@@ -50,9 +50,11 @@ def test_beta2_carga_primero_lo_que_importa():
     conn = sqlite3.connect(":memory:")
     cimatica._ensure_tabla(conn)
     conn.executemany(
-        "INSERT INTO tbl_cimatica_patrones (clave, event_class, frecuencia) VALUES (?,?,?)",
-        [("a", "SISMO_M2_obs", 900), ("b", "SISMO_M3_obs", 800), ("c", "SISMO_M4", 3),
-         ("d", None, 50)])
+        "INSERT INTO tbl_cimatica_patrones (clave, clave_h, event_class, frecuencia) "
+        "VALUES (?,?,?,?)",
+        [(k, cimatica.clave_hash(k), c, f) for k, c, f in
+         [("a", "SISMO_M2_obs", 900), ("b", "SISMO_M3_obs", 800), ("c", "SISMO_M4", 3),
+          ("d", None, 50)]])
     assert [p["event_class"] for p in cargar_patrones_cimatica(conn, limite=2)] \
         == [None, "SISMO_M4"]
 
