@@ -109,3 +109,14 @@ def test_sin_sismos_en_14_dias_usa_el_feed_y_avisa(conn, caplog):
         vivo = launcher._build_live_features(_runner(), conn)
     assert vivo["bz_mean"] == pytest.approx(-15.0)
     assert "no hay nodo que mirar" in caplog.text
+
+
+def test_un_nodo_con_puros_chicos_no_presume_un_maximo_grande(conn):
+    conn.execute(
+        "INSERT INTO tbl_eventos_sismicos_fuente (usgs_id, time_utc, lat, lon, mag, "
+        "id_nodo, topologia_version, event_type) VALUES ('c',?,0,0,4.3,11,'v','earthquake')",
+        (_hora(20, "%Y-%m-%d %H:%M:%S.000000"),))
+    sismicidad.reconstruir_todo(conn)
+    r = extraer_features_ventana(conn, _hora(0), 11)
+    assert (r["sismo_count_win"], r["sismo_max_mag_win"]) == (0, 0)
+    assert (r["chicos_n336h"], r["chicos_max336h"]) == (1, 4.3)
