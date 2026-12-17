@@ -17,6 +17,7 @@ import sqlite3
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
+from sentinel_omega.infrastructure.database.schema import ESPERA_CANDADO_S
 
 logger = logging.getLogger(__name__)
 
@@ -231,7 +232,7 @@ def _composite_from_row(vix, fgi, spread, btc_vol) -> Tuple[Optional[float], str
 
 def backfill(db_path: str) -> Dict[str, Any]:
     """Join public series onto psique BTC days and write historico. DEV-safe."""
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=ESPERA_CANDADO_S)
     ensure_schema(conn)
     stats: Dict[str, Any] = {"psique_updated": 0, "historico_written": 0, "sources": {}}
 

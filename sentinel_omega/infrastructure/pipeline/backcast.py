@@ -36,6 +36,7 @@ import requests
 from sentinel_omega.core.errores_sql import falta_esquema
 from sentinel_omega.core.shared.geometria_uvg import MATRIZ_UVG_125, nodo_mas_cercano
 from sentinel_omega.infrastructure.api._redact import sin_credenciales
+from sentinel_omega.infrastructure.database.schema import ESPERA_CANDADO_S
 
 logging.basicConfig(
     level=logging.INFO,
@@ -616,7 +617,7 @@ def run_backfill_secundario(db_path: Optional[str] = None):
     """
     if db_path is None:
         db_path = _get_db_path()
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=ESPERA_CANDADO_S)
     conn.execute("PRAGMA journal_mode=WAL")
     _init_backcast_tables(conn)
     conn.executescript(
@@ -867,7 +868,7 @@ def run_backcast(db_path: Optional[str] = None):
         db_path = _get_db_path()
 
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=ESPERA_CANDADO_S)
     conn.execute("PRAGMA journal_mode=WAL")
 
     _init_backcast_tables(conn)
