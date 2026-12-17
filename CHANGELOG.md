@@ -8,6 +8,13 @@
 - La etiqueta ahora es la del evento de mayor prioridad (M4.5+ y no sísmicos, el mayor
   gana). Beta2 carga y compara primero esos; el Padre reporta la víspera grande. Los
   chicos se siguen registrando y se identifican aparte (`identifica_chico`).
+- Reentrenada la cimática (2026-12-17 11:17): patrones consistentes de M4.5+ 3,524 -> 5,178
+  (M6 51 -> 282, M7 2 -> 26, M5 196 -> 666); 15,768 siguen siendo de sismos chicos porque
+  solo precedieron chicos. Beta2 carga primero los 5,178. Padre en vivo: «similar 0.77 a
+  víspera de SISMO_M4».
+- **Conexiones con espera del candado:** el reentrenamiento cimático moría con «database is
+  locked» (5 s por defecto contra un volcado de WAL de 2.7 GB). Arreglado allí y en cinco
+  hermanos; `test_conexiones_esperan` lo vigila.
 - **Corrección contra el USGS dos veces al día** (00:00 y 12:00, últimos 7 días):
   `sentinel-omega-reconciliar-usgs.timer`. El repaso semanal de 45 días sigue.
 
