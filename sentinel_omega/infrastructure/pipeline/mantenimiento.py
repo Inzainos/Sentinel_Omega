@@ -214,7 +214,7 @@ def barrido_diario(db_path: str, dias_full: int = DIAS_RETENCION_FULL,
             logger.warning(f"Poda cimática falló (non-blocking): {sin_credenciales(e)}")
 
     logger.info(f"Barrido diario: {stats}")
-    
+
     # Volcado 24h: telemetría viva → histórico + cascada
     try:
         if dry_run:
@@ -1330,9 +1330,10 @@ def _orden_evento(conn, ts_evento: str, id_nodo: int) -> str:
             (ts_evento, ini, ts_evento, fin)).fetchone()[0]
         if kp is not None and kp >= 4 and "SOLAR" not in activacion:
             activacion["SOLAR"] = seg
-        # SISMICO: actividad en el nodo del evento
+        # SISMICO: actividad en el nodo del evento (solo grandes M>=4.5, comparables con histórico)
         sis = conn.execute(
             "SELECT COUNT(*) FROM tbl_historico_sismico_raw WHERE id_nodo = ? "
+            "AND sismo_max_mag >= 4.5 "
             "AND timestamp_blk >= datetime(?, ?) AND timestamp_blk < datetime(?, ?)",
             (id_nodo, ts_evento, ini, ts_evento, fin)).fetchone()[0]
         if sis and "SISMICO" not in activacion:
@@ -1736,16 +1737,215 @@ def _ensure_hist_tables(conn: sqlite3.Connection) -> None:
 # fuente necesita (id, hora, lat, lon, magnitud); el nodo se calcula con la
 # misma geometría que usa la cascada. Es incremental y hacia delante: solo
 # INSERT OR IGNORE y recálculo de los bloques tocados. Nunca borra.
+# El refresco es incremental (solo bloques tocados) porque un DELETE general
+# borraría la historia de bloques que ya no tienen eventos en la fuente pero
+# SÍ la tienen en el histórico (p.ej. sismos previos a 1994 que el backcast
+# no trae). Recuperarlos costaría rehacer el backcast completo.
+
+def _cargar_guardados(conn) -> Dict:
+    """Carga eventos ya guardados en tbl_eventos_sismicos_fuente para comparar en memoria."""
+    cols_fuente_guardados = {r[1] for r in conn.execute("PRAGMA table_info(tbl_eventos_sismicos_fuente)")}
+    select_guardados = ["usgs_id", "time_utc", "lat", "lon", "mag", "id_nodo"]
+    for c in ["depth_km", "mag_type", "event_type", "place", "duplicado_de"]:
+        if c in cols_fuente_guardados:
+            select_guardados.append(c)
+        else:
+            select_guardados.append(f"NULL as {c}")
+    guardados = {}
+    for row in conn.execute(f"SELECT {', '.join(select_guardados)} FROM tbl_eventos_sismicos_fuente"):
+        guardados[row[0]] = {
+            "time_utc": row[1],
+            "lat": row[2],
+            "lon": row[3],
+            "mag": row[4],
+            "id_nodo": row[5],
+            "depth_km": row[6],
+            "mag_type": row[7],
+            "event_type": row[8],
+            "place": row[9],
+            "duplicado_de": row[10],
+        }
+    return guardados
+
+
+def _tiene_cambio_significativo(
+    g: Dict, mag: Optional[float], time_utc: str, lat: float, lon: float, id_nodo_nuevo: int
+) -> Tuple[bool, float, Optional[str]]:
+    """Detecta si hay cambios significativos entre el guardado y el vivo.
+
+    Returns:
+        (hay_cambio, dmag, blk_viejo)
+    """
+    mag_guardada = g["mag"]
+    time_guardada = g["time_utc"]
+    lat_guardada = g["lat"]
+    lon_guardada = g["lon"]
+    id_nodo_guardado = g["id_nodo"]
+
+    # Parsear time_utc guardado para comparar
+    try:
+        t_guardado = datetime.strptime(time_guardada[:26], "%Y-%m-%d %H:%M:%S.%f")
+        t_guardado = t_guardado.replace(tzinfo=timezone.utc)
+        t_nuevo = datetime.strptime(time_utc[:26], "%Y-%m-%d %H:%M:%S.%f")
+        t_nuevo = t_nuevo.replace(tzinfo=timezone.utc)
+        dt_seg = abs(t_nuevo.timestamp() - t_guardado.timestamp())
+        blk_viejo = t_guardado.strftime("%Y-%m-%d %H:00")
+    except Exception as e:
+        logger.warning("Error parseando time_utc guardado para %s: %s", g.get("usgs_id", "?"), e)
+        dt_seg = 9999
+        blk_viejo = None
+
+    # Magnitud viva NULL = sin cambio de magnitud (no es dato, no pisa)
+    # Si la guardada es NULL y la viva no, SÍ es cambio
+    if mag is None:
+        dmag = 0.0  # viva NULL = sin cambio
+    elif mag_guardada is None:
+        dmag = 999.0  # guardada NULL pero viva tiene valor = cambio
+    else:
+        dmag = abs(float(mag) - float(mag_guardada))
+
+    dlat = abs(float(lat) - (lat_guardada or 0.0)) if lat_guardada is not None else 999
+    dlon = abs(float(lon) - (lon_guardada or 0.0)) if lon_guardada is not None else 999
+
+    hay_cambio = (
+        dmag >= 0.05
+        or dt_seg >= 1.0
+        or dlat >= 0.01
+        or dlon >= 0.01
+    )
+
+    return hay_cambio, dmag, blk_viejo
+
+
+def _rellenar_metadatos_existente(
+    conn, event_id: str, g: Dict,
+    depth_vivo: Optional[float], mag_type_vivo: Optional[str], region_vivo: Optional[str],
+    tiene_depth: bool, tiene_mag_type: bool, tiene_region: bool
+) -> None:
+    """Rellena metadatos (depth_km, mag_type, place) en la fuente donde falten."""
+    updates_extra = []
+    params_extra = []
+    if tiene_depth:
+        depth_fuente = g.get("depth_km")
+        if depth_fuente is None or depth_fuente == 0:
+            dv = depth_vivo
+            if dv is not None and dv != 0:
+                updates_extra.append("depth_km=?")
+                params_extra.append(float(dv))
+    if tiene_mag_type:
+        mt_fuente = g.get("mag_type")
+        if not mt_fuente or mt_fuente == "":
+            mtv = mag_type_vivo
+            if mtv is not None and str(mtv).strip() != "":
+                updates_extra.append("mag_type=?")
+                params_extra.append(str(mtv))
+    if tiene_region:
+        place_fuente = g.get("place")
+        if not place_fuente or place_fuente == "":
+            rv = region_vivo
+            if rv is not None and str(rv).strip() != "":
+                updates_extra.append("place=?")
+                params_extra.append(str(rv))
+    if updates_extra:
+        params_extra.append(event_id)
+        conn.execute(
+            f"UPDATE tbl_eventos_sismicos_fuente SET {', '.join(updates_extra)} WHERE usgs_id=?",
+            params_extra,
+        )
+
+
+def _actualizar_evento_existente(
+    conn, event_id: str, time_utc: str, lat: float, lon: float, mag: Optional[float],
+    id_nodo_nuevo: int, version: str, g: Dict,
+    depth_vivo: Optional[float], mag_type_vivo: Optional[str], region_vivo: Optional[str],
+    tiene_depth: bool, tiene_mag_type: bool, tiene_region: bool
+) -> None:
+    """Actualiza un evento existente (mag/lat/lon/time/id_nodo) y rellena metadatos donde falten."""
+    # Magnitud viva NULL nunca pisa una guardada
+    nueva_mag = float(mag) if mag is not None else g["mag"]
+    conn.execute(
+        "UPDATE tbl_eventos_sismicos_fuente SET "
+        "time_utc=?, lat=?, lon=?, mag=?, id_nodo=?, topologia_version=?, updated_at=datetime('now') "
+        "WHERE usgs_id=?",
+        (time_utc, float(lat), float(lon), nueva_mag, id_nodo_nuevo, version, event_id),
+    )
+    # Rellenar metadatos donde la fuente esté NULL
+    _rellenar_metadatos_existente(
+        conn, event_id, g,
+        depth_vivo, mag_type_vivo, region_vivo,
+        tiene_depth, tiene_mag_type, tiene_region
+    )
+
+
+def _insertar_evento_nuevo(
+    conn, event_id: str, time_utc: str, lat: float, lon: float, mag: Optional[float],
+    id_nodo_nuevo: int, version: str,
+    depth_vivo: Optional[float], mag_type_vivo: Optional[str], region_vivo: Optional[str],
+    tiene_depth: bool, tiene_mag_type: bool, tiene_region: bool
+) -> int:
+    """Inserta un evento nuevo con metadatos si existen (vacío y depth 0 → NULL)."""
+    cur = conn.execute(
+        "INSERT OR IGNORE INTO tbl_eventos_sismicos_fuente "
+        "(usgs_id, time_utc, lat, lon, mag, id_nodo, topologia_version, updated_at) "
+        "VALUES (?,?,?,?,?,?,?,datetime('now'))",
+        (event_id, time_utc, float(lat), float(lon),
+         float(mag) if mag is not None else None, id_nodo_nuevo, version),
+    )
+    if not cur.rowcount:
+        return 0
+
+    # Rellenar metadatos del nuevo evento (ya insertado)
+    updates_extra = []
+    params_extra = []
+    if tiene_depth and depth_vivo is not None and depth_vivo != 0:
+        updates_extra.append("depth_km=?")
+        params_extra.append(float(depth_vivo))
+    if tiene_mag_type and mag_type_vivo is not None and str(mag_type_vivo).strip() != "":
+        updates_extra.append("mag_type=?")
+        params_extra.append(str(mag_type_vivo))
+    if tiene_region and region_vivo is not None and str(region_vivo).strip() != "":
+        updates_extra.append("place=?")
+        params_extra.append(str(region_vivo))
+    if updates_extra:
+        params_extra.append(event_id)
+        conn.execute(
+            f"UPDATE tbl_eventos_sismicos_fuente SET {', '.join(updates_extra)} WHERE usgs_id=?",
+            params_extra,
+        )
+    return 1
+
 
 def promover_eventos_vivos(db_path: str, dry_run: bool = False) -> Dict:
     """Pasa los sismos vivos a la tabla fuente y refresca sus bloques.
 
-    Devuelve cuántos entraron y cuántos bloques se recalcularon. Un evento ya
-    presente no se duplica ni se toca: manda el que ya estaba.
+    Devuelve stats con: eventos_nuevos, actualizados, repetidos, bloques_refrescados, omitidos.
+    - Evento nuevo → INSERT + marcar_repetidos + refresca su bloque y los de los marcados.
+    - Evento ya presente con cambios (|Δmag|>=0.05, |Δt|>=1s, |Δlat/lon|>=0.01) → UPDATE
+      mag,lat,lon,time_utc,id_nodo,updated_at + refresca bloque viejo y nuevo.
+    - Evento ya presente y marcado como duplicado_de → se deja como está.
+    - Metadatos (depth_km, mag_type, region) de TBL_HISTORICO_SISMICO rellenan
+      tbl_eventos_sismicos_fuente SIEMPRE que falten (cadena vacía = NULL,
+      depth_km=0 = NULL). Solo si las columnas existen en ambas tablas.
+      El evento nuevo se inserta YA con sus metadatos.
+    - dry_run=True no escribe nada.
     """
     from sentinel_omega.core.shared.geometria_uvg import nodo_mas_cercano
+    from sentinel_omega.core.sismicidad import (
+        asegurar_columnas,
+        refrescar_bloque,
+        REDES_PRELIMINARES,
+        filtro_validos,
+        marcar_repetidos,
+        red_de,
+    )
 
-    stats = {"eventos_nuevos": 0, "bloques_refrescados": 0, "omitidos": 0}
+    stats = {
+        "eventos_nuevos": 0,
+        "actualizados": 0,
+        "repetidos": 0,
+        "bloques_refrescados": 0,
+        "omitidos": 0,
+    }
     conn = conexion_de_lote(db_path)
     try:
         for tabla in ("TBL_HISTORICO_SISMICO", "tbl_eventos_sismicos_fuente",
@@ -1757,6 +1957,9 @@ def promover_eventos_vivos(db_path: str, dry_run: bool = False) -> Dict:
                 logger.info("promover_eventos_vivos: falta %s — se omite", tabla)
                 return stats
 
+        if not dry_run:
+            asegurar_columnas(conn)
+
         version = ""
         try:
             from sentinel_omega.infrastructure.pipeline.topologia_cascada import (
@@ -1766,70 +1969,129 @@ def promover_eventos_vivos(db_path: str, dry_run: bool = False) -> Dict:
         except Exception:  # noqa: BLE001 — la versión es informativa
             pass
 
-        desde = conn.execute(
-            "SELECT MAX(time_utc) FROM tbl_eventos_sismicos_fuente"
-        ).fetchone()[0]
+        # Cargar eventos ya guardados en un dict para comparar en memoria
+        # (evita el corte por MAX(time_utc) que hacía perder sismos viejos)
+        guardados = _cargar_guardados(conn)
+
+        # Verificar qué columnas extra existen en ambas tablas
+        cols_fuente = {r[1] for r in conn.execute("PRAGMA table_info(tbl_eventos_sismicos_fuente)")}
+        cols_vivo = {r[1] for r in conn.execute("PRAGMA table_info(TBL_HISTORICO_SISMICO)")}
+        tiene_depth = "depth_km" in cols_fuente and "depth_km" in cols_vivo
+        tiene_mag_type = "mag_type" in cols_fuente and "mag_type" in cols_vivo
+        tiene_region = "place" in cols_fuente and "region" in cols_vivo
+
+        # Construir SELECT dinámico para TBL_HISTORICO_SISMICO
+        select_cols = ["event_id", "timestamp", "lat", "lon", "magnitude"]
+        if tiene_depth:
+            select_cols.append("depth_km")
+        else:
+            select_cols.append("NULL as depth_km")
+        if tiene_mag_type:
+            select_cols.append("mag_type")
+        else:
+            select_cols.append("NULL as mag_type")
+        if tiene_region:
+            select_cols.append("region")
+        else:
+            select_cols.append("NULL as region")
+
+        bloques_refrescar = set()
 
         filas = conn.execute(
-            "SELECT event_id, timestamp, lat, lon, magnitude "
+            f"SELECT {', '.join(select_cols)} "
             "FROM TBL_HISTORICO_SISMICO "
-            "WHERE event_id IS NOT NULL AND lat IS NOT NULL AND lon IS NOT NULL"
+            "WHERE event_id IS NOT NULL AND lat IS NOT NULL AND lon IS NOT NULL "
+            f"AND {filtro_validos(conn, tabla='TBL_HISTORICO_SISMICO')}"
         ).fetchall()
 
-        bloques = set()
-        for event_id, ts, lat, lon, mag in filas:
+        for event_id, ts, lat, lon, mag, depth_vivo, mag_type_vivo, region_vivo in filas:
             try:
                 cuando = datetime.fromtimestamp(float(ts), tz=timezone.utc)
             except (TypeError, ValueError, OSError):
                 stats["omitidos"] += 1
                 continue
+
             time_utc = cuando.strftime("%Y-%m-%d %H:%M:%S.%f")
-            if desde and time_utc <= desde:
-                continue
+            blk_nuevo = cuando.strftime("%Y-%m-%d %H:00")
             nodo = nodo_mas_cercano(float(lat), float(lon))
-            id_nodo = int(nodo["id"])
-            if not dry_run:
-                cur = conn.execute(
-                    "INSERT OR IGNORE INTO tbl_eventos_sismicos_fuente "
-                    "(usgs_id, time_utc, lat, lon, mag, id_nodo, "
-                    " topologia_version, updated_at) "
-                    "VALUES (?,?,?,?,?,?,?,datetime('now'))",
-                    (event_id, time_utc, float(lat), float(lon),
-                     float(mag) if mag is not None else None, id_nodo, version),
+            id_nodo_nuevo = int(nodo["id"])
+
+            # No promover ids de centros de aviso de tsunami (red_de en REDES_PRELIMINARES)
+            # Son avisos preliminares; en 14 años del catálogo oficial no queda ninguno
+            # con ese id, y uno trajo un "M7.0" con la fecha de otro día.
+            red = red_de(event_id)
+            if red in REDES_PRELIMINARES:
+                stats["omitidos"] += 1
+                continue
+
+            if event_id in guardados:
+                g = guardados[event_id]
+                # Si ya está marcado como duplicado, no tocar
+                if g.get("duplicado_de") is not None:
+                    continue
+
+                hay_cambio, _, blk_viejo = _tiene_cambio_significativo(
+                    g, mag, time_utc, float(lat), float(lon), id_nodo_nuevo
                 )
-                if cur.rowcount:
-                    stats["eventos_nuevos"] += 1
-                    bloques.add((cuando.strftime("%Y-%m-%d %H:00"), id_nodo))
+
+                # Rellenar metadatos donde falten (siempre, aunque no haya otro cambio)
+                if not dry_run:
+                    _rellenar_metadatos_existente(
+                        conn, event_id, g,
+                        depth_vivo, mag_type_vivo, region_vivo,
+                        tiene_depth, tiene_mag_type, tiene_region
+                    )
+
+                if not hay_cambio:
+                    # Sin cambios significativos en mag/lat/lon/time: no actualizar, no refrescar
+                    continue
+
+                if not dry_run:
+                    _actualizar_evento_existente(
+                        conn, event_id, time_utc, float(lat), float(lon), mag,
+                        id_nodo_nuevo, version, g,
+                        depth_vivo, mag_type_vivo, region_vivo,
+                        tiene_depth, tiene_mag_type, tiene_region
+                    )
+
+                stats["actualizados"] += 1
+                if blk_viejo:
+                    bloques_refrescar.add((blk_viejo, g["id_nodo"]))
+                bloques_refrescar.add((blk_nuevo, id_nodo_nuevo))
+
             else:
-                stats["eventos_nuevos"] += 1
-                bloques.add((cuando.strftime("%Y-%m-%d %H:00"), id_nodo))
+                # Evento nuevo
+                if not dry_run:
+                    nuevos = _insertar_evento_nuevo(
+                        conn, event_id, time_utc, float(lat), float(lon), mag,
+                        id_nodo_nuevo, version,
+                        depth_vivo, mag_type_vivo, region_vivo,
+                        tiene_depth, tiene_mag_type, tiene_region
+                    )
+                    if nuevos:
+                        stats["eventos_nuevos"] += 1
+                        # Marcar repetidos del recién insertado
+                        marcados = marcar_repetidos(conn, event_id)
+                        if marcados:
+                            stats["repetidos"] += len(marcados)
+                            for _, t_marcado, id_nodo_marcado in marcados:
+                                tm = datetime.strptime(t_marcado[:26], "%Y-%m-%d %H:%M:%S.%f")
+                                tm = tm.replace(tzinfo=timezone.utc)
+                                blk_m = tm.strftime("%Y-%m-%d %H:00")
+                                bloques_refrescar.add((blk_m, id_nodo_marcado))
+                        bloques_refrescar.add((blk_nuevo, id_nodo_nuevo))
+                else:
+                    stats["eventos_nuevos"] += 1
+                    bloques_refrescar.add((blk_nuevo, id_nodo_nuevo))
 
         # Refresco INCREMENTAL de los bloques tocados: se recalcula cada
         # (hora, nodo) desde la tabla fuente, que es la verdad. Nada de DELETE
-        # general --- eso borraría 22 días de histórico para reconstruirlo.
-        for blk, id_nodo in sorted(bloques):
+        # general --- eso borraría el histórico para reconstruirlo.
+        for blk, id_nodo in sorted(bloques_refrescar):
             if dry_run:
-                # En seco la tabla fuente no tiene los eventos nuevos, así que
-                # contar desde ella daría 0. Se informa lo que SE REFRESCARÍA.
                 stats["bloques_refrescados"] += 1
                 continue
-            fila = conn.execute(
-                "SELECT COUNT(*), MAX(mag) FROM tbl_eventos_sismicos_fuente "
-                "WHERE id_nodo = ? AND strftime('%Y-%m-%d %H:00', time_utc) = ?",
-                (id_nodo, blk),
-            ).fetchone()
-            if not fila or not fila[0]:
-                continue
-            if True:
-                conn.execute(
-                    "INSERT INTO tbl_historico_sismico_raw "
-                    "(timestamp_blk, id_nodo, sismo_count, sismo_max_mag) "
-                    "VALUES (?,?,?,?) "
-                    "ON CONFLICT(timestamp_blk, id_nodo) DO UPDATE SET "
-                    "sismo_count = excluded.sismo_count, "
-                    "sismo_max_mag = excluded.sismo_max_mag",
-                    (blk, id_nodo, fila[0], fila[1]),
-                )
+            refrescar_bloque(conn, blk, id_nodo)
             stats["bloques_refrescados"] += 1
 
         if not dry_run:
@@ -1839,8 +2101,8 @@ def promover_eventos_vivos(db_path: str, dry_run: bool = False) -> Dict:
     finally:
         conn.close()
     logger.info(
-        "Eventos vivos promovidos: %d nuevos, %d bloques refrescados",
-        stats["eventos_nuevos"], stats["bloques_refrescados"],
+        "Eventos vivos promovidos: %d nuevos, %d actualizados, %d repetidos, %d bloques refrescados",
+        stats["eventos_nuevos"], stats["actualizados"], stats["repetidos"], stats["bloques_refrescados"],
     )
     return stats
 

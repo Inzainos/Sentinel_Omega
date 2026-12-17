@@ -31,6 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # raíz del repo (antes: .../sentinel_omega, no resolvía el paquete)
+from sentinel_omega.core.sismicidad import filtro_validos
 
 DB_PATH = Path(__file__).resolve().parents[1] / "sentinel_omega" / "data" / "SENTINEL_OMEGA_PRO.db"
 
@@ -53,9 +54,9 @@ def get_predictions(conn):
     """Obtiene todas las predicciones vivas con sus zonas."""
     # TBL_JUEZ_AUDITORIA tiene las predicciones con detalles_json que incluye zonas
     rows = conn.execute("""
-        SELECT id, timestamp, bot_name, prediccion, confianza, ventana_h, 
+        SELECT id, timestamp, bot_name, prediccion, confianza, ventana_h,
                detalles_json, fase
-        FROM TBL_JUEZ_AUDITORIA 
+        FROM TBL_JUEZ_AUDITORIA
         WHERE resultado != 'PENDIENTE' AND fase = 'viva'
         ORDER BY timestamp
     """).fetchall()
@@ -68,14 +69,19 @@ def get_historical_events(conn, start_ts, end_ts, mag_threshold):
     # Convertir timestamps a epoch para comparación
     start_str = datetime.fromtimestamp(start_ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     end_str = datetime.fromtimestamp(end_ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-    
-    rows = conn.execute("""
+
+    filtro = filtro_validos(conn)
+    where_clause = f"WHERE mag >= ? AND time_utc BETWEEN ? AND ?"
+    if filtro != "1=1":
+        where_clause += f" AND {filtro}"
+
+    rows = conn.execute(f"""
         SELECT usgs_id, time_utc, lat, lon, mag, depth_km, place
         FROM tbl_eventos_sismicos_fuente
-        WHERE mag >= ? AND time_utc BETWEEN ? AND ?
+        {where_clause}
         ORDER BY time_utc
     """, (mag_threshold, start_str, end_str)).fetchall()
-    
+
     events = []
     for r in rows:
         # Parse time_utc to epoch
@@ -268,13 +274,13 @@ def main():
 
         for juez_id, pred_ts, bot_name, prediccion, confianza, ventana_h, detalles_json, fase in preds:
             zonas = extract_zones(detalles_json)
-            
+
             # Evaluar con estándar Molchan
             matches = eventos_en_ventana(
                 eventos, pred_ts, zonas,
                 ventana_h=args.ventana_h, radio_deg=args.radio_deg
             )
-            
+
             evento_ocurrio = len(matches) > 0
             predijo_evento = str(prediccion).lower() in ALERT_SIGNALS
 
@@ -290,7 +296,7 @@ def main():
             # Métricas adicionales
             max_mag = max((m["magnitude"] for m in matches), default=None)
             n_eventos = len(matches)
-            
+
             # Evento más cercano para descripción
             evento_cercano = ""
             dist_min = None
@@ -304,7 +310,7 @@ def main():
                     dist_min = dist_to_zones(matches[0])
                 else:
                     matches.sort(key=lambda m: -m["magnitude"])
-                
+
                 ev = matches[0]
                 evento_cercano = f"M{ev['magnitude']:.1f} {ev['place'] or 'desconocido'}"
 

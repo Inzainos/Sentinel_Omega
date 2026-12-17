@@ -46,6 +46,7 @@ from typing import Any, Dict, Optional
 import numpy as np
 
 from sentinel_omega.core.errores_sql import falta_esquema
+from sentinel_omega.core.sismicidad import filtro_validos
 logger = logging.getLogger(__name__)
 
 # ── Configuración (espejo de la medición del audit) ──────────────────────────
@@ -366,7 +367,8 @@ def audit_tono_eventos(conn: sqlite3.Connection, desde_epoch: float) -> Dict[str
     desde = _dt.datetime.fromtimestamp(desde_epoch, tz=_dt.timezone.utc)
     filas = conn.execute(
         "SELECT timestamp, magnitude FROM TBL_HISTORICO_SISMICO "
-        "WHERE magnitude >= 4.5 AND timestamp >= ? ORDER BY timestamp",
+        "WHERE magnitude >= 4.5 AND timestamp >= ? "
+        f"AND {filtro_validos(conn, tabla='TBL_HISTORICO_SISMICO')} ORDER BY timestamp",
         (desde_epoch,),
     ).fetchall()
     eventos = []

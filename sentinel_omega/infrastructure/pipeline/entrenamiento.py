@@ -27,6 +27,7 @@ from typing import Dict, List, Optional
 from sentinel_omega.core.errores_sql import falta_esquema
 from sentinel_omega.core.marca_entrenamiento import marca_de_entrenamiento
 from sentinel_omega.core.memoria_aprendida import exige_memoria_vacia
+from sentinel_omega.core.sismicidad import filtro_validos
 from sentinel_omega.core.firmas.signature_engine import (
     FEATURE_KEYS,
     MIN_DIMENSIONES_COMPARABLES,
@@ -1058,11 +1059,12 @@ def calcular_umbral_muro(db_path: str) -> Dict[str, Dict]:
             desde = datetime.fromtimestamp(ciclos[0][0], timezone.utc).strftime(
                 "%Y-%m-%d %H:%M:%S"
             )
+            filtro = filtro_validos(conn)
+            where_clause = f"WHERE mag >= ? AND time_utc >= ?"
+            if filtro != "1=1":
+                where_clause += f" AND {filtro}"
             sismos_raw = conn.execute(
-                "SELECT time_utc, mag FROM tbl_eventos_sismicos_fuente "
-                "WHERE mag >= ? AND time_utc >= ? "
-                "AND (event_type IS NULL OR event_type = 'earthquake') "
-                "ORDER BY time_utc",
+                f"SELECT time_utc, mag FROM tbl_eventos_sismicos_fuente {where_clause} ORDER BY time_utc",
                 (MIN_MAGNITUD_FIRMA, desde),
             ).fetchall()
         else:

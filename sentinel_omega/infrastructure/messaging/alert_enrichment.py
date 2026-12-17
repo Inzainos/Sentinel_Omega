@@ -8,6 +8,8 @@ import time
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, Optional, Tuple
 
+from sentinel_omega.core.sismicidad import filtro_validos
+
 # P2 2026-11-10: caché en memoria de TBL_NODOS_TOPOLOGIA para `nearest_nodo`
 # (antes: un SELECT de tabla completa por cada alerta). La topología cambia
 # a mano y rara vez; TTL 1 h. `clear_nodos_cache()` existe para los tests.
@@ -52,17 +54,17 @@ def _as_float(v) -> Optional[float]:
         return None
 
 
-def format_lag_line(lag_h: Optional[float], lag_max_h: Optional[float] = None, 
+def format_lag_line(lag_h: Optional[float], lag_max_h: Optional[float] = None,
                        primera_vez: Optional[str] = None, frecuencia: Optional[int] = None) -> str:
     """Human lag / anticipation window in Spanish with countdown.
-    
-    If primera_vez is provided, calculates remaining hours (countdown) based on 
+
+    If primera_vez is provided, calculates remaining hours (countdown) based on
     elapsed time since first detection. Shows decreasing remaining hours.
     """
     lh = _as_float(lag_h)
     if lh is None or lh <= 0:
         return ""
-    
+
     # Calculate remaining hours (countdown) if primera_vez is provided
     remaining_h = lh
     countdown_info = ""
@@ -78,22 +80,22 @@ def format_lag_line(lag_h: Optional[float], lag_max_h: Optional[float] = None,
                 countdown_info = f" · cuenta regresiva: ~{remaining_h:.0f} h restantes"
         except Exception:
             pass
-    
+
     # Always show hours, not days
     core = f"~{lh:.0f} h"
     if remaining_h != lh:
         core += f" (restan ~{remaining_h:.0f} h)"
-    
+
     extra = ""
     lm = _as_float(lag_max_h)
     if lm and lm > lh:
         extra = f" (hasta ~{lm:.0f} h)"
-    
+
     # Target date based on remaining hours
     hasta = (datetime.now(timezone.utc) + timedelta(hours=remaining_h)).strftime("%d/%m %H:%M UTC")
-    
+
     freq_info = f" · freq: {frecuencia}" if frecuencia else ""
-    
+
     return f"⏱ <b>Lag típico:</b> {core}{extra}{countdown_info}{freq_info} → vigilar hasta <code>{hasta}</code>"
 
 
@@ -179,13 +181,14 @@ def nearest_nodo(conn: sqlite3.Connection, lat: float, lon: float) -> Optional[D
 
 
 def epicentro_reciente(conn: sqlite3.Connection, hours: float = 72.0) -> Optional[Dict[str, Any]]:
-    """Latest strongest quake in recent window from fuente table."""
+    """Latest strongest quake (M>=4.5, no duplicados) in recent window from fuente table."""
     try:
         row = conn.execute(
-            """
+            f"""
             SELECT time_utc, lat, lon, mag, id_nodo
             FROM tbl_eventos_sismicos_fuente
             WHERE time_utc >= datetime('now', ?)
+              AND mag >= 4.5 AND {filtro_validos(conn)}
             ORDER BY mag DESC, time_utc DESC
             LIMIT 1
             """,

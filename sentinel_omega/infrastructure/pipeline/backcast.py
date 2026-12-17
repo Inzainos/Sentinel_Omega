@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS tbl_historico_sismico_raw (
     timestamp_blk    TEXT NOT NULL,
     id_nodo         INTEGER NOT NULL,
     sismo_count     INTEGER DEFAULT 0,
+    chicos_count    INTEGER,  -- sin DEFAULT 0: NULL = no medido
     sismo_max_mag   REAL DEFAULT 0.0,
     PRIMARY KEY (timestamp_blk, id_nodo)
 );
@@ -785,15 +786,22 @@ def ejecutar_bloque_anual(
                 "%Y-%m-%d %H:%M"
             )
             for _, row in df_sismos.iterrows():
+                mag = float(row["mag"])
+                # Semántica nuevo bloque: grande (>=4.5) → sismo_count, chico (2.5-4.5) → chicos_count, <2.5 se ignora
+                if mag < 2.5:
+                    continue
                 nodo = nodo_mas_cercano(row["latitude"], row["longitude"])
+                es_grande = 1 if mag >= 4.5 else 0
+                es_chico = 1 if 2.5 <= mag < 4.5 else 0
                 cursor.execute(
                     """INSERT INTO tbl_historico_sismico_raw
-                       (timestamp_blk, id_nodo, sismo_count, sismo_max_mag)
-                       VALUES (?, ?, 1, ?)
+                       (timestamp_blk, id_nodo, sismo_count, chicos_count, sismo_max_mag)
+                       VALUES (?, ?, ?, ?, ?)
                        ON CONFLICT(timestamp_blk, id_nodo) DO UPDATE SET
-                       sismo_count = sismo_count + 1,
+                       sismo_count = COALESCE(sismo_count, 0) + excluded.sismo_count,
+                       chicos_count = COALESCE(chicos_count, 0) + excluded.chicos_count,
                        sismo_max_mag = MAX(sismo_max_mag, excluded.sismo_max_mag)""",
-                    (row["timestamp_blk"], nodo["id"], float(row["mag"])),
+                    (row["timestamp_blk"], nodo["id"], es_grande, es_chico, mag),
                 )
 
         if year >= 2014 and not df_btc.empty:

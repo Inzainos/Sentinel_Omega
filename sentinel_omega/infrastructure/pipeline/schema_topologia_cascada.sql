@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS tbl_eventos_sismicos_fuente (
     cdi             REAL,
     felt            INTEGER,
     sig             INTEGER,
-    segmento        TEXT                   -- corteza <70 km, profundo >=70; NULL si no hay depth
+    segmento        TEXT,                  -- corteza <70 km, profundo >=70; NULL si no hay depth
+    duplicado_de    TEXT                   -- usgs_id del evento que lo duplica (gana el recién llegado)
 );
 CREATE INDEX IF NOT EXISTS idx_eventos_sismicos_fuente_time
     ON tbl_eventos_sismicos_fuente(time_utc);

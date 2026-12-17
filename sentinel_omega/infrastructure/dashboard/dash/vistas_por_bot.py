@@ -499,7 +499,7 @@ def construir(query_df: Callable[..., pd.DataFrame]):
                              "AND resultado IN ('FALLO','FALSO_POSITIVO') ORDER BY timestamp DESC LIMIT 60")
         cic = query_df("SELECT timestamp, fantasma FROM TBL_CICLOS WHERE timestamp > ? ORDER BY timestamp",
                        (_ahora_s() - 30 * 86400,))
-        ev = query_df("SELECT timestamp, magnitude, region FROM TBL_HISTORICO_SISMICO WHERE magnitude >= 5.5 AND timestamp > ?",
+        ev = query_df("SELECT timestamp, magnitude, region FROM TBL_HISTORICO_SISMICO WHERE magnitude >= 5.5 AND timestamp > ? AND (duplicado_de IS NULL OR duplicado_de = '')",
                       (_ahora_s() - 30 * 86400,))
         pa = v[(v["bot_name"] == "padre") & (~v["prediccion"].isin(["neutral", "no_signal"]))] if not v.empty else v
         f = go.Figure()
@@ -556,7 +556,9 @@ def construir(query_df: Callable[..., pd.DataFrame]):
                            "ROUND(lift,2) lift, dist_km FROM tbl_enlaces_nodos WHERE (nodo_a=? OR nodo_b=?) "
                            "AND clase IN ('fuerte','debil') ORDER BY lift DESC LIMIT 15", (nid, nid, nid, nid))
             ev = query_df("SELECT datetime(substr(time_utc,1,19)) utc, mag, place FROM tbl_eventos_sismicos_fuente "
-                          "WHERE id_nodo=? AND mag>=4.5 ORDER BY time_utc DESC LIMIT 10", (nid,))
+                          "WHERE id_nodo=? AND mag>=4.5 AND duplicado_de IS NULL "
+                          "AND (event_type IS NULL OR event_type='earthquake') "
+                          "ORDER BY time_utc DESC LIMIT 10", (nid,))
             return html.Div([_tabla(ficha, page=20),
                              html.H5("Hermanos (fuerte/débil)"), _tabla(enl) if not enl.empty else html.P("ninguno"),
                              html.H5("Eventos liberatorios recientes (M≥4.5)"), _tabla(ev) if not ev.empty else html.P("sin eventos")])

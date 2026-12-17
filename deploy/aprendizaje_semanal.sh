@@ -31,6 +31,11 @@ paso() {
     fi
 }
 
+# Reconciliar catálogo con USGS antes de entrenar (T1c, 2026-12-16)
+paso "reconciliar catálogo USGS" "$PY" -m sentinel_omega.infrastructure.pipeline.usgs_catalogo \
+        --reconciliar --dias 45 --db "$DB" \
+    || echo "Reconciliación falló: se avisa y el entrenamiento sigue"
+
 # El Padre se entrena sobre los hijos: si ellos fallan, se queda como estaba.
 paso "hijos en sombra" "$PY" -m sentinel_omega.models.train_onnx_from_db \
         --db-path "$DB" --sombra \

@@ -17,6 +17,11 @@ import numpy as np
 # (antes: sys.argv[1] sin comprobar -> IndexError) y --output a archivo
 # (antes: solo stdout, el resultado se evaporaba).
 
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # raíz del repo
+from sentinel_omega.core.sismicidad import filtro_validos
+
 VENTANA_H = 168
 MAG_MIN = 5.5
 SEMILLA = 53
@@ -116,8 +121,12 @@ def main():
     valid = {k: ~np.isnan(v) for k, v in vars_clima.items()}
 
     # Sismos
+    filtro = filtro_validos(c)
+    where_clause = f"WHERE mag >= ?"
+    if filtro != "1=1":
+        where_clause += f" AND {filtro}"
     sismos = c.execute(
-        f"SELECT time_utc, mag FROM {TABLA_SISMOS} WHERE mag >= ? ORDER BY time_utc",
+        f"SELECT time_utc, mag FROM {TABLA_SISMOS} {where_clause} ORDER BY time_utc",
         (MAG_MIN,)).fetchall()
     sismos_dt = np.array([dt.datetime.strptime(r[0][:19], "%Y-%m-%d %H:%M:%S") for r in sismos], dtype='datetime64[s]')
     sismos_mag = np.array([r[1] for r in sismos])

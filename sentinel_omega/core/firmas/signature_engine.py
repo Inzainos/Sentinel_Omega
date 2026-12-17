@@ -347,11 +347,17 @@ def _sismos_de_ventana(conn, ts_evento: str, id_nodo: int) -> Dict[str, float]:
     if not all(_tiene_columna(conn, "tbl_eventos_sismicos_fuente", c)
                for c in _COLS_SISMOS_VENTANA):
         return {}
+    # Los que no son sismo se cuentan aparte, así que aquí solo se quitan los
+    # repetidos: `filtro_validos` quitaría también los otros tipos.
+    sin_repetidos = (
+        "AND duplicado_de IS NULL "
+        if _tiene_columna(conn, "tbl_eventos_sismicos_fuente", "duplicado_de")
+        else "")
     filas = conn.execute(
         "SELECT depth_km, segmento, mag_type, event_type, tsunami, "
         "alert, mmi, cdi, felt, sig "
         "FROM tbl_eventos_sismicos_fuente "
-        "WHERE id_nodo = ? AND time_utc < ? "
+        "WHERE id_nodo = ? AND time_utc < ? " + sin_repetidos +
         "AND time_utc >= datetime(?, ?)",
         (id_nodo, ts_evento, ts_evento, "-%d hours" % VENTANA_HORAS),
     ).fetchall()

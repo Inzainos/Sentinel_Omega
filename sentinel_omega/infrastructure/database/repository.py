@@ -285,16 +285,35 @@ class SentinelRepository:
         lat: float,
         lon: float,
         magnitude: float,
-        depth_km: float = 0.0,
-        mag_type: str = "",
-        region: str = "",
+        depth_km: Optional[float] = None,
+        mag_type: Optional[str] = None,
+        region: Optional[str] = None,
         source: str = "USGS",
     ) -> None:
+        # depth_km, mag_type, region: None = no medido (NULL), no 0 ni ""
         self._execute(
-            """INSERT OR IGNORE INTO TBL_HISTORICO_SISMICO
+            """INSERT INTO TBL_HISTORICO_SISMICO
             (event_id, timestamp, lat, lon, depth_km, magnitude,
              mag_type, region, source)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(event_id) DO UPDATE SET
+                timestamp = COALESCE(excluded.timestamp, timestamp),
+                lat = COALESCE(excluded.lat, lat),
+                lon = COALESCE(excluded.lon, lon),
+                depth_km = COALESCE(excluded.depth_km, depth_km),
+                magnitude = COALESCE(excluded.magnitude, magnitude),
+                mag_type = COALESCE(excluded.mag_type, mag_type),
+                region = COALESCE(excluded.region, region),
+                source = COALESCE(excluded.source, source)
+            WHERE
+                (excluded.timestamp IS NOT NULL AND excluded.timestamp IS NOT timestamp)
+                OR (excluded.lat IS NOT NULL AND excluded.lat IS NOT lat)
+                OR (excluded.lon IS NOT NULL AND excluded.lon IS NOT lon)
+                OR (excluded.depth_km IS NOT NULL AND excluded.depth_km IS NOT depth_km)
+                OR (excluded.magnitude IS NOT NULL AND excluded.magnitude IS NOT magnitude)
+                OR (excluded.mag_type IS NOT NULL AND excluded.mag_type IS NOT mag_type)
+                OR (excluded.region IS NOT NULL AND excluded.region IS NOT region)
+                OR (excluded.source IS NOT NULL AND excluded.source IS NOT source)""",
             (event_id, timestamp, lat, lon, depth_km, magnitude,
              mag_type, region, source),
         )
@@ -305,16 +324,36 @@ class SentinelRepository:
         # insert_frp_detecciones). total_changes cuenta también los
         # cambios sin commitear, así que el delta es exacto dentro y
         # fuera de defer_commit().
+        # ON CONFLICT DO UPDATE con COALESCE y WHERE solo cambia si hay diferencia real.
         antes = self._conn.total_changes
         self._executemany(
-            """INSERT OR IGNORE INTO TBL_HISTORICO_SISMICO
+            """INSERT INTO TBL_HISTORICO_SISMICO
             (event_id, timestamp, lat, lon, depth_km, magnitude,
              mag_type, region, source)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(event_id) DO UPDATE SET
+                timestamp = COALESCE(excluded.timestamp, timestamp),
+                lat = COALESCE(excluded.lat, lat),
+                lon = COALESCE(excluded.lon, lon),
+                depth_km = COALESCE(excluded.depth_km, depth_km),
+                magnitude = COALESCE(excluded.magnitude, magnitude),
+                mag_type = COALESCE(excluded.mag_type, mag_type),
+                region = COALESCE(excluded.region, region),
+                source = COALESCE(excluded.source, source)
+            WHERE
+                (excluded.timestamp IS NOT NULL AND excluded.timestamp IS NOT timestamp)
+                OR (excluded.lat IS NOT NULL AND excluded.lat IS NOT lat)
+                OR (excluded.lon IS NOT NULL AND excluded.lon IS NOT lon)
+                OR (excluded.depth_km IS NOT NULL AND excluded.depth_km IS NOT depth_km)
+                OR (excluded.magnitude IS NOT NULL AND excluded.magnitude IS NOT magnitude)
+                OR (excluded.mag_type IS NOT NULL AND excluded.mag_type IS NOT mag_type)
+                OR (excluded.region IS NOT NULL AND excluded.region IS NOT region)
+                OR (excluded.source IS NOT NULL AND excluded.source IS NOT source)""",
             [
                 (s["event_id"], s["timestamp"], s["lat"], s["lon"],
-                 s.get("depth_km", 0.0), s["magnitude"],
-                 s.get("mag_type", ""), s.get("region", ""),
+                 s.get("depth_km"), s["magnitude"],
+                 s.get("mag_type") if s.get("mag_type") and str(s.get("mag_type")).strip() != "" else None,
+                 s.get("region") if s.get("region") and str(s.get("region")).strip() != "" else None,
                  s.get("source", "USGS"))
                 for s in sismos
             ],
@@ -327,24 +366,26 @@ class SentinelRepository:
         limit: int = 1000,
         region: Optional[str] = None,
     ) -> List[Dict]:
+        # Excluir duplicado_de IS NOT NULL (repetidos/retirados)
+        where_base = "WHERE magnitude >= ? AND (duplicado_de IS NULL OR duplicado_de = '')"
         if region:
             rows = self._execute(
-                """SELECT * FROM TBL_HISTORICO_SISMICO
-                WHERE magnitude >= ? AND region LIKE ?
+                f"""SELECT * FROM TBL_HISTORICO_SISMICO
+                {where_base} AND region LIKE ?
                 ORDER BY timestamp DESC LIMIT ?""",
                 (min_magnitude, f"%{region}%", limit),
             ).fetchall()
         else:
             rows = self._execute(
-                """SELECT * FROM TBL_HISTORICO_SISMICO
-                WHERE magnitude >= ? ORDER BY timestamp DESC LIMIT ?""",
+                f"""SELECT * FROM TBL_HISTORICO_SISMICO
+                {where_base} ORDER BY timestamp DESC LIMIT ?""",
                 (min_magnitude, limit),
             ).fetchall()
         return [dict(zip(self._col_names("TBL_HISTORICO_SISMICO"), r)) for r in rows]
 
     def count_sismos(self, min_magnitude: float = 0.0) -> int:
         return self._execute(
-            "SELECT COUNT(*) FROM TBL_HISTORICO_SISMICO WHERE magnitude >= ?",
+            "SELECT COUNT(*) FROM TBL_HISTORICO_SISMICO WHERE magnitude >= ? AND (duplicado_de IS NULL OR duplicado_de = '')",
             (min_magnitude,),
         ).fetchone()[0]
 
@@ -555,6 +596,7 @@ class SentinelRepository:
             """SELECT CAST(magnitude * 2 AS INT) / 2.0 AS mag_bin,
                       COUNT(*) as cnt
                FROM TBL_HISTORICO_SISMICO
+               WHERE (duplicado_de IS NULL OR duplicado_de = '')
                GROUP BY mag_bin ORDER BY mag_bin"""
         ).fetchall()
         return [{"magnitude": r[0], "count": r[1]} for r in rows]
@@ -565,6 +607,7 @@ class SentinelRepository:
                       MAX(magnitude) as max_mag
                FROM TBL_HISTORICO_SISMICO
                WHERE magnitude >= ? AND region != ''
+               AND (duplicado_de IS NULL OR duplicado_de = '')
                GROUP BY region ORDER BY cnt DESC LIMIT ?""",
             (min_magnitude, limit),
         ).fetchall()
@@ -582,6 +625,7 @@ class SentinelRepository:
             """SELECT depth_km, magnitude, lat, lon, region
                FROM TBL_HISTORICO_SISMICO
                WHERE magnitude >= ?
+               AND (duplicado_de IS NULL OR duplicado_de = '')
                ORDER BY timestamp DESC LIMIT ?""",
             (min_magnitude, limit),
         ).fetchall()
