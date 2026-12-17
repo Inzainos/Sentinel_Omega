@@ -82,12 +82,16 @@ def test_beta2_con_puros_chicos_no_hace_match():
 @patch("sentinel_omega.core.firmas.signature_engine.extraer_features_ventana")
 def test_el_padre_reporta_la_vispera_grande_aunque_haya_20_chicas_identicas(mock):
     bc._CONSULTA_CACHE.clear()
+    """Una víspera chica idéntica y 24 figuras chicas más parecidas que la grande."""
     otra = {**FEAT_A, "bz_mean": -8.0}
-    eventos = [(f"2020-01-{d:02d} 00:00", d, 3.1) for d in range(1, 25)]
+    figura = {30: otra, 1: FEAT_A}
+    figura.update({d: {**FEAT_A, f"x{d}": 1.0} for d in range(2, 26)})
+    eventos = [(f"2020-01-{d:02d} 00:00", d, 3.1) for d in range(1, 26)]
     eventos.append(("2020-02-01 00:00", 30, 6.2))
-    mock.side_effect = lambda conn, ts, nodo: dict(otra if nodo == 30 else FEAT_A)
+    mock.side_effect = lambda conn, ts, nodo: dict(figura[nodo])
     conn = _conn_minima(eventos)
     bc.construir_biblioteca(conn)
     ev = bc.cimatica_evidencia(conn, dict(FEAT_A))
     assert ev["mejor_clase"] == "SISMO_M6" and not ev["match_exacto"]
+    assert [t["clase"] for t in ev["top"]] == ["SISMO_M6"]
     assert ev["identifica_chico"] == {"clase": "SISMO_M3_obs", "sim": 1.0}
