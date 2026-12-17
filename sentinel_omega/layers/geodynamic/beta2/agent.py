@@ -221,6 +221,20 @@ class Beta2Agent(BaseAgent):
             return base
         if sims.size == 0:
             return base
+        # Cuenta lo del mínimo de los bots para arriba; lo de abajo solo se
+        # identifica (`identifica_chico`), sin volverse el match (2026-12-17).
+        from sentinel_omega.infrastructure.pipeline.entrenamiento import es_prioridad
+        prioridad = np.array([es_prioridad((p or {}).get("event_class"))
+                              for p in pats])
+        chicos = np.where(prioridad, -np.inf, sims)
+        if chicos.size and np.max(chicos) >= self.SIMILARITY_THRESHOLD:
+            j = int(np.argmax(chicos))
+            base["identifica_chico"] = {
+                "event_class": (pats[j] or {}).get("event_class"),
+                "similarity": round(float(sims[j]), 4)}
+        sims = np.where(prioridad, sims, -np.inf)
+        if not np.isfinite(sims).any():
+            return base
         i = int(np.argmax(sims))
         mejor = float(sims[i])
         base["similarity"] = round(mejor, 4)

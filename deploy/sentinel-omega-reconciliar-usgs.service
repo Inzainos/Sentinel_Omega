@@ -1,0 +1,14 @@
+[Unit]
+Description=Sentinel Omega — corrige los sismos de los últimos 7 días contra el catálogo USGS
+
+[Service]
+Type=oneshot
+# El Capitán, 2026-12-17: dos cortes al día (mediodía y medianoche). Corrige
+# magnitudes, sustituye preliminares y retira avisos falsos. El repaso de 45
+# días sigue en el aprendizaje semanal, para las revisiones tardías.
+WorkingDirectory=/home/deamon/Sentinel_Omega
+ExecStart=/home/deamon/.venv_unified/bin/python -m sentinel_omega.infrastructure.pipeline.usgs_catalogo --reconciliar --dias 7 --db /home/deamon/Sentinel_Omega/sentinel_omega/data/SENTINEL_OMEGA_PRO.db
+TimeoutStartSec=20min
+Nice=10
+MemoryHigh=1G
+MemoryMax=2G

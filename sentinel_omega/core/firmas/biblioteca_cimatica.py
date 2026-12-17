@@ -404,7 +404,12 @@ def _scan_biblioteca(conn: sqlite3.Connection, clave_figura: str) -> List[Dict[s
     encontrados.sort(
         key=lambda x: (x["similarity"], x["n_eventos"]), reverse=True
     )
-    encontrados = encontrados[:20]
+    # Las 20 mejores del mínimo de los bots para arriba y la mejor de abajo:
+    # sin esto, 20 vísperas de sismos chicos tapaban a las que importan.
+    from sentinel_omega.infrastructure.pipeline.entrenamiento import es_prioridad
+    prio = [e for e in encontrados if es_prioridad(e["event_class"])][:20]
+    chico = [e for e in encontrados if not es_prioridad(e["event_class"])][:1]
+    encontrados = prio + chico
     _CONSULTA_CACHE[cache_key] = encontrados
     if len(_CONSULTA_CACHE) > 8:
         _CONSULTA_CACHE.pop(next(iter(_CONSULTA_CACHE)))
@@ -429,7 +434,12 @@ def cimatica_evidencia(
         return {"presente": True, "match_exacto": False, "mejor_sim": 0.0,
                 "top": [], "calibracion": CALIBRACION_EVIDENCIA,
                 "resumen": "sin clave de telemetría"}
-    similares = _scan_biblioteca(conn, clave)
+    from sentinel_omega.infrastructure.pipeline.entrenamiento import es_prioridad
+    todos = _scan_biblioteca(conn, clave)
+    # Lo de abajo del mínimo de los bots se identifica, pero no es la víspera
+    # que se reporta (el Capitán, 2026-12-17).
+    chico = next((s for s in todos if not es_prioridad(s["event_class"])), None)
+    similares = [s for s in todos if es_prioridad(s["event_class"])]
     if not similares:
         return {"presente": True, "match_exacto": False, "mejor_sim": 0.0,
                 "top": [], "calibracion": CALIBRACION_EVIDENCIA,
@@ -463,6 +473,8 @@ def cimatica_evidencia(
         "top": top,
         "calibracion": CALIBRACION_EVIDENCIA,
         "resumen": resumen,
+        "identifica_chico": ({"clase": chico["event_class"],
+                              "sim": chico["similarity"]} if chico else None),
     }
 
 

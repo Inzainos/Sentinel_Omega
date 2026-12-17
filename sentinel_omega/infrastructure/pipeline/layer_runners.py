@@ -193,7 +193,9 @@ def cargar_patrones_cimatica(conn, limite: int = 10000) -> List[Dict]:
     """Lee el catalogo de patrones cimaticos (item 23, solo lectura).
 
     Devuelve los patrones con frecuencia>=3 de
-    ``tbl_cimatica_patrones`` ordenados por frecuencia DESC: 6.662
+    ``tbl_cimatica_patrones``, primero los del mínimo de los bots para arriba
+    (los `*_obs` solo llenan lo que sobre del límite) y luego por frecuencia
+    DESC: 6.662
     filas en vivo (2026-11-13), 7,13 MB de telemetria, ~0,1 s por
     ciclo con la DB caliente (medido en copia: frio 3,94 s, tibio
     3,58/1,78 s, caliente 0,08 s). El umbral frecuencia>=3 es el
@@ -213,7 +215,8 @@ def cargar_patrones_cimatica(conn, limite: int = 10000) -> List[Dict]:
         cur = conn.execute(
             "SELECT patron_id, event_class, frecuencia, telemetria_json "
             "FROM tbl_cimatica_patrones WHERE frecuencia >= 3 "
-            "ORDER BY frecuencia DESC LIMIT ?",
+            "ORDER BY (COALESCE(event_class, '') LIKE '%\\_obs' ESCAPE '\\'), "
+            "frecuencia DESC LIMIT ?",
             (int(limite),),
         )
         filas = cur.fetchall()

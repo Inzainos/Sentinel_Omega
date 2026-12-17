@@ -481,6 +481,26 @@ def _event_class(mag: float) -> str:
     return "SISMO_M2_obs"      # 2.0–2.99: observado, no exigible
 
 
+# Orden de lo que la cimática PRIORIZA (el Capitán, 2026-12-17): del mínimo de
+# los bots (M4.5, MIN_MAGNITUD_APRENDER) hacia arriba. Lo de abajo (`*_obs`) se
+# conoce y se identifica, pero no cuenta como víspera de lo que importa.
+_RANGO_SISMO = ("SISMO_M4", "SISMO_M5_low", "SISMO_M5", "SISMO_M6", "SISMO_M7")
+
+
+def es_prioridad(clase: Optional[str]) -> bool:
+    """¿Es una clase del mínimo de los bots para arriba (o no sísmica)?"""
+    return bool(clase) and not str(clase).endswith("_obs")
+
+
+def rango_clase(clase: Optional[str]) -> int:
+    """0 sin clase; 1 debajo del mínimo; 2+ prioridad, más alto si es mayor."""
+    if not clase:
+        return 0
+    if not es_prioridad(clase):
+        return 1
+    return 2 + (_RANGO_SISMO.index(clase) if clase in _RANGO_SISMO else 0)
+
+
 def _event_class_volcanico(vei: float) -> str:
     """Volcanic event class by VEI (Volcanic Explosivity Index)."""
     if vei >= 5.0:
