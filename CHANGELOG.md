@@ -1,5 +1,24 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-17 — Cimática: índices sobre clave_h, la base baja de 9.98 a 7.03 GB
+
+- La clave de cada patrón (~911 caracteres) se guardaba en la tabla y otra vez entera en
+  los índices únicos: 1.8 GB en `tbl_cimatica_patrones` y 1.0 GB en la biblioteca.
+- Ahora la unicidad va sobre `clave_h` (número de 64 bits, `cimatica.clave_hash`). La
+  búsqueda de patrones compara además la clave completa: una colisión no suma al patrón
+  ajeno y su alta la rechaza el índice a la vista. El upsert de la biblioteca solo ve el
+  número (probabilidad de juntar dos figuras ~4e-9).
+- `schema.py` (parche en carga) y `_ensure_tabla` crean el formato nuevo; una base vieja
+  falla a la vista con el nombre del script: `deploy/migrar_cimatica_clave_h.py`.
+- Migración en producción 17:54–18:05: Sentinel y su watchdog detenidos, respaldo
+  verificado (`respaldos-rebuild/SENTINEL_OMEGA_PRO_20261217_174916_antes_clave_h.db`,
+  quick_check ok, conteos iguales). 720,052 patrones y 379,951 figuras migrados, mismos
+  conteos y mismo contador de patron_id (8004990), clave_h verificada fila por fila, la
+  búsqueda usa `idx_cimatica_clave_h`, VACUUM, quick_check ok. Base 9.98 -> 7.03 GB.
+  Levantados a las 18:05; ciclo completo sin errores y patrones viejos encontrados.
+- Suite completa sobre copia congelada: 2,115 pruebas, solo las 2 de alfa2 que piden la
+  base real. Pruebas nuevas `test_cimatica_clave_h.py` validadas por mutación.
+
 ## [Unreleased] - 2026-12-17 — Cuatro pendientes medidos: beta2, Padre, alfa2, Schumann, y la biblioteca cimática
 
 - **Biblioteca cimática (arreglado):** `_scan_biblioteca` hacía `fetchall()` de 379,951 filas
