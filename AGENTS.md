@@ -261,7 +261,7 @@ canónica bajo `data/`.
 # Tests — desde la raíz del repo (/home/deamon/Sentinel_Omega) con el venv
 # del repo (NO es el de las units; las units usan .venv_unified).
 cd /home/deamon/Sentinel_Omega && .venv/bin/python -m pytest sentinel_omega/tests/ -q
-# Conteo y resultado REALES (2026-12-22): 2,218 pruebas en la suite completa
+# Conteo y resultado REALES (2026-12-22, tarde): 2,222 pruebas en la suite completa
 # sobre copia congelada; solo fallan las 2 de alfa2 de test_pipeline.py, que
 # piden la base real (pasan en producción). Antes: `estado/BITACORA_2026-11-13.md`. Las cifras
 # anteriores ("1.309 tests; 2 fallan") eran del 2026-10-11 y no se habían

@@ -1,5 +1,45 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-22 (tarde) — SPA: Principal ya no truena con el muro, y vite 6.4.6
+
+Rama local `local/deps-vite-1222` (worktree `wt_deamonx/sentinel-deps-vite`), sin subir y sin
+desplegar: el `dist/` de producción no se tocó.
+
+- **Principal tronaba entera en producción** con «Cannot read properties of undefined (reading
+  'Geofísico')». Se vio en Chromium headless (`--dump-dom`) sobre el `dist/` de producción
+  (`index-qq5f2y8I.js`, el mismo hash al recompilar con vite 5). Causa: desde `218c065`
+  (2026-11-12) Principal le pasaba a `MuroChart` las filas de `/api/ciclos`, que traen
+  `muro_walls_active` pero no el objeto `walls` que la gráfica lee. Mientras la SPA no llegaba
+  al API la lista venía vacía («Sin datos del Muro») y no se veía; el reenvío de `/api` de hoy
+  trajo los datos y lo destapó. Las otras 11 pestañas no fallaban.
+  - Arreglo: el muro sale de `/api/muro` (`TBL_MURO_EVENTOS`) con `lib/muro.ts`
+    (`muroDesdeApi`, función pura): los 4 frentes que votan, el tiempo en ms, el total es
+    `walls_active` del muro (no la suma de barras: antes del 2026-11-12 contaba el financiero) y
+    un frente sin dato se omite, no se pone en 0.
+  - Verificado de punta a punta en un puerto de prueba (5198, `spa_server` del worktree con el
+    `dist/` nuevo, API vivo en solo lectura): Principal pinta, 44 barras del muro con los 4
+    frentes, asertividad global 68.0 %, bot mudo 80.5 %, ganancia 0.84x, 0 errores en las 6
+    pestañas revisadas.
+  - Pruebas: `test_spa_muro_principal.py` (4). Transpila `muro.ts` con el `esbuild` de la SPA y
+    lo corre con Node (el Node de Debian viene sin TypeScript nativo; requiere el
+    `node_modules` de la SPA). 5 mutaciones, las 5 caen (una sobrevivía —total = suma de
+    barras— y se añadió el ciclo con el financiero).
+- **`.gitignore` de la SPA:** la regla `lib/` de la plantilla de Python tapaba `src/lib/`
+  (`api.ts` y `utils.ts` habían entrado forzados); `muro.ts` se habría quedado fuera de git sin
+  aviso. Se añade `!src/lib/`. Hoy no hay otro archivo de `src/` ignorado.
+- **vite 5.4.21 → 6.4.6.** Las 12 alertas de Dependabot (2 críticas) son de `main`; en esta rama
+  `esbuild` (0.25.12) y `source-map-js` (1.2.2) ya estaban corregidos y solo quedaba vite (el
+  esbuild 0.21.5 anidado bajo vite 5 también se va). 6.4.6 es la mínima corregida y aguanta el
+  `@vitejs/plugin-react` 4.7 actual; Dependabot proponía saltar a la 8. Las 12 pestañas pintan
+  igual con vite 5 y con vite 6 (texto idéntico salvo números vivos). Las alertas de GitHub no
+  se cierran hasta que esto llegue a `main` (decisión del Capitán).
+- **Pendiente, no tocado:** `npm audit` marca 20 más que GitHub aún no lista (`react-router`
+  alta y `uuid` moderada van en el código de la SPA; `cross-spawn` crítica, `ws`, `glob`,
+  `minimatch`… solo en eslint/storybook). El eje de tiempo del Fantasma en Principal se arma con
+  `performance.now()`, no con la hora del ciclo: todas sus etiquetas dicen la misma hora.
+- Suite completa en copia congelada: 2,222 pruebas (2,218 + 4); solo fallan las 2 de alfa2 que
+  piden la base real.
+
 ## [Unreleased] - 2026-12-22 — Historial reescrito para poder subir la rama (GO del Capitán)
 
 - GitHub rechazó subir `local/drift-2026-11-12`. El commit «Initial state for H-CL

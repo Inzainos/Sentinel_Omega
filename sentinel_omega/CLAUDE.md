@@ -160,7 +160,9 @@ con el código nuevo). Estudio completo: `docs/ESTUDIO_SATURA_H06_2026-11-26.md`
 > de «Dashboard tabs» de más abajo es la del Streamlit viejo. Medido contra
 > los servicios el 2026-12-22.
 
-- Dev: Vite 6.4.3, proxy `/api`→8787. Build: 76 módulos → `dist/`.
+- Dev: Vite 6.4.6 (antes 5.4.21, vulnerable; decía «6.4.3» sin serlo — corregido el
+  2026-12-22), proxy `/api`→8787. Build: 1,092 módulos → `dist/`. El muro de Principal
+  sale de `/api/muro` vía `lib/muro.ts`, no de `/api/ciclos` (no traen los frentes).
 - **La SPA muestra la vara canónica** (`vara_*` de `/api/bots`, 2026-12-22), no
   `asertividad_viva_individual/_global` (contadores de TBL_PESOS_BOTS sin falsas alarmas).
   Compilar: `npm ci --legacy-peer-deps && npm run build`. `spa_server.py` (5173, solo
@@ -275,7 +277,7 @@ debe hacer esa contradicción imposible de ignorar.
 # uses (`/home/deamon/Sentinel_Omega/.venv`; el `.venv` huérfano sin
 # eodag/pytrends quedó borrado el 2026-11-06):
 cd /home/deamon/Sentinel_Omega && .venv/bin/python -m pytest sentinel_omega/tests/ -q
-# CONTEO REAL 2026-12-22: 2,218 pruebas; en copia congelada solo fallan las 2
+# CONTEO REAL 2026-12-22 (tarde): 2,222 pruebas; en copia congelada solo fallan las 2
 # de alfa2 en test_pipeline.py (piden la base real). Historia del conteo:
 # reemplazado 2026-11-13 por el resultado medido de la suite
 # completa (ver `estado/BITACORA_2026-11-13.md`): antes decía "1.309 tests, 2

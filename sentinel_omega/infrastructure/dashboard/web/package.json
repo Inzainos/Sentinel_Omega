@@ -47,7 +47,7 @@
     "tailwindcss": "^3.4.0",
     "typescript": "^5.2.2",
     "typescript-eslint": "^8.72.1",
-    "vite": "^5.0.10"
+    "vite": "^6.4.6"
   },
   "allowScripts": {
     "puppeteer@25.16.0": true

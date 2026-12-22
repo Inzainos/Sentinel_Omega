@@ -8,6 +8,7 @@ import { DataTable } from "@/components/DataTable"
 import { FantasmaChart, MuroChart, CimaticaLive } from "@/components/charts"
 import { Map2D } from "@/components/maps/Map2D"
 import { fmtNum, fmtTs } from "@/lib/utils"
+import { muroDesdeApi, MURO_PAREDES, type MuroFilaApi } from "@/lib/muro"
 
 export function PrincipalTab() {
   const ovF = useCallback(() => api.overview(), [])
@@ -23,6 +24,9 @@ export function PrincipalTab() {
   const precF = useCallback(() => api.precursores(40), [])
   const acF = useCallback(() => api.bots(), [])
   const hmF = useCallback(() => api.heatmaps(), [])
+  // El muro sale de /api/muro (TBL_MURO_EVENTOS), no de /api/ciclos: los
+  // ciclos no traen los frentes y MuroChart tronaba (2026-12-22).
+  const muF = useCallback(() => api.muro(40), [])
 
   const ov = usePoll(ovF, 20000)
   const al = usePoll(alF, 20000)
@@ -37,6 +41,8 @@ export function PrincipalTab() {
   const prec = usePoll(precF, 20000)
   const ac = usePoll(acF, 60000)
   const hm = usePoll(hmF, 60000)
+  const mu = usePoll(muF, 20000)
+  const muroPuntos = useMemo(() => muroDesdeApi((mu.data as MuroFilaApi[] | null) || []), [mu.data])
 
   const acData = ac.data as Record<string, unknown> | undefined
   // Vara canónica (capa ETL, 2026-12-22): aciertos / ventanas juzgadas, con
@@ -185,7 +191,8 @@ export function PrincipalTab() {
         <div className="space-y-4">
           <h4 className="text-sm font-medium">Muro de los {muroTotal} (ultimos 40 ciclos)</h4>
           <MuroChart
-            data={cyc.data || []}
+            data={muroPuntos}
+            wallNames={MURO_PAREDES.map(([nombre]) => nombre)}
             height={160}
             animate
           />
