@@ -1,5 +1,29 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-22 (noche, 2) — SPA: números redondeados y sin ceros de calma inventados
+
+Rama local `local/fantasma-eje-1222` (worktree `wt_deamonx/sentinel-fantasma-eje`).
+
+- **Eje del Fantasma:** el tope era `max(valor, 77.7) × 1.15` = 89.35499999999999 y recharts lo
+  ponía tal cual como última etiqueta. `lib/fantasma.ts` (`dominioFantasma`) lo redondea hacia
+  arriba a la decena: el eje queda 0 / 30 / 60 / 90.
+- **Barrido de hermanos** (Chromium sobre las 12 pestañas, buscando números con 6 o más
+  decimales):
+  - Tarjeta FANTASMA de Principal: `Number(data?.fantasma?.value ?? 0)` daba «6.915844672567268»
+    y un 0 de calma sin dato; ahora `fmtNum` (2 decimales, «—» sin dato).
+  - Tarjeta MURO de Principal: `walls_active ?? 0` pintaba «0 / 4» sin dato; ahora `fmtNum(…, 0)`.
+  - `Sparkline` (el `<title>` de las barras, p. ej. Predicciones «SISMO_M7 · dias:
+    9.181623931623932»): hasta 2 decimales, como ya hacía el pastel del mismo archivo.
+  - Padre+Juez, «Umbral rentable»: `String(0.09090909090909091)` → `fmtNum(…, 3)` = 0.091.
+  - Queda sin tocar `PresentacionTab` (`Number(n ?? 0)` en los conteos por nivel de riesgo: la
+    clave existe solo si el API trae el conteo).
+- Pruebas: 4 casos nuevos en `test_spa_fantasma_principal.py` (10 en total). Mutaciones: 4 del tope
+  del eje y 1 de la tarjeta; todas caen.
+- Verificado en el puerto de prueba 5199 contra el API vivo: 12 pestañas sin errores y sin
+  números largos; FANTASMA 6.91, MURO 1 / 4, eje 0-90, Umbral rentable 0.091, «SISMO_M7 · dias:
+  9.18».
+- Suite completa en copia congelada: 2,232 pruebas (2,228 + 4); solo fallan las 2 de alfa2.
+
 ## [Unreleased] - 2026-12-22 (noche) — Principal con la hora real del Fantasma, la escala del motor y 0 vulnerabilidades en las dependencias de producción de la SPA
 
 Rama local `local/spa-deps-fantasma-1222` (worktree `wt_deamonx/sentinel-spa-fantasma`), unida con

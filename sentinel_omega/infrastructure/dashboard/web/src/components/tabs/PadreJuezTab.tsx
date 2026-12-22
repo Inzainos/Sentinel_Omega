@@ -6,6 +6,7 @@
  */
 import { useCallback } from "react";
 import { api } from "@/lib/api";
+import { fmtNum } from "@/lib/utils";
 import { usePoll } from "@/hooks/usePoll";
 import {
   Panel,
@@ -79,7 +80,7 @@ export function PadreJuezTab() {
           />
           <Metrica
             etiqueta="Umbral rentable"
-            valor={B.umbral_alarma_rentable != null ? String(B.umbral_alarma_rentable) : "—"}
+            valor={B.umbral_alarma_rentable != null ? fmtNum(B.umbral_alarma_rentable, 3) : "—"}
             contexto={B.veredicto_ganancia != null ? `ganancia ${B.veredicto_ganancia}` : undefined}
           />
         </div>

@@ -29,3 +29,11 @@ export function fantasmaDesdeCiclos(filas: CicloFilaApi[]): FantasmaPunto[] {
     .map((f) => ({ timestamp: f.timestamp * 1000, value: f.fantasma as number }))
     .sort((a, b) => a.timestamp - b.timestamp);
 }
+
+// Tope del eje Y: 15 % de aire sobre el mayor entre el dato y el umbral más
+// alto, redondeado hacia arriba a la decena. Sin redondear, 77.7 × 1.15 daba
+// 89.35499999999999 y recharts lo ponía tal cual como última etiqueta.
+export function dominioFantasma(maxValor: number, maxUmbral: number): number {
+  const tope = Math.max(maxValor, maxUmbral) * 1.15;
+  return Math.ceil(tope / 10) * 10;
+}

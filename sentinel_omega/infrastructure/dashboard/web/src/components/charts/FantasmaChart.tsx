@@ -10,6 +10,7 @@ import {
   Legend,
 } from "recharts";
 import { useMemo } from "react";
+import { dominioFantasma } from "@/lib/fantasma";
 
 interface DataPoint {
   timestamp: number;
@@ -52,7 +53,7 @@ export function FantasmaChart({
     if (!data.length) return { data: [] as DataPoint[], domainMax: 10 };
     const maxVal = Math.max(...data.map(d => d.value), 10);
     const maxThreshold = Math.max(...thresholds.map(t => t.value));
-    const domainMax = Math.max(maxVal, maxThreshold) * 1.15;
+    const domainMax = dominioFantasma(maxVal, maxThreshold);
     return { data, domainMax };
   }, [data, thresholds]);
 

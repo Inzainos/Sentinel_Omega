@@ -135,12 +135,12 @@ export function PrincipalTab() {
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6">
         <div className="space-y-3">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-muted">FANTASMA</h4>
-          <div className="text-3xl font-bold text-foreground">{Number(data?.fantasma?.value ?? 0)}</div>
+          <div className="text-3xl font-bold text-foreground">{fmtNum(data?.fantasma?.value)}</div>
           <div className="text-xs text-muted">indice de riesgo cosmico</div>
         </div>
         <div className="space-y-3">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-muted">MURO</h4>
-          <div className="text-3xl font-bold text-foreground">{Number(data?.muro?.walls_active ?? 0)} / {muroTotal}</div>
+          <div className="text-3xl font-bold text-foreground">{fmtNum(data?.muro?.walls_active, 0)} / {muroTotal}</div>
           <div className="text-xs text-muted">{data?.muro?.muro_breach ? "BREACH: 3+ paredes activas" : "sin rotura"}</div>
         </div>
         <KpiCard

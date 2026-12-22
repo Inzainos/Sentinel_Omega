@@ -115,7 +115,7 @@ export function SimpleBars({
                 fill={s.color}
                 rx={1.5}
               >
-                <title>{`${String(d[xKey] ?? i)} · ${s.name}: ${Number.isFinite(v) ? v : "—"}`}</title>
+                <title>{`${String(d[xKey] ?? i)} · ${s.name}: ${Number.isFinite(v) ? v.toLocaleString("es-MX", { maximumFractionDigits: 2 }) : "—"}`}</title>
               </rect>
             );
           }),
