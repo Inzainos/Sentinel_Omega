@@ -9,7 +9,7 @@ que Programación adapta para el enganche en `flush_digest`.
 
 Procedencia de las entradas (P-D7-3, corregido 2026-12-05 — el docstring
 anterior decía "las claves de `_load_snapshot`" para todas, y es falso):
-  - De `ConsensoVigilante._load_snapshot` (clon HEAD 683ebd7): `fantasma`,
+  - De `ConsensoVigilante._load_snapshot` (clon HEAD c8b7443 (antes 683ebd7)): `fantasma`,
     `nivel`, `telemetry` ({bz_nT, kp, schumann_activity}), `muro_n`.
     (`_load_snapshot` también pone `muro_breach`, `ciclo_age_min`,
     `loop_alive` y `precursores`, que la tarjeta no usa.)

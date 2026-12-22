@@ -1,5 +1,18 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-22 — Historial reescrito para poder subir la rama (GO del Capitán)
+
+- GitHub rechazó subir `local/drift-2026-11-12`. El commit «Initial state for H-CL
+  application» (2026-12-03) había metido al historial dos copias de la base de 3.0 y
+  2.3 GB: `data/SENTINEL_OMEGA_PRO.db.vacuum-2026-11-12` y `…-paso26`. Otro commit las
+  borró el 2026-12-15, pero seguían en el historial, y el límite de GitHub es 100 MB.
+- Se reescribieron los 43 commits locales que no estaban en GitHub, quitando SOLO esos dos
+  archivos. El árbol final, los mensajes, los autores y los 5 merges quedaron iguales;
+  cambiaron los hashes. Por ejemplo, `23abde4` → `7737758`, `26bc2c0` → `bb5ff9b` y
+  `a3119e1` → `969e8f7`.
+- La punta vieja se conserva en la rama local `respaldo/drift-antes-reescritura-20261222`
+  y no se sube. Las citas a hashes viejos en la documentación se actualizaron.
+
 ## [Unreleased] - 2026-12-22 — Decisiones del inventario (Capitán): el Juez entero y protegido
 
 Las decisiones, con su evidencia, están en `_trabajo/investigaciones/INVENTARIO-TABLAS-2026-12-22/DECISIONES.md`.
@@ -371,7 +384,7 @@ Las decisiones, con su evidencia, están en `_trabajo/investigaciones/INVENTARIO
 ## [Unreleased] - 2026-12-22 — Auditoría completa: cambios sin aplicar, datos, salidas y documentación
 
 **Cambios sin aplicar (investigados):**
-- **Entran** (`ac27a1b`): las correcciones del 19-20 dic que corrían en vivo sin commit
+- **Entran** (`7eb3989 (antes ac27a1b)`): las correcciones del 19-20 dic que corrían en vivo sin commit
   (timeout por etapa del ciclo tras los 93 reinicios del 18-dic, fuentes de Delta en
   paralelo, Schumann sin el TXT caído primero, redacción global del token, historial de
   alertas, precursor fallido como warning). **Entra con cambios:** el JSON tolerante de

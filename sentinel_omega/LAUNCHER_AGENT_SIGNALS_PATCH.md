@@ -19,7 +19,7 @@ Busca el bloque que registra solo al Padre con `ventana_h=72` y **sustitúyelo**
 ```
 
 ### Qué hace
-- `ventana_h` FIJA de 72 h (`VENTANA_VERIFICACION_H`) desde el 2026-12-16 (`0c39b06`, «calificar a 72 h con un castigo por sismo»). Antes era dinámica (mínimo 2 h, lag de firma / `tbl_lag_anticipacion`, tope 90 días); este documento lo seguía diciendo hasta la auditoría del 2026-12-22.
+- `ventana_h` FIJA de 72 h (`VENTANA_VERIFICACION_H`) desde el 2026-12-16 (`ba7b24f, antes 0c39b06`, «calificar a 72 h con un castigo por sismo»). Antes era dinámica (mínimo 2 h, lag de firma / `tbl_lag_anticipacion`, tope 90 días); este documento lo seguía diciendo hasta la auditoría del 2026-12-22.
 - `registrar_prediccion` para **padre** y para **cada bot** en `geo.agent_signals`
 - El Juez puede castigar/reforzar a todos los que alertaron (no solo Padre)
 
