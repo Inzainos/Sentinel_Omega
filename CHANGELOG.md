@@ -2,8 +2,22 @@
 
 ## [Unreleased] - 2026-12-22 (tarde) — SPA: Principal ya no truena con el muro, y vite 6.4.6
 
-Rama local `local/deps-vite-1222` (worktree `wt_deamonx/sentinel-deps-vite`), sin subir y sin
-desplegar: el `dist/` de producción no se tocó.
+Rama local `local/deps-vite-1222` (worktree `wt_deamonx/sentinel-deps-vite`), unida con
+fast-forward a `local/drift-2026-11-12` y **desplegada el 2026-12-22 a las 16:34 CST con GO del
+Capitán**. Sin subir a GitHub.
+
+- Despliegue: respaldo del `dist/` anterior en `_trabajo/respaldos/spa-dist-antes-muro-20261222`
+  (comparado, idéntico); `npm ci --legacy-peer-deps` y compilado en `dist-nuevo/` (mismo hash
+  que en el worktree, `index-BsXvJP4P.js`), luego cambio de carpeta con `mv`: la SPA nunca se
+  quedó sin archivos. Se conservaron `auditoria_delta.json` (copia suelta; D8 sirve la suya
+  desde `d8/`) y los assets anteriores, para que un `index.html` viejo en caché siga cargando.
+  `spa_server` sirve del disco: sin reinicio de servicios.
+- Verificado en producción (5173, Chromium headless): las 12 pestañas con el compilado nuevo y
+  sin errores; Principal pinta el muro (44 barras, 4 frentes), asertividad 68.0 %, mudo 80.5 %,
+  ganancia 0.84x, muro 1/4. `/api/health` y `/api/muro` responden JSON por el reenvío.
+- Revertir: `mv dist dist-roto && cp -a _trabajo/respaldos/spa-dist-antes-muro-20261222 dist`.
+- Con `!src/lib/` apareció un archivo que el `.gitignore` tapaba: `src/lib/ui.ts`
+  (2026-10-23), sin git y sin quien lo importe. No se tocó.
 
 - **Principal tronaba entera en producción** con «Cannot read properties of undefined (reading
   'Geofísico')». Se vio en Chromium headless (`--dump-dom`) sobre el `dist/` de producción
