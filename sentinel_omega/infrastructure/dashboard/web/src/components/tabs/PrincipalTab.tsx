@@ -9,6 +9,7 @@ import { FantasmaChart, MuroChart, CimaticaLive } from "@/components/charts"
 import { Map2D } from "@/components/maps/Map2D"
 import { fmtNum, fmtTs } from "@/lib/utils"
 import { muroDesdeApi, MURO_PAREDES, type MuroFilaApi } from "@/lib/muro"
+import { fantasmaDesdeCiclos, type CicloFilaApi } from "@/lib/fantasma"
 
 export function PrincipalTab() {
   const ovF = useCallback(() => api.overview(), [])
@@ -93,9 +94,11 @@ export function PrincipalTab() {
     }))
     .filter((p: any) => Number.isFinite(p.lat) && Number.isFinite(p.lon))
 
-  const fantasmaSpark = [...(cyc.data || [])]
-    .reverse()
-    .map((r, i) => ({ i, y: Number(r.fantasma ?? 0) }))
+  // Hora real de cada ciclo; un ciclo sin Fantasma no se pinta como 0 (2026-12-22).
+  const fantasmaSerie = useMemo(
+    () => fantasmaDesdeCiclos((cyc.data as CicloFilaApi[] | null) || []),
+    [cyc.data],
+  )
 
   const geo = ((al.data?.geo_alerts as Record<string, unknown>[]) || []).slice(0, 5)
   const breaches = ((al.data?.muro_breaches as Record<string, unknown>[]) || []).slice(0, 5)
@@ -167,20 +170,17 @@ export function PrincipalTab() {
       </div>
 
       <Caption>
-        LOW &gt;5 calma - MODERATE 5-15 atencion - HIGH 15-30 avisar - CRITICAL &ge;30 protocolo. El Muro se rompe con 3
+        Escala del motor (percentiles 50/90/98 del Fantasma): LOW &lt;11.5 calma - MODERATE 11.5-28.6 atencion -
+        HIGH 28.6-77.7 avisar - CRITICAL &ge;77.7 protocolo. El Muro se rompe con 3
         de {muroTotal} paredes.
       </Caption>
 
       <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
         <div className="space-y-4">
           <h4 className="text-sm font-medium">Fantasma (ultimos 40 ciclos)</h4>
-          {fantasmaSpark.length ? (
+          {fantasmaSerie.length ? (
             <FantasmaChart
-              data={[...(cyc.data || [])].reverse().map((r, i) => ({
-                // Use relative timestamps from base time to avoid impure Date.now() in render
-                timestamp: (performance.now() / 1000) - (40 - i) * 60,
-                value: Number(r.fantasma ?? 0),
-              }))}
+              data={fantasmaSerie}
               height={160}
               animate
             />

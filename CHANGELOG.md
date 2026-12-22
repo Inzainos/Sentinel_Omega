@@ -1,5 +1,41 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-22 (noche) — Principal con la hora real del Fantasma, la escala del motor y 0 vulnerabilidades en las dependencias de producción de la SPA
+
+Rama local `local/spa-deps-fantasma-1222` (worktree `wt_deamonx/sentinel-spa-fantasma`).
+
+- **Eje del Fantasma inventado.** Principal armaba el tiempo con `performance.now()/1000`
+  (segundos desde que cargó la página) y la gráfica lo leía como milisegundos de 1970: todas las
+  etiquetas decían «17:59» (31-dic-1969 en hora de México). Además `Number(r.fantasma ?? 0)`
+  pintaba como calma un ciclo sin Fantasma (regla 7). Nuevo `lib/fantasma.ts`
+  (`fantasmaDesdeCiclos`): hora real del ciclo, orden cronológico, ciclo sin dato omitido. Medido
+  en un puerto de prueba contra el API vivo: el eje va de 13:00 a 16:46 y se ve el hueco real
+  14:50 → 15:36 del reinicio de la máquina.
+- **Escala del Fantasma.** El motor clasifica con `RISK_THRESHOLDS` 11.5/28.6/77.7 (percentiles
+  50/90/98) y la gráfica ya dibujaba esas rayas, pero el texto de Principal decía la escala V32
+  («LOW >5 … CRITICAL ≥30», con el signo al revés), igual que `CLAUDE.md` y el FAQ del tablero.
+  Corregidos los tres.
+- **FAQ del tablero (`ask_faq.py`, lo sirve `/api/ask`):** además de la escala (dos respuestas),
+  el muro decía «de los 5 Eventos» con el financiero (son 4 frentes desde el 2026-11-12), los
+  sismos decían «mide desde 3.3, alerta desde M4.5» (mide desde 2.5, firma desde 5.5, el Padre
+  avisa desde M6) y el Juez definía la asertividad con los contadores de `TBL_PESOS_BOTS` (la
+  vara de hoy: aciertos / ventanas juzgadas, con el bot mudo y la ganancia al lado).
+- **Dependencias de la SPA:** `react-router-dom` 6.30.6 → 7.18.8 (4 avisos: open redirect en
+  `<Link>`/`useNavigate`, ReDoS en `matchPath`, dos de SSR que no aplican; la SPA solo usa
+  `BrowserRouter`, `Routes`, `Route`, `Navigate` y `NavLink`, que no cambian en v7, y React es
+  18.3.1). `cross-spawn` 7.0.6 → 7.1.2 dentro de su rango (entra por `cross-env`, que
+  `@react-three/drei` declara como dependencia; solo Windows, no llega al navegador).
+  `npm audit --omit=dev`: **0**. Quedan 17 solo de desarrollo (eslint, storybook y sus
+  dependencias). Corrección: el reporte anterior ponía `uuid` en el código de la SPA; solo lo usa
+  storybook.
+- Pruebas: `test_spa_fantasma_principal.py` (6), con las cifras tomadas del código
+  (`RISK_THRESHOLDS`, `MIN_MAGNITUD_*`). 10 mutaciones, las 10 caen (una sobrevivía —el «6»
+  suelto del piso de alerta— y se endureció el caso).
+- Verificado en el puerto de prueba 5199: las 12 pestañas sin errores; Principal con la escala
+  del motor, el Fantasma con hora real y el muro con sus 4 frentes. Las respuestas nuevas del FAQ,
+  con `answer_question` de verdad.
+- Suite completa en copia congelada: 2,228 pruebas (2,222 + 6); solo fallan las 2 de alfa2.
+
 ## [Unreleased] - 2026-12-22 (tarde) — SPA: Principal ya no truena con el muro, y vite 6.4.6
 
 Rama local `local/deps-vite-1222` (worktree `wt_deamonx/sentinel-deps-vite`), unida con

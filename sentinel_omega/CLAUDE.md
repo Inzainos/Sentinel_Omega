@@ -125,7 +125,11 @@ con el código nuevo). Estudio completo: `docs/ESTUDIO_SATURA_H06_2026-11-26.md`
   «sin dato» — antes un default benigno (1013 hPa / Kp 0) persistía calma
   falsa en `TBL_PRECURSORES_COSMICOS` (regla 7/8). El valor del índice no
   cambia; la honestidad sí.
-- **Risk levels**: LOW (<5), MODERATE (5-15), HIGH (15-30), CRITICAL (>=30)
+- **Risk levels** (escala del motor, `risk_calculator.RISK_THRESHOLDS`, percentiles 50/90/98
+  del propio Fantasma): LOW (<11.5), MODERATE (11.5-28.6), HIGH (28.6-77.7), CRITICAL (>=77.7).
+  Este archivo, el texto de Principal y el FAQ del tablero (`ask_faq.py`) decían la escala
+  V32 (5/15/30) cuando el motor ya clasificaba con esta; corregido el 2026-12-22. El texto
+  de Telegram usa aparte cortes de legibilidad 6/3 (`consenso_vigilante._nivel_from_fantasma`).
 - **Asymmetric loss**: Miss penalty = 10x, False alarm = 1x
 - **Beta-1 (honesto)**: FFT PLANO del Kp (`kp_spectral_features`) — su única
   ruta de decisión viva (0,02 % de las ventanas históricas, medido el
@@ -277,7 +281,7 @@ debe hacer esa contradicción imposible de ignorar.
 # uses (`/home/deamon/Sentinel_Omega/.venv`; el `.venv` huérfano sin
 # eodag/pytrends quedó borrado el 2026-11-06):
 cd /home/deamon/Sentinel_Omega && .venv/bin/python -m pytest sentinel_omega/tests/ -q
-# CONTEO REAL 2026-12-22 (tarde): 2,222 pruebas; en copia congelada solo fallan las 2
+# CONTEO REAL 2026-12-22 (noche): 2,228 pruebas; en copia congelada solo fallan las 2
 # de alfa2 en test_pipeline.py (piden la base real). Historia del conteo:
 # reemplazado 2026-11-13 por el resultado medido de la suite
 # completa (ver `estado/BITACORA_2026-11-13.md`): antes decía "1.309 tests, 2
