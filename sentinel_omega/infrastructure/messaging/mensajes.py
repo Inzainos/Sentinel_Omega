@@ -152,6 +152,15 @@ def lineas_senales(app: Dict[str, Any], maximo: int = 3) -> List[str]:
     return out
 
 
+def _que_se_juzgo(a: Dict[str, Any]) -> str:
+    """«264 veredictos (33 ventanas × 8 bots)»: el total junta a todos los bots."""
+    n = a["juzgadas"]
+    vb, vp = a.get("bots_juzgados"), a.get("ventanas_padre")
+    if vb and vp:
+        return f"{n} veredictos ({vp} ventanas del Padre, {vb} bots)"
+    return f"{n} veredictos de los bots"
+
+
 def linea_confianza(app: Dict[str, Any]) -> Optional[str]:
     """La ganancia manda; la asertividad nunca va sola."""
     a = app.get("auditoria") or {}
@@ -159,11 +168,11 @@ def linea_confianza(app: Dict[str, Any]) -> Optional[str]:
         return None
     g = a.get("ganancia")
     if g is None:
-        return (f"Confiabilidad sin medir: {a['juzgadas']} predicciones juzgadas, "
+        return (f"Confiabilidad sin medir: {_que_se_juzgo(a)}, "
                 f"{a.get('con_evento')} con evento real.")
     return (f"Confiabilidad: {g:.2f}× contra avisar al azar"
             + (" (no le gana al azar)" if g <= 1 else "")
-            + f", con {a['juzgadas']} predicciones juzgadas.")
+            + f", con {_que_se_juzgo(a)}.")
 
 
 # ── Qué pasó en una ventana ──────────────────────────────────────────────────

@@ -662,6 +662,7 @@ def snapshot_miniapp(conn: sqlite3.Connection) -> Dict[str, Any]:
     ganancia = asertividad = asertividad_muda = None
     juzgadas = con_evento = None
     juzgado_desde = None
+    bots_juzgados = ventanas_padre = None
     try:
         filas = conn.execute(
             "SELECT resultado, COUNT(*) n FROM viva_real "
@@ -689,6 +690,15 @@ def snapshot_miniapp(conn: sqlite3.Connection) -> Dict[str, Any]:
             "SELECT MIN(timestamp) FROM viva_real "
             "WHERE COALESCE(en_vivo,1)=1 AND resultado != 'PENDIENTE'"
         ).fetchone()[0]
+        # `juzgadas` suma los veredictos de TODOS los bots (auditoría
+        # 2026-12-22: 264 = 33 ventanas × 8 bots). Se publica de qué está
+        # hecho para que nadie lo lea como 264 predicciones del sistema.
+        _vb = conn.execute(
+            "SELECT COUNT(DISTINCT bot_name), "
+            "SUM(bot_name='padre') FROM viva_real "
+            "WHERE COALESCE(en_vivo,1)=1 AND resultado != 'PENDIENTE' "
+            "AND verdad != ''").fetchone()
+        bots_juzgados, ventanas_padre = (int(_vb[0] or 0), int(_vb[1] or 0))
     except Exception as exc:  # noqa: BLE001 — la MiniApp sirve lo que haya
         logger.warning("miniapp: auditoría ilegible: %s", exc)
     snap["auditoria"] = {
@@ -697,6 +707,8 @@ def snapshot_miniapp(conn: sqlite3.Connection) -> Dict[str, Any]:
         "asertividad": asertividad,
         "asertividad_muda": asertividad_muda,
         "juzgadas": juzgadas,
+        "bots_juzgados": bots_juzgados,
+        "ventanas_padre": ventanas_padre,
         "con_evento": con_evento,
         "desde": juzgado_desde,
     }

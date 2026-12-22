@@ -23,7 +23,6 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from sentinel_omega.infrastructure.api._redact import sin_credenciales
 from sentinel_omega.infrastructure.database.schema import ESPERA_CANDADO_S
 
 logger = logging.getLogger(__name__)
@@ -44,6 +43,25 @@ def _title(text, char="═"):
     left = pad // 2
     right = pad - left
     return f"{char * (left + 2)}  {text}  {char * (right + 2)}"
+
+
+def _vara(conn, bot):
+    """Vara viva canónica de un bot (`baseline.vara_viva`), o None."""
+    try:
+        from sentinel_omega.core.precursor.baseline import vara_viva
+        return vara_viva(conn, bot)
+    except Exception as e:  # noqa: BLE001 — el reporte sale sin la vara
+        logger.warning("vara viva de %s ilegible: %s", bot, e)
+        return None
+
+
+def _vara_texto(conn, bot):
+    v = _vara(conn, bot)
+    if v is None:
+        return "Vara viva:       sin veredictos resueltos aún"
+    g = "—" if v.ganancia is None else f"{v.ganancia:.2f}×"
+    return (f"Vara viva:       asertividad {v.asertividad*100:.1f}% · bot mudo "
+            f"{v.asertividad_muda*100:.1f}% · ganancia {g} ({v.ventanas} ventanas)")
 
 
 def _section(text):
@@ -145,7 +163,7 @@ def _bloque_juez_bot(conn, bot_name: str, lines: list) -> dict:
         conn,
         "SELECT resultado, COUNT(*) as n, COALESCE(SUM(severidad),0) as sev "
         "FROM viva_real WHERE bot_name=? AND resultado != 'PENDIENTE' "
-        "GROUP BY resultado",
+        "AND COALESCE(en_vivo,1)=1 GROUP BY resultado",
         (bot_name,)
     )
     juez_dict = {r["resultado"]: {"n": r["n"], "sev": r["sev"]} for r in padre_juez}
@@ -160,6 +178,8 @@ def _bloque_juez_bot(conn, bot_name: str, lines: list) -> dict:
     lines.append(f"  Fallos:          {fallos:>6}   (severidad total: {sev_total:.1f})")
     lines.append(f"  Falsos positivos:{fps:>6}")
     lines.append(f"  Asertividad:     {_pct_bar(asert, 30)}")
+    # Nunca sola (auditoría 2026-12-22): junto al bot mudo y a la ganancia.
+    lines.append(f"  {_vara_texto(conn, bot_name)}")
 
     recientes = _safe_query(
         conn,
@@ -405,7 +425,7 @@ def reporte_general(db_path: str) -> Dict:
     juez_rows = _safe_query(
         conn,
         "SELECT bot_name, resultado, COUNT(*) as n, COALESCE(SUM(severidad),0) as sev "
-        "FROM viva_real WHERE resultado != 'PENDIENTE' "
+        "FROM viva_real WHERE resultado != 'PENDIENTE' AND COALESCE(en_vivo,1)=1 "
         "GROUP BY bot_name, resultado ORDER BY bot_name, resultado"
     )
     juez_pivot: Dict[str, Dict] = {}
@@ -420,9 +440,15 @@ def reporte_general(db_path: str) -> Dict:
         d = juez_pivot.get(b, {"ACIERTO": 0, "FALLO": 0, "FALSO_POSITIVO": 0, "sev": 0.0})
         total = d["ACIERTO"] + d["FALLO"] + d["FALSO_POSITIVO"]
         asert = d["ACIERTO"] / max(1, total)
+        v = _vara(conn, b)
         j_rows.append([b, d["ACIERTO"], d["FALLO"], d["FALSO_POSITIVO"],
-                       f"{asert*100:.1f}%", f"{d['sev']:.1f}", _pct_bar(asert, 20)])
-    lines.append(_tabla(["Bot", "Aciertos", "Fallos", "FP", "Asertividad", "Severidad", "Barra"], j_rows))
+                       f"{asert*100:.1f}%",
+                       "—" if v is None else f"{v.asertividad_muda*100:.1f}%",
+                       "—" if v is None or v.ganancia is None else f"{v.ganancia:.2f}×",
+                       f"{d['sev']:.1f}"])
+    lines.append(_tabla(["Bot", "Aciertos", "Fallos", "FP", "Asertividad",
+                         "Bot mudo", "Ganancia", "Severidad"], j_rows))
+    lines.append("  Ganancia de Molchan >1 = habilidad; ≤1 = no supera a callar.")
     data["juez"] = juez_pivot
 
     # ── 5. Sesgo de Aprendizaje ──────────────────────────────────────────────
@@ -588,11 +614,15 @@ def reporte_general(db_path: str) -> Dict:
             if _malos:
                 lines.append(f"  ▸ Sin discriminar (gan<=2%):   {', '.join(_malos)}")
     if juez_pivot:
-        mejor = max(juez_pivot.items(),
-                    key=lambda x: x[1]["ACIERTO"] / max(1, x[1]["ACIERTO"] + x[1]["FALLO"]))
-        b, d = mejor
-        asert = d["ACIERTO"] / max(1, d["ACIERTO"] + d["FALLO"])
-        lines.append(f"  ▸ Mayor asertividad:           {b}  ({asert*100:.1f}%)")
+        # Antes «Mayor asertividad» con ACIERTO/(ACIERTO+FALLO), una tercera
+        # fórmula. Lo que distingue a un bot es su ganancia viva.
+        conv = [(b, _vara(conn, b)) for b in juez_pivot]
+        conv = [(b, v) for b, v in conv if v is not None and v.ganancia is not None]
+        if conv:
+            b, v = max(conv, key=lambda x: x[1].ganancia)
+            lines.append(f"  ▸ Mayor ganancia viva:         {b}  ({v.ganancia:.2f}×, "
+                         f"asertividad {v.asertividad*100:.1f}% vs muda "
+                         f"{v.asertividad_muda*100:.1f}%)")
     if lag_rows:
         ml = lag_rows[0]
         lines.append(f"  ▸ Evento con más anticipación: {ml['event_class']}  ({ml['lag_promedio_h']/24:.1f}d prom)")
@@ -600,76 +630,12 @@ def reporte_general(db_path: str) -> Dict:
     lines.append(_sep("═"))
     lines.append("")
 
-    # ── Bitácora de salud del sistema (tbl_salud_sistema) ────────────────
-    # Tabla huérfana desde el schema v11 self-expanding (nadie la
-    # llenaba). Se restaura aquí — el único lugar donde ya se calculan
-    # pesos y asertividad para el reporte — en vez de duplicar esa
-    # lógica en otro archivo. Documentada originalmente como:
-    # "Bitácora por corte: versión, pesos, asertividad viva, deltas."
-    try:
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS tbl_salud_sistema (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                corte_at TEXT DEFAULT (datetime('now')),
-                version TEXT,
-                pesos_json TEXT,
-                asertividad_viva REAL,
-                deltas_json TEXT
-            )"""
-        )
-        # Forward-only migration: si la tabla ya existía sin columnas nuevas,
-        # agregarlas en caliente para no romper el reporte.
-        cols = {
-            row[1]
-            for row in conn.execute("PRAGMA table_info(tbl_salud_sistema)").fetchall()
-        }
-        if "asertividad_viva" not in cols:
-            conn.execute("ALTER TABLE tbl_salud_sistema ADD COLUMN asertividad_viva REAL")
-        if "deltas_json" not in cols:
-            conn.execute("ALTER TABLE tbl_salud_sistema ADD COLUMN deltas_json TEXT")
-        # H-SALUD 2026-11-13: faltaba `pesos_json` (la CREATE TABLE lo
-        # trae, pero la migración forward-only no lo agregaba; la tabla
-        # viva vieja lo sigue sin tener). El SELECT de abajo lo lee y el
-        # INSERT lo escribe: sin esta línea el bloque entero fallaba con
-        # WARNING y la bitácora nunca se llenaba. DBA D8 (dos escritores)
-        # sigue como seguimiento aparte.
-        if "pesos_json" not in cols:
-            conn.execute("ALTER TABLE tbl_salud_sistema ADD COLUMN pesos_json TEXT")
-
-        asert_aciertos = sum(d["ACIERTO"] for d in juez_pivot.values())
-        asert_resueltos = sum(d["ACIERTO"] + d["FALLO"] for d in juez_pivot.values())
-        asertividad_viva = asert_aciertos / max(1, asert_resueltos)
-
-        anterior = conn.execute(
-            "SELECT pesos_json, asertividad_viva FROM tbl_salud_sistema "
-            "ORDER BY id DESC LIMIT 1"
-        ).fetchone()
-        deltas = {"asertividad_viva": None, "pesos": {}}
-        if anterior:
-            pesos_prev = json.loads(anterior[0]) if anterior[0] else {}
-            asert_prev = anterior[1] if anterior[1] is not None else 0.0
-            deltas["asertividad_viva"] = round(asertividad_viva - asert_prev, 4)
-            deltas["pesos"] = {
-                bot: round(data["pesos"].get(bot, 0.0) - pesos_prev.get(bot, 0.0), 4)
-                for bot in data["pesos"]
-            }
-
-        try:
-            from sentinel_omega.config.sentinel_config import SentinelOmegaConfig
-            version = SentinelOmegaConfig().version
-        except Exception:
-            version = None
-
-        conn.execute(
-            "INSERT INTO tbl_salud_sistema (version, pesos_json, asertividad_viva, "
-            "deltas_json) VALUES (?, ?, ?, ?)",
-            (version, json.dumps(data["pesos"]), asertividad_viva, json.dumps(deltas)),
-        )
-        conn.commit()
-        data["salud_sistema"] = {"version": version, "asertividad_viva": asertividad_viva,
-                                  "deltas": deltas}
-    except Exception as e:
-        logger.warning(f"No se pudo actualizar tbl_salud_sistema: {sin_credenciales(e)}")
+    # ── Bitácora de salud (tbl_salud_sistema): SOLO la escribe
+    # deploy/generar_reporte.py (auditoría 2026-12-22). Este bloque era el
+    # segundo escritor (DBA D8) y nunca llegó a escribir: la tabla viva tiene
+    # `ts REAL PRIMARY KEY`, no `id`, y su «ORDER BY id» fallaba siempre (0 de
+    # 2,238 filas con su columna asertividad_viva). Además usaba otra fórmula
+    # de asertividad, sin ganancia. Se retira; el reporte solo lee.
 
     conn.close()
     print("\n".join(lines))

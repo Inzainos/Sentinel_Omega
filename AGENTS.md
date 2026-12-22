@@ -206,8 +206,8 @@ de horas vivas no-neutral.
   solo al boot. Estado medido 2026-12-14 00:24 CST: servicio active/running
   MainPID 651, psique 4,719, firma 0.
 - Detalle completo con números y reportes: `CHANGELOG.md`, entrada
-  2026-12-13. Reportes de la cadena en `~/workspace/sentinel-omega/` (esta
-  caja) y `~/workspace/auditoria/`.
+  2026-12-13. (Las rutas `~/workspace/sentinel-omega/` y `~/workspace/auditoria/`
+  que se citaban aquí no existen: verificado el 2026-12-22.)
 
 ## Qué es este repo
 
@@ -216,7 +216,8 @@ Autor: Elán Zainos Corona (Fractal Core Research). Sucesor de la familia TITAN 
 
 **Alcance**: **Anomalías naturales en 4 dominios**, NO predicción puntual de sismos. No mezclar aquí:
 - **Genómica** → va en el repo *SNT Genómica* (separado).
-- **Sentinel Titan** (lotería / "Elite") → va en otra rama, no en `main`.
+- **Sentinel Titan** (lotería / "Elite") → va en otra rama, no en `main`. (Ojo,
+  medido 2026-12-22: el Dash sí trae la pestaña «🎱 LOTERÍA TÁCTICA», `dash/app.py`.)
 - De lo financiero, este repo **sí** usa bolsa, cripto y tendencias (el bot `delta`, "el humor de la tierra") como una señal precursora más.
 
 **Estado medido (2026-10-11):**
@@ -259,7 +260,9 @@ canónica bajo `data/`.
 # Tests — desde la raíz del repo (/home/deamon/Sentinel_Omega) con el venv
 # del repo (NO es el de las units; las units usan .venv_unified).
 cd /home/deamon/Sentinel_Omega && .venv/bin/python -m pytest sentinel_omega/tests/ -q
-# Conteo y resultado REALES: ver `estado/BITACORA_2026-11-13.md`. Las cifras
+# Conteo y resultado REALES (2026-12-22): 2,127 pruebas en la suite completa
+# sobre copia congelada; solo fallan las 2 de alfa2 de test_pipeline.py, que
+# piden la base real (pasan en producción). Antes: `estado/BITACORA_2026-11-13.md`. Las cifras
 # anteriores ("1.309 tests; 2 fallan") eran del 2026-10-11 y no se habían
 # vuelto a verificar: el archivo de alfa1 hoy da 1 passed / 3 skipped, no 2 rojos.
 
@@ -340,22 +343,30 @@ Todos los servicios viven en `~/.config/systemd/user/` y se gestionan con
 | `sentinel-omega.service` | Ciclo principal (launcher.py) | activo | — |
 | `sentinel-omega-dashboard-api.service` | FastAPI API | activo | 8787 |
 | `sentinel-omega-dashboard-dash.service` | **Dash/Plotly principal** (login + 17 tabs) | activo | **8128** |
-| `sentinel-omega-dashboard-web.service` | React/Vite frontend (legacy) | activo | 5173 |
-| `sentinel-omega-dashboard.service` | Streamlit legacy (acceso remoto Safari/iPad) | activo | 8510 |
+| `sentinel-omega-dashboard-web.service` | React/Vite (legacy) | **disabled/inactive** (medido 2026-12-22) | — |
+| `sentinel-omega-dashboard-spa.service` | SPA React ya compilada, servida por `dashboard/web/spa_server.py` | activo | 5173 (127.0.0.1) |
+| `sentinel-omega-dashboard.service` | Streamlit legacy | activo | 8510 (127.0.0.1) |
+| `sentinel-omega-d8.service` + `-d8-snapshots.timer` | Espacio D8 estático; publica 14 endpoints de :8787 en `estado/snapshots/` cada 15 min | activo | 8179 (127.0.0.1) |
+| `sentinel-omega-reconciliar-usgs.timer` | Corrección contra el catálogo USGS (`--reconciliar --dias 7`) | activo | 00:00 y 12:00 |
+| `cloudflared-experto.service` | Túnel quick HTTPS → :8003 (Mini App); reescribe `TELEGRAM_WEBAPP_URL` en el `.env` del experto | activo | — |
+| `medic-api.service` (de `/watchdog`) | MEDIC: observa y reporta | activo | 8788 (127.0.0.1) |
+| `watchdog-latido.timer` (de `/watchdog`) | Latido Kali → Windows cada minuto | activo | — |
 | `sentinel-omega-watchdog.service` | Watchdog red + agente | activo | — |
 | `sentinel-experto.service` | Despachador de la cola → Telegram (bot @SismoBio_Bot) | activo | — |
 | `sentinel-experto-web.service` | Web del dashboard Mini App (loopback) | activo | 8003 |
 | `vigia-sentinel.service` | Dead man's switch del ciclo (sidecar Elixir) | activo | — |
 | `vigia.service` | Dead man's switch del watchdog (sidecar Elixir) | activo | — |
 | `sentinel-omega-scheduler.service` | Scheduler viejo (DUPLICA el launcher) | **disabled** | — |
-| oneshot periódicos | `autofix` (4h) / `autofix-full` (diario 03:30) / `rutinas` (15min) / `mantenimiento` (00:00) / `onnx-retrain` (dom 03:00) / `aprendizaje` (dom 05:00) / `rebuild-watch` | timers activos | — |
+| oneshot periódicos | `autofix` (4h) / `autofix-full` (diario 03:30) / `rutinas` (15min) / `mantenimiento` (00:45) / `onnx-retrain` (dom 03:00) / `aprendizaje` (dom 05:00) / `rebuild-watch` | timers activos | — |
 | **familia `mantenimiento-*`** (timers **apagados**, medido 2026-12-15) | `cola-alertas` (5min) · `salud-servicios` (5min) · `digest-snapshot` (1h) · `modelos` (1h) · `tuneles` (15min) · `watchdog` (15min) · `dead-letter` (00:45) · `logs` (01:00) · `disco-db` (01:30) · `temporales` (dom 02:00) · `respaldos` (dom 03:00) | timers apagados | — |
 | `chequeo-experto` | Chequeo del despachador (diario 00:30) | timer apagado | — |
 
-**Dashboard principal:** 8128 (Dash/Plotly). Credenciales por entorno
-(`DASH_USER`/`DASH_PASS`, sin defaults: regla 1). **Los tres dashboards están
-enabled y running** — el React (5173) y el Streamlit (8510) son legacy pero
-activos (8510 da acceso remoto desde Safari/iPad).
+**Dashboard principal:** 8128 (Dash/Plotly, el único en 0.0.0.0). Credenciales por entorno
+(`DASH_USER`/`DASH_PASS`, sin defaults: regla 1). Medido el 2026-12-22: la SPA
+(5173) y el Streamlit (8510) son legacy y escuchan **solo en 127.0.0.1**, así
+que no dan acceso remoto directo; el React/Vite de desarrollo está apagado.
+Las units instaladas llevan drop-ins `*.service.d/memoria.conf` con
+`MemoryHigh` de 1-2 GB (GO del Capitán 2026-12-15); no están en el repo.
 
 **Correcciones aplicadas 2026-10-28:**
 - `WorkingDirectory` corregido de `%h/workspaces/sentinel_omega/sentinel_omega` y `__REPO_DIR__` a `/home/deamon/workspaces/sentinel_omega` en todos los `.service`
@@ -363,7 +374,7 @@ activos (8510 da acceso remoto desde Safari/iPad).
 - `dashboard-web.service`: `WorkingDirectory` corregido a `sentinel_omega/infrastructure/dashboard/web` y `PATH` agregado para encontrar `npm`
 - `dashboard-dash.service`: nuevo servicio para Dash/Plotly en 8128 (`WorkingDirectory=/home/deamon/Sentinel_Omega/sentinel_omega/infrastructure/dashboard/dash`)
 - `watchdog.service`: `EnvironmentFile` es **`/home/deamon/.env.deamon`** (NO `deploy/.env`: verificado contra el unit instalado 2026-11-13 — el `WATCHDOG_STREAMLIT_CHECK=0` que vive en `deploy/.env` **no aplica**, el chequeo por puerto del Streamlit sigue activo en vivo). `WATCHDOG_RESTORE_UNITS` por defecto = `sentinel-omega,sentinel-omega-dashboard-api,sentinel-omega-dashboard-dash` (Dash 8128 principal). Además vigila red + heartbeat + `medic:8788` + `health:8789`
-- `vigia-sentinel.service`: `ExecStart` reemplazado por `/bin/true` (mix/Elixir no disponible en WSL)
+- `vigia-sentinel.service`: el 2026-10-28 se puso `/bin/true`; **hoy corre `/usr/bin/mix run --no-halt`** (medido 2026-12-22, el journal reporta «ok · último ciclo»)
 - **`sentinel-omega-dashboard-api.service`**: `EnvironmentFile` es `/home/deamon/.env.deamon` (verificado contra el unit instalado 2026-11-13; las correcciones de rutas antiguas apuntaban a `deploy/.env`, que ya no se usa)
 - **`eskdalemuir-procesa.service`**: `ExecStart` corregido de `/home/deamon/workspaces/.venv/bin/python` a `/home/deamon/workspaces/sentinel_omega/.venv/bin/python`
 
@@ -463,11 +474,15 @@ leas — si vuelve el correo, se decide entonces. Su DDL está en la bitácora. 
 «canal: correo, Telegram en pausa», está desactualizada — corregido el 2026-09-27
 contra el código, no contra la fecha del documento.
 
-**El bot NO es de este repo.** Es **`@SismoBio_Bot`** (verificado el 2026-09-27
-contra `getMe`, id 8460857489), lo maneja **Consensus Expert Agent**
-(`~/consensus-expert-agent`) y es compartido. Ojo: `@IngZainos_bot` es el bot
-**propio del watchdog** (`/watchdog`), canal distinto a propósito --- no lo
-confundas, como se confundió en este archivo el 2026-09-27. Consecuencias que importan:
+**El bot NO es de este repo.** Es **`@SismoBio_Bot`** (verificado contra `getMe`
+el 2026-09-27, id 8460857489, y de nuevo el 2026-12-22 por huella: el
+`TELEGRAM_BOT_TOKEN` de `~/.env.deamon` y el de `sentinel_experto/.env` son el
+mismo y responden como @SismoBio_Bot). Lo despacha **`sentinel_experto/`**
+(`sentinel-experto.service`), que es un **repo git aparte** (rama
+`local/experto-v1`) e ignorado por este (`.gitignore`), con su propio `.env`.
+`@IngZainos_bot` es el del watchdog y del Concilio (`TELEGRAM_WATCHDOG_TOKEN` en
+`~/.env.deamon` y `TELEGRAM_BOT_TOKEN` en `/watchdog/.env`), canal distinto a
+propósito. Consecuencias que importan:
 
 - Sentinel es **solo saliente** — `sendMessage`/`sendPhoto`/`sendDocument`, sin
   `getUpdates` ni webhook, así que no compite con el poller de allá.
@@ -508,5 +523,8 @@ dispara la revisión del Padre y, si amerita, aviso por Telegram.
   su ganancia, nunca una sola. Medido: ganancia 1,17× con asertividad 35,3 %
   contra **97,1 % de un bot que nunca alarma**.
 - **Inmediato SOLO sin precedentes** (`is_unprecedented`): cimática NUEVO, firma nueva, muro kind nuevo, SYSTEM_DEAD. Precursores/firmas recurrentes → digest.
-- Mini App: `TELEGRAM_WEBAPP_URL` = HTTPS público de `/mini` en el FastAPI del dashboard. No inventar túneles.
+- Mini App: la sirve `sentinel-experto-web` en :8003 y la expone el túnel
+  `cloudflared-experto` (quick tunnel; la URL cambia al reiniciar y el script
+  reescribe `TELEGRAM_WEBAPP_URL`). El `/mini` del FastAPI (`api.py`) existe pero
+  no es el que usa Telegram. Medido el 2026-12-22.
 - Código: `infrastructure/messaging/consenso_vigilante.py`. `SENTINEL_DRY_RUN=1` no llama a la API de Telegram. No imprimir tokens.

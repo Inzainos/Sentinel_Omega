@@ -267,13 +267,24 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
 
     # Vara canónica: solo filas de operación viva (columna fase estricta)
     juez = {r[0]: r[1] for r in _q(
-        conn, "SELECT resultado, COUNT(*) FROM viva_real GROUP BY resultado")}
+        conn, "SELECT resultado, COUNT(*) FROM viva_real "
+              "WHERE COALESCE(en_vivo,1)=1 GROUP BY resultado")}
     pendientes = juez.get("PENDIENTE", 0)
     aciertos_v = juez.get("ACIERTO", 0)
     fallos_v = juez.get("FALLO", 0)
     fp_v = juez.get("FALSO_POSITIVO", 0)
-    viva = (aciertos_v / (aciertos_v + fallos_v + fp_v)
-            if (aciertos_v + fallos_v + fp_v) else None)
+    # La asertividad viva sale de la MISMA vara que /api/bots y la MiniApp
+    # (auditoría 2026-12-22) y nunca va sola: con la del bot mudo y la
+    # ganancia de Molchan al lado.
+    try:
+        from sentinel_omega.core.precursor.baseline import vara_viva
+        vara = vara_viva(conn)
+    except Exception as e:  # noqa: BLE001 — el reporte sale igual, sin vara
+        __import__("logging").getLogger(__name__).warning("vara viva ilegible: %s", e)
+        vara = None
+    viva = vara.asertividad if vara else None
+    viva_muda = vara.asertividad_muda if vara else None
+    viva_ganancia = vara.ganancia if vara else None
 
     ha = sum(v[1] for v in pesos.values())
     hf = sum(v[2] for v in pesos.values())
@@ -462,12 +473,13 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
 
     _cmp("Fantasma", fant, previo[1] if previo else None)
     _cmp("Consenso", conf, previo[6] if previo else None, 2)
-    _cmp("Muro de los 5", float(muros_act) if actual else None,
+    _cmp("Muro de los 4", float(muros_act) if actual else None,
          float(previo[3]) if previo else None, 0)
     _cmp("Precursores", float(actual[7]) if actual else None,
          float(previo[7]) if previo else None, 0)
     A(f"| Asertividad viva | {_pct(viva)} | — | — | — | "
-      f"{'aún sin base de comparación' if viva is None else 'acumulándose'} |")
+      f"bot mudo {_pct(viva_muda)} · ganancia "
+      f"{'—' if viva_ganancia is None else f'{viva_ganancia:.2f}×'} |")
     A("")
     A("### Cambio cualitativo")
     A("")
@@ -495,7 +507,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
       f"{_num(sum(f30)/len(f30)) if f30 else '—'} | "
       f"{_num(max(f30)) if f30 else '—'} | "
       f"{_num(min(f30)) if f30 else '—'} | {_percentil(fant, f30)} |")
-    A(f"| Muro de los 5 | {muros_act} | — | "
+    A(f"| Muro de los 4 | {muros_act} | — | "
       f"{_num(sum(m30)/len(m30)) if m30 else '—'} | "
       f"{max(m30) if m30 else '—'} | {min(m30) if m30 else '—'} | "
       f"{_percentil(muros_act, m30)} |")
@@ -732,13 +744,15 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     A("")
     A("### Desempeño general")
     A("")
-    A("| Métrica | Valor | Meta interna | Estado |")
+    # Sin «metas» de asertividad (auditoría 2026-12-22): una meta de 70 % la
+    # cumple un bot que nunca alarma. Lo que se compara es contra ese bot mudo
+    # y la ganancia de Molchan (>1 = habilidad).
+    A("| Métrica | Valor | Contra qué | Lectura |")
     A("|---|---:|---:|---|")
-    A(f"| Histórica | {_pct(historica)} | ≥95% | "
-      f"{'en meta' if historica and historica >= 0.95 else '—'} |")
-    A(f"| Viva | {_pct(viva)} | ≥70% | "
-      f"{'en meta' if viva and viva >= 0.7 else ('acumulando' if viva is None else 'bajo meta')} |")
-    A("| Viva 7d | — | ≥70% | acumulando |")
+    A(f"| Histórica (in-sample) | {_pct(historica)} | — | "
+      f"no es habilidad: es memoria del entrenamiento |")
+    A(f"| Viva | {_pct(viva)} | bot mudo {_pct(viva_muda)} | "
+      f"{'sin veredictos aún' if vara is None else ('ganancia ' + (f'{viva_ganancia:.2f}×' if viva_ganancia is not None else '—') + (' (>1: habilidad)' if viva_ganancia and viva_ganancia > 1 else ' (≤1: sin habilidad medible)'))} |")
     recall = (aciertos_v / (aciertos_v + fallos_v)
               if (aciertos_v + fallos_v) else None)
     precision = (aciertos_v / (aciertos_v + fp_v)
@@ -949,7 +963,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     A("| Término | Definición operativa |")
     A("|---|---|")
     A("| Fantasma | Indicador compuesto de agitación física multi-dominio |")
-    A("| Muro de los 5 | Contador de dominios simultáneamente alterados |")
+    A("| Muro de los 4 | Contador de dominios simultáneamente alterados |")
     A("| Firma | Patrón histórico de víspera de evento |")
     A("| Silent Trigger | Régimen de calma cargada sin convergencia explosiva |")
     A("| Lead time | Anticipación típica antes del evento |")

@@ -1,5 +1,54 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-22 — Auditoría completa: cambios sin aplicar, datos, salidas y documentación
+
+**Cambios sin aplicar (investigados):**
+- **Entran** (`ac27a1b`): las correcciones del 19-20 dic que corrían en vivo sin commit
+  (timeout por etapa del ciclo tras los 93 reinicios del 18-dic, fuentes de Delta en
+  paralelo, Schumann sin el TXT caído primero, redacción global del token, historial de
+  alertas, precursor fallido como warning). **Entra con cambios:** el JSON tolerante de
+  NOAA rompía 4 pruebas RTSW; ahora usa `resp.json()` y solo si falla recorta el texto.
+  Pruebas nuevas validadas por mutación.
+- **Entra:** `models_meta.json` del reentrenamiento semanal del 2026-12-20.
+- **No entran:** las ramas `dev`, `test`, `local/recuperacion-datos-2026-09-limpia` y
+  `backup-prod-before-reset-20260822-115046` (jul-sep): su contenido ya está en HEAD con
+  versiones posteriores. No se borró ninguna.
+- **Pendiente de decisión:** `spa_server.py` (5173 a 127.0.0.1), cambio de otra persona
+  del 2026-12-16 que ya está en vivo; no se commitea sin su dueño.
+
+**Arreglos (rama `local/auditoria-1222`):**
+- alfa2: una zona SIN pasadas se guardaba con `coverage_score` 0.3 y revisita 0
+  («revisita perfecta» fabricada; 1,035 filas de nodo044). Ahora ambos NULL, y el
+  agregado no promedia zonas sin pasadas. Las filas viejas NO se reescribieron.
+- Luna al día cada hora en el launcher (sin red); el vector vivo la leía con hasta 24 h
+  de atraso. El LOD del IERS sigue en el mantenimiento diario.
+- Dash ASERTIVIDAD y RETRO-ANÁLISIS: solo fase viva con `en_vivo` (antes contaban las
+  2.5 M filas de entrenamiento: alfa1 412 mil aciertos contra 177 vivos) y la tasa va con
+  su ganancia. Los medidores ya no pintan 0 sin dato (la frecuencia Schumann marcaba 0 Hz).
+- Reportes: `baseline.vara_viva` es la vara única (la misma de `/api/bots` y la MiniApp).
+  El ejecutivo y `reporte_sentinel` muestran la asertividad junto al bot mudo y la
+  ganancia; se quitaron las «metas» de 95 %/70 %, que cumple un bot que nunca alarma.
+  Medido hoy: asertividad viva 67.0 % contra 75.8 % del bot mudo, ganancia 0.96×.
+- `reporte_sentinel` deja de ser el segundo escritor de `tbl_salud_sistema`: nunca llegó
+  a escribir (ordenaba por `id`, la tabla no tiene `id`).
+- MiniApp/Telegram: «264 predicciones juzgadas» eran 33 ventanas × 8 bots; ahora se dice.
+- «Muro de los 5» → 4 en el reporte ejecutivo.
+- Documentación: tabla de servicios de AGENTS.md con las piezas que faltaban (D8, SPA,
+  reconciliar-usgs, cloudflared, medic-api, latido, drop-ins de memoria), puertos solo en
+  loopback, bots verificados por huella con `getMe`, rutas inexistentes, README y CLAUDE.md.
+
+**Medido y NO cambiado (decisión del Capitán):**
+- Alertas ADVERTENCIA desde Fantasma 6.0 (en LOW): 694 al digesto en 3 días. Lo fija a
+  propósito la prueba D-CRIT-1 del 2026-12-07.
+- El muro de lags re-ancla casi a diario: 121 ventanas anunciadas en 81 días (cubren los
+  81). Funciona como «alertar siempre»; falta medirlo contra su nulo.
+- `/api/modelos` no muestra los modelos en sombra; `get_vara_juez` y `get_model_status`
+  no tienen llamador (el digesto ya no trae la vara ni la habilidad de los ONNX).
+- Variables: `SENTINEL_TG_DIGEST_MINUTES` está definida pero el código lee
+  `TG_DIGEST_MINUTES`; `SENTINEL_API_TOKEN` no está definida.
+- VACUUM no recupera espacio hoy (`freelist_count` 26); `tbl_alertas_historial` guarda dos
+  filas por alerta (~2,500/día) sin índice ni poda.
+
 ## [Unreleased] - 2026-12-17 — Cimática: índices sobre clave_h, la base baja de 9.98 a 7.03 GB
 
 - La clave de cada patrón (~911 caracteres) se guardaba en la tabla y otra vez entera en

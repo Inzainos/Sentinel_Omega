@@ -443,3 +443,24 @@ def coste_por_episodio(
         "coste_sistema": falsas * sev_falso_positivo + perdidos * sev_fallo,
         "coste_mudo": eventos_distintos * sev_fallo,
     }
+
+
+def vara_viva(conn, bot: Optional[str] = None) -> Optional[VeredictosResult]:
+    """La vara canónica de la operación viva, en UNA consulta compartida.
+
+    Mismas filas que `/api/bots` (`veredictos_sistema`) y la MiniApp
+    (`plantillas_concilio.snapshot_miniapp`): `viva_real` con
+    `COALESCE(en_vivo,1)=1`, resueltas y con verdad. Los reportes calculaban
+    su propia «asertividad viva» como A/(A+F+FP), sin `en_vivo` y sin
+    ganancia (auditoría 2026-12-22): ahora leen esto, que trae asertividad,
+    la del bot mudo y la ganancia de Molchan juntas."""
+    sql = ("SELECT verdad, resultado FROM viva_real "
+           "WHERE COALESCE(en_vivo,1)=1 AND resultado != 'PENDIENTE' "
+           "AND verdad != ''")
+    args: tuple = ()
+    if bot is not None:
+        sql += " AND bot_name = ?"
+        args = (bot,)
+    filas = conn.execute(sql, args).fetchall()
+    return evaluar_veredictos([(f[0], f[1]) for f in filas])
+

@@ -1075,9 +1075,6 @@ def _log_cycle_summary(status, results, repo, config, runner=None):
     # ── Persistir alfa2 (cobertura satelital) ──────────────────────
     if runner is not None:
         try:
-            from sentinel_omega.core.alfa2_zonas import (
-                puntaje_zona as _puntaje_zona,
-            )
             alfa2_data = getattr(runner, "_last_alfa2_data", None)
             if alfa2_data and alfa2_data.get("zone_coverages"):
                 ts_blk = _dt.now(_tz.utc).strftime("%Y-%m-%d %H:00:00")
@@ -1097,14 +1094,15 @@ def _log_cycle_summary(status, results, repo, config, runner=None):
                         # cuarta copia: estaba escrita a mano aquí, otra vez en
                         # `_build_live_features` y una tercera en el agregado.
                         # Tres copias de la misma aritmética se separan solas.
-                        coverage_score=round(_puntaje_zona(
-                            total, clear_passes, len(cloud_covers), revisit), 4),
+                        coverage_score=_cobertura_medida(
+                            total, clear_passes, len(cloud_covers), revisit)[0],
                         # None, no 0: la columna acepta NULL y así el
                         # histórico distingue «no se midió» de «no hubo».
                         thermal_anomalies=alfa2_data.get("thermal_anomaly_count"),
                         clear_passes=clear_passes,
                         total_passes=total,
-                        revisit_days=revisit,
+                        revisit_days=_cobertura_medida(
+                            total, clear_passes, len(cloud_covers), revisit)[1],
                     )
         except Exception as exc:
             logger.warning(f"Failed to persist alfa2 coverage (non-blocking): {exc}")
@@ -1213,6 +1211,40 @@ def _registrar_racha_viva(conn, matches) -> None:
         conn.commit()
     except Exception as e:  # noqa: BLE001 — el ciclo no se cae por la racha
         logger.warning("Racha viva de firmas no registrada (%s)", e)
+
+
+def _cobertura_medida(total, clear_passes, n_nubes, revisit):
+    """(coverage_score, revisit_days) a guardar para una zona.
+
+    Sin pasadas no hay medición (2026-12-22): la fórmula daba 0,3 con
+    revisita 0, que lee como «revisita perfecta», y así se fabricaron 1,035
+    filas de nodo044. Sin pasadas, los dos van NULL (regla 2)."""
+    from sentinel_omega.core.alfa2_zonas import puntaje_zona as _puntaje_zona
+    if not total:
+        return None, None
+    return round(_puntaje_zona(total, clear_passes, n_nubes, revisit), 4), revisit
+
+
+_LUNA_HORA = {"ultima": None}
+
+
+def _extender_luna_por_hora(ahora=None) -> None:
+    """Extiende tbl_astronomia_cinematica hasta la hora actual, una vez por
+    hora y sin red (fase, sicigia y distancia; `lod_ms` queda NULL hasta que
+    el mantenimiento diario traiga la medición del IERS)."""
+    from datetime import datetime as _dt, timezone as _tz
+    hora = (ahora or _dt.now(_tz.utc)).strftime("%Y-%m-%d %H")
+    if _LUNA_HORA["ultima"] == hora:
+        return
+    try:
+        from sentinel_omega.core.astronomia_extension import extender_astronomia
+        from sentinel_omega.infrastructure.database.ruta_db import ruta_db_canonica
+        stats = extender_astronomia(str(ruta_db_canonica()), ahora=ahora,
+                                    fuente_lod=lambda: {})
+        _LUNA_HORA["ultima"] = hora
+        logger.debug("Luna por hora: %s", stats)
+    except Exception as e:  # noqa: BLE001 — el ciclo sigue con la última fila
+        logger.warning("Luna por hora no extendida (non-blocking): %s", e)
 
 
 def _build_live_features(runner, conn=None) -> dict:
@@ -1512,7 +1544,7 @@ def _rasgos_del_feed(runner, conn=None) -> dict:
         # Solo para el registro: cuántas zonas lleva medidas la rotación. NO se
         # usa como rasgo --- ver el bloque de abajo.
         logger.info("Alfa-2 rotación: %d zonas con lectura, puntaje medio "
-                    "%.4f", glob["zonas"], glob["satellite_coverage_score"])
+                    "%s", glob["zonas"], glob["satellite_coverage_score"])
 
     # Los CUATRO rasgos de alfa2 salen de la MISMA ventana, la MISMA tabla y
     # con la MISMA agregación que la firma (`signature_engine`: media para
@@ -1647,6 +1679,12 @@ def _auditar_ciclo(geo, repo, runner, config=None) -> None:
         # igual cada hora, medido) y sí llenaba la tabla de repeticiones que
         # el CONGELADO de salud detectaba como fuente muerta.
         # El pipeline ya no hace fetch: lee tbl_schumann_diario.
+
+        # Luna al día cada hora (2026-12-22): el extensor corría solo en el
+        # mantenimiento diario, y el vector vivo leía la fase lunar con hasta
+        # 24 h de atraso («<= ts» toma la última fila). Aquí solo se calcula
+        # la luna (PyEphem, local); el LOD del IERS sigue en el diario.
+        _extender_luna_por_hora()
 
         matches = []
         features = _build_live_features(runner, conn)

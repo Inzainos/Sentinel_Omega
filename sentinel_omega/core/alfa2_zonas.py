@@ -175,11 +175,14 @@ def agregado_global(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
         return None
     if not filas:
         return None
-    puntajes = [puntaje_zona(f[1] or 0, f[2] or 0, f[3] or 0, f[4] or 0.0)
-                for f in filas]
+    # Una zona sin pasadas no tiene puntaje (2026-12-22): antes entraba con
+    # 0,3 por la revisita 0 que la fórmula lee como «perfecta».
+    puntajes = [puntaje_zona(f[1], f[2] or 0, f[3] or 0, f[4] or 0.0)
+                for f in filas if f[1]]
     return {
         "zonas": len(filas),
-        "satellite_coverage_score": round(sum(puntajes) / len(puntajes), 4),
+        "satellite_coverage_score": (round(sum(puntajes) / len(puntajes), 4)
+                                     if puntajes else None),
         "satellite_clear_passes": float(sum(f[2] or 0 for f in filas)),
         "pasadas_totales": int(sum(f[1] or 0 for f in filas)),
     }

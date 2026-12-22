@@ -313,15 +313,18 @@ def layout_presentacion():
 def layout_telemetria():
     clima = query_df("SELECT * FROM tbl_clima_espacial_raw ORDER BY timestamp_blk DESC LIMIT 1")
     sch = query_df("SELECT * FROM tbl_schumann_vivo ORDER BY timestamp_blk DESC LIMIT 1")
-    def val(df, col, default=0):
+    # Sin dato = None, nunca 0 (auditoría 2026-12-22): el medidor de la
+    # frecuencia Schumann marcaba 0 Hz con la columna NULL desde el retiro del
+    # 2026-10-09, y cualquier fuente caída se pintaba como calma.
+    def val(df, col, default=None):
         if df.empty: return default
         return float(df.iloc[0][col]) if col in df.columns and pd.notna(df.iloc[0][col]) else default
-    kp = val(clima, "kp_max", 0)
-    bz = val(clima, "bz_promedio", 0)
-    prot = val(clima, "proton_flux_10mev", 0)
-    viento = val(clima, "viento_solar_avg", 0)
-    sch_hz = val(sch, "schumann_hz", 0)
-    sch_act = val(sch, "schumann_activity", 0)
+    kp = val(clima, "kp_max")
+    bz = val(clima, "bz_promedio")
+    prot = val(clima, "proton_flux_10mev")
+    viento = val(clima, "viento_solar_avg")
+    sch_hz = val(sch, "schumann_hz")
+    sch_act = val(sch, "schumann_activity")
     gauges = []
     gauge_specs = [
         ("KP Index", kp, 0, 9, "0-3", "3-6", "6-9"),
@@ -349,7 +352,8 @@ def layout_telemetria():
             mode="gauge+number",
             value=value,
             domain={'x':[0,1],'y':[0,1]},
-            title={'text':label, 'font':{'color':'#e0e0e0'}},
+            title={'text': label if value is not None else f"{label} · sin dato",
+                   'font':{'color':'#e0e0e0'}},
             number={'font':{'color':'#00f2fe'}},
             gauge={
                 'axis':{'range':[gmin,gmax],'tickcolor':'#e0e0e0'},
@@ -636,7 +640,13 @@ def layout_ml():
     ])
 
 def layout_asertividad():
-    df = query_df("SELECT bot_name, resultado, COUNT(*) as cnt FROM TBL_JUEZ_AUDITORIA WHERE resultado IN ('ACIERTO','FALLO') GROUP BY bot_name, resultado")
+    # 2026-12-22: solo la fase VIVA y en_vivo=1 (trampa nº 3 del CLAUDE.md).
+    # Antes contaba las 2.5 M filas de reconocimiento (alfa1 salía con 412 mil
+    # aciertos cuando en vivo tiene 177), y la tasa iba sola: ahora va junto
+    # a su ganancia de Molchan, de la misma tabla que la pestaña «Por bot».
+    df = query_df("SELECT bot_name, resultado, COUNT(*) as cnt FROM TBL_JUEZ_AUDITORIA "
+                  "WHERE fase='viva' AND COALESCE(en_vivo,1)=1 "
+                  "AND resultado IN ('ACIERTO','FALLO') GROUP BY bot_name, resultado")
     if df.empty:
         return empty_state("ASERTIVIDAD")
     fig = px.bar(df, x="bot_name", y="cnt", color="resultado", barmode="group", title="Aciertos/Fallos por bot")
@@ -646,6 +656,15 @@ def layout_asertividad():
     pivot['total'] = pivot.sum(axis=1)
     pivot['tasa_acierto'] = pivot.apply(lambda r: r.get('ACIERTO',0)/r['total'] if r['total']>0 else None, axis=1)
     pivot = pivot.reset_index()
+    from vistas_por_bot import ganancia_molchan
+    molchan = query_df("SELECT bot_name, predijo_evento, evento_ocurrio, "
+                       "(predijo_evento*evento_ocurrio) AS acierto_evento "
+                       "FROM tbl_veredictos_molchan")
+    gan = ganancia_molchan(molchan)[["bot_name", "ganancia"]] if not molchan.empty else None
+    if gan is not None:
+        pivot = pivot.merge(gan, on="bot_name", how="left")
+    else:
+        pivot["ganancia"] = None  # sin veredictos de Molchan: «sin dato», no 0
     columns = [{"name": str(c), "id": str(c)} for c in pivot.columns]
     summary_table = dash_table.DataTable(
         data=pivot.to_dict('records'),
@@ -840,7 +859,11 @@ def layout_tablas():
                      dcc.Download(id="data-lake-download")])
 
 def layout_retro():
-    df = query_df("SELECT id, timestamp, bot_name, resultado, confianza, ventana_h FROM TBL_JUEZ_AUDITORIA WHERE resultado != 'PENDIENTE' ORDER BY timestamp DESC LIMIT 500")
+    # 2026-12-22: solo predicciones VIVAS (fase='viva', en_vivo=1); antes
+    # mezclaba las del entrenamiento.
+    df = query_df("SELECT id, timestamp, bot_name, resultado, confianza, ventana_h FROM TBL_JUEZ_AUDITORIA "
+                  "WHERE fase='viva' AND COALESCE(en_vivo,1)=1 AND resultado != 'PENDIENTE' "
+                  "ORDER BY timestamp DESC LIMIT 500")
     if df.empty:
         return empty_state("RETRO-ANÁLISIS")
     if not df.empty and 'timestamp' in df.columns:

@@ -4,7 +4,7 @@
 Author: Elan Zainos Corona (Fractal Core Research)
 
 > **Estado 2026-12-13 (leer antes de auditar):** paquetes Delta 1–6 cerrados
-> en cadena el 2026-12-09 (H11 solo en el clon, no desplegado; H12 NO-GO / GO
+> en cadena el 2026-12-09 (H11 desplegado después, el 2026-12-14 —README—; H12 NO-GO / GO
 > CONDICIONAL; compuerta H10 negando, AUC 0.4630, Delta apagado); ingesta
 > sísmica recuperada el 2026-12-10 (timer de mantenimiento 00:45 diario);
 > fix H-FETCH D1–D6 desplegado el 2026-12-11 10:13 CST (dato faltante = NULL;
@@ -33,7 +33,7 @@ Esta regla manda sobre todo lo demás.
 | **Espacio** | Tormentas geomagnéticas, grietas de escudo, viento solar | Kp, Bz, GOES | 8.439 tormentas en 30 años · scanner vivo |
 | **Tierra** | Enjambres sísmicos, actividad volcánica | USGS, SO2 | 191.592 eventos · 979 firmas de erupciones |
 | **Atmósfera** | Presión anómala, química, niebla | OWM (4 estaciones + 6 volcanes, campos NULL honestos + pronóstico 5d/3h observacional) | Vivo cada ciclo |
-| **Financiero** | Estrés de mercado (contexto, no predicción) | VIX, FGI, BTC, atención pública (Trends→Wikipedia) | Vivo, techo WATCH |
+| **Financiero** | Estrés de mercado (contexto, no predicción) | VIX, FGI, BTC, atención pública (solo Google Trends en el rasgo; Wikipedia se guarda aparte y NO entra a `trends_mean`) | Vivo, techo WATCH |
 
 **Lo que NO hace** (medido, no especulado):
 - NO predice sismos M4.5+ vía Schumann (cerrado en negativo en dos estaciones)
@@ -59,7 +59,8 @@ Orchestrator → GeodynamicLayerRunner → 8 Agents (SNT×5 + Omega + Loki) → 
 │           honestos + forecast 5d/3h observacional, sin regla aún) — 14yr training
 │
 ├── Delta  (Fin stress — WATCH moderado si combined>0.35, fuerte si combined≥0.6; NUNCA ALERT; atención pública
-│           trends_mean: Trends→Wikipedia fallback con `fuente` marcada) — 10yr training
+│           trends_mean: solo fuente='trends'; las filas 'wiki' se guardan pero no
+│           entran al rasgo, escalas no comparables — medido 2026-12-22) — 10yr training
 │
 ├── Loki  (Resonancia de rotación solar: tormenta Kp≥5 hace 26–29 d,
 │           ganancia 3,4× medida; el Gauss-Jordan→φ murió por ~1e-112)
@@ -257,7 +258,9 @@ debe hacer esa contradicción imposible de ignorar.
 # uses (`/home/deamon/Sentinel_Omega/.venv`; el `.venv` huérfano sin
 # eodag/pytrends quedó borrado el 2026-11-06):
 cd /home/deamon/Sentinel_Omega && .venv/bin/python -m pytest sentinel_omega/tests/ -q
-# CONTEO REAL: reemplazado 2026-11-13 por el resultado medido de la suite
+# CONTEO REAL 2026-12-22: 2,127 pruebas; en copia congelada solo fallan las 2
+# de alfa2 en test_pipeline.py (piden la base real). Historia del conteo:
+# reemplazado 2026-11-13 por el resultado medido de la suite
 # completa (ver `estado/BITACORA_2026-11-13.md`): antes decía "1.309 tests, 2
 # red on purpose" desde el 2026-10-08 sin verificación; el archivo de alfa1 hoy
 # da 1 passed / 3 skipped, no 2 rojos.

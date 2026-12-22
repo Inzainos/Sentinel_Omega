@@ -191,8 +191,7 @@ workspaces/
 │   ├── generar_reporte.py
 │   ├── install.sh
 │   ├── run_windows.bat
-│   ├── sentinel-omega-dashboard.service
-│   └── sentinel-omega.service
+│   └── sentinel-omega.service      (las demás units: sentinel_omega/deploy/)
 ├── estado/
 │   ├── REPORTE.md
 │   └── historial/
@@ -217,7 +216,7 @@ workspaces/
 │   ├── models/
 │   ├── notebooks/
 │   └── tests/
-└── staging/
+└── sentinel_experto/   (repo git aparte, ignorado por este: despachador de Telegram)
 ```
 
 ## Qué contiene hoy
@@ -243,7 +242,7 @@ nohup python deploy/rebuild_completo.py > estado/rebuild.log 2>&1 &
 El script:
 1. Para launcher activo
 2. Vacía memoria aprendida (conserva backcast + fase viva del Juez)
-3. Migración DB v6 + índices + vistas
+3. Migración de esquema (v11, `migrate_v11.py`) + índices + vistas
 4. Tuning (ANALYZE + PRAGMA optimize)
 5. Entrenamiento: Fase 1 + 1b (multi-evento) + Fase 2 + lags + correlaciones
 6. Disciplina de trasfondo + barrido diario
