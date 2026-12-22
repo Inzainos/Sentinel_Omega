@@ -1,5 +1,18 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-22 — Muro de lags: auditoría retroactiva, sin habilidad
+
+- 110 anuncios distintos de «ventana de atención» en `estado/historial/` (del 2026-09-28
+  al 2026-12-22); 81 con la ventana ya cerrada. Los anuncios no dicen DÓNDE, solo fechas
+  y clases de sismo, así que se juzgan contra el catálogo global (TBL_HISTORICO_SISMICO
+  sin repetidos). Nulo: la misma ventana, mismo largo y clases, puesta en cada día.
+- Todas las clases anunciadas: 81 de 81 aciertos (100 %) contra 99.2 % esperado por el
+  nulo, ganancia 1.008. Solo la clase mayor: 73/81 (90.1 %) contra 92.4 %, ganancia 0.976.
+- Lectura: una ventana global de 3-4 días con clase M4-M5 acierta casi siempre por pura
+  frecuencia de sismos. El anuncio, tal como sale hoy por Telegram, la MiniApp y el
+  ejecutivo, no aporta información. Script y salida:
+  `_trabajo/investigaciones/MURO-LAGS-2026-12-22/`. No se cambió código.
+
 ## [Unreleased] - 2026-12-22 — Auditoría completa: cambios sin aplicar, datos, salidas y documentación
 
 **Cambios sin aplicar (investigados):**
