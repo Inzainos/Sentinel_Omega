@@ -2,7 +2,21 @@
 
 ## [Unreleased] - 2026-12-22 (noche) — Principal con la hora real del Fantasma, la escala del motor y 0 vulnerabilidades en las dependencias de producción de la SPA
 
-Rama local `local/spa-deps-fantasma-1222` (worktree `wt_deamonx/sentinel-spa-fantasma`).
+Rama local `local/spa-deps-fantasma-1222` (worktree `wt_deamonx/sentinel-spa-fantasma`), unida con
+fast-forward a `local/drift-2026-11-12` y **desplegada el 2026-12-22 a las 17:16 CST con GO del
+Capitán**.
+
+- Despliegue: respaldos en `_trabajo/respaldos/spa-dist-antes-fantasma-20261222` (comparado,
+  idéntico) y `_trabajo/respaldos/ask_faq-antes-20261222.py`; SPA compilada aparte
+  (`index-CZkZ5l4D.js`, el mismo hash del worktree) y cambiada con `mv`, conservando
+  `auditoria_delta.json` y los assets anteriores; `sentinel-omega-dashboard-api` reiniciado para
+  el FAQ (PID 681 → 751163, `/api/health` 200 al segundo, sin errores en el journal). Launcher,
+  Dash, SPA, Streamlit, watchdog y experto no se tocaron.
+- Verificado en producción: `POST /api/ask` por 5173 devuelve los textos nuevos (escala del motor,
+  muro de 4 frentes, pisos 2.5/5.5/M6); las 12 pestañas con el compilado nuevo y sin errores;
+  Principal con la escala del motor y el Fantasma de 13:30 a 17:16 con hora real.
+- Revertir: `mv dist dist-roto && cp -a _trabajo/respaldos/spa-dist-antes-fantasma-20261222 dist`
+  y `ask_faq.py` desde su respaldo + reinicio del API.
 
 - **Eje del Fantasma inventado.** Principal armaba el tiempo con `performance.now()/1000`
   (segundos desde que cargó la página) y la gráfica lo leía como milisegundos de 1970: todas las
