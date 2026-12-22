@@ -24,7 +24,7 @@ def main() -> None:
     db = sys.argv[1] if len(sys.argv) > 1 else DB
     try:
         n = sqlite3.connect(db).execute(
-            "SELECT COUNT(*) FROM TBL_FIRMAS WHERE bot_name='omega'"
+            "SELECT COUNT(*) FROM view_firmas WHERE bot_name='omega'"
         ).fetchone()[0]
     except sqlite3.OperationalError:
         print("DB sin TBL_FIRMAS — nada que hacer (el bootstrap general va primero)")

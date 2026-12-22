@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Re-deriva tbl_clima_espacial_raw desde OMNI2 con los índices corregidos.
+"""Re-deriva fact_omni2_hora (antes tbl_clima_espacial_raw) desde OMNI2 con los índices corregidos.
 
 POR QUÉ EXISTE
 --------------
@@ -81,32 +81,38 @@ def reparar_anio(conn: sqlite3.Connection, year: int, dry: bool) -> dict:
     con_dato = agg.dropna(subset=["bz_promedio", "viento_solar_avg", "kp_promedio"],
                           how="all")
 
+    # Normalizado (2026-12-22): OMNI2 tiene SU tabla (fact_omni2_hora). La
+    # re-derivación reemplaza lo que OMNI2 dio antes —es la misma API con los
+    # índices corregidos— y no toca el legado (fact_clima_legado, congelado)
+    # ni las tablas vivas. La derivada de Bz va a su tabla de cálculo.
+    from sentinel_omega.infrastructure.database import clima_espacial as ce
+    ce.asegurar(conn)
     existentes = {
         r[0] for r in conn.execute(
-            "SELECT timestamp_blk FROM tbl_clima_espacial_raw "
-            "WHERE timestamp_blk LIKE ?", (f"{year}-%",)
-        )
+            f"SELECT timestamp_blk FROM {ce.OMNI2} WHERE timestamp_blk LIKE ?",
+            (f"{year}-%",))
     }
-
-    upd, ins = [], []
+    cols = ce._SIN_DERIVADA
+    upd, ins, deriv = [], [], []
     for _, r in con_dato.iterrows():
-        vals = [_f(r[c]) for c in COLUMNAS]
-        if r["timestamp_blk"] in existentes:
-            upd.append(vals + [r["timestamp_blk"]])
-        else:
-            ins.append([r["timestamp_blk"]] + vals)
+        vals = {c: _f(r[c]) if c in r else None for c in cols}
+        fila = [r["timestamp_blk"]] + [vals[c] for c in cols]
+        (upd if r["timestamp_blk"] in existentes else ins).append(fila)
+        d = _f(r["bz_derivada"]) if "bz_derivada" in r else None
+        if d is not None:
+            deriv.append((r["timestamp_blk"], d))
 
     if not dry:
-        if upd:
-            conn.executemany(
-                "UPDATE tbl_clima_espacial_raw SET "
-                + ", ".join(f"{c}=?" for c in COLUMNAS)
-                + " WHERE timestamp_blk=?", upd)
-        if ins:
-            conn.executemany(
-                "INSERT OR IGNORE INTO tbl_clima_espacial_raw "
-                "(timestamp_blk, " + ", ".join(COLUMNAS) + ") "
-                "VALUES (" + ",".join("?" * (len(COLUMNAS) + 1)) + ")", ins)
+        conn.executemany(
+            f"INSERT INTO {ce.OMNI2} (timestamp_blk, {', '.join(cols)}) "
+            f"VALUES ({', '.join('?' for _ in range(len(cols) + 1))}) "
+            "ON CONFLICT(timestamp_blk) DO UPDATE SET "
+            + ", ".join(f"{c}=excluded.{c}" for c in cols), upd + ins)
+        conn.executemany(
+            f"INSERT INTO {ce.DERIVADA} (timestamp_blk, bz_derivada, metodo) "
+            "VALUES (?, ?, 'diferencia_hora_previa_omni2') ON CONFLICT(timestamp_blk) "
+            "DO UPDATE SET bz_derivada=excluded.bz_derivada, metodo=excluded.metodo",
+            deriv)
         conn.commit()
 
     log.info("  %s: OMNI %d h -> %d actualizadas, %d insertadas",
@@ -121,7 +127,7 @@ def diagnostico(conn: sqlite3.Connection, etiqueta: str) -> None:
                   ROUND(AVG(viento_solar_max), 1),
                   SUM(viento_solar_max >= 9999),
                   SUM(proton_flux_10mev < 0)
-           FROM tbl_clima_espacial_raw"""
+           FROM view_clima_espacial"""
     n, bz_neg, v_med, v_cent, p_neg = conn.execute(q).fetchone()
     log.info("[%s] filas=%s | bz negativos=%s (%.1f%%) | viento medio=%s | "
              "centinelas 9999=%s | protones negativos=%s",

@@ -182,7 +182,7 @@ class TestRefrescarBloque:
         _insert_evento(db, "g1", "2026-01-01 12:30:00.000000", 19.0, -99.0, 5.0)
         refrescar_bloque(db, "2026-01-01 12:00", 1)
         row = db.execute(
-            "SELECT sismo_count, chicos_count, sismo_max_mag FROM tbl_historico_sismico_raw "
+            "SELECT sismo_count, chicos_count, sismo_max_mag FROM mat_sismicidad_hora_nodo "
             "WHERE timestamp_blk='2026-01-01 12:00' AND id_nodo=1"
         ).fetchone()
         assert row[0] == 1  # sismo_count
@@ -193,7 +193,7 @@ class TestRefrescarBloque:
         _insert_evento(db, "c1", "2026-01-01 12:30:00.000000", 19.0, -99.0, 3.5)
         refrescar_bloque(db, "2026-01-01 12:00", 1)
         row = db.execute(
-            "SELECT sismo_count, chicos_count, sismo_max_mag FROM tbl_historico_sismico_raw "
+            "SELECT sismo_count, chicos_count, sismo_max_mag FROM mat_sismicidad_hora_nodo "
             "WHERE timestamp_blk='2026-01-01 12:00' AND id_nodo=1"
         ).fetchone()
         assert row[0] == 0  # sismo_count
@@ -205,7 +205,7 @@ class TestRefrescarBloque:
         _insert_evento(db, "c1", "2026-01-01 12:40:00.000000", 19.0, -99.0, 3.5)
         refrescar_bloque(db, "2026-01-01 12:00", 1)
         row = db.execute(
-            "SELECT sismo_count, chicos_count, sismo_max_mag FROM tbl_historico_sismico_raw "
+            "SELECT sismo_count, chicos_count, sismo_max_mag FROM mat_sismicidad_hora_nodo "
             "WHERE timestamp_blk='2026-01-01 12:00' AND id_nodo=1"
         ).fetchone()
         assert row[0] == 1  # sismo_count
@@ -216,7 +216,7 @@ class TestRefrescarBloque:
         _insert_evento(db, "s1", "2026-01-01 12:30:00.000000", 19.0, -99.0, 2.0)
         refrescar_bloque(db, "2026-01-01 12:00", 1)
         row = db.execute(
-            "SELECT sismo_count, chicos_count FROM tbl_historico_sismico_raw "
+            "SELECT sismo_count, chicos_count FROM mat_sismicidad_hora_nodo "
             "WHERE timestamp_blk='2026-01-01 12:00' AND id_nodo=1"
         ).fetchone()
         assert row is None or (row[0] == 0 and row[1] == 0)
@@ -232,7 +232,7 @@ class TestRefrescarBloque:
         db.commit()
         refrescar_bloque(db, "2026-01-01 12:00", 1)
         row = db.execute(
-            "SELECT sismo_count, chicos_count FROM tbl_historico_sismico_raw "
+            "SELECT sismo_count, chicos_count FROM mat_sismicidad_hora_nodo "
             "WHERE timestamp_blk='2026-01-01 12:00' AND id_nodo=1"
         ).fetchone()
         assert row is None or (row[0] == 0 and row[1] == 0)
@@ -247,7 +247,7 @@ class TestRefrescarBloque:
         db.commit()
         refrescar_bloque(db, "2026-01-01 12:00", 1)
         row = db.execute(
-            "SELECT sismo_count FROM tbl_historico_sismico_raw "
+            "SELECT sismo_count FROM mat_sismicidad_hora_nodo "
             "WHERE timestamp_blk='2026-01-01 12:00' AND id_nodo=1"
         ).fetchone()
         assert row[0] == 1  # solo el original cuenta
@@ -257,7 +257,7 @@ class TestRefrescarBloque:
         _insert_evento(db, "e1", "2026-01-01 12:40:00.000000", 19.0, -99.0, 5.0, event_type="earthquake")
         refrescar_bloque(db, "2026-01-01 12:00", 1)
         row = db.execute(
-            "SELECT sismo_count FROM tbl_historico_sismico_raw "
+            "SELECT sismo_count FROM mat_sismicidad_hora_nodo "
             "WHERE timestamp_blk='2026-01-01 12:00' AND id_nodo=1"
         ).fetchone()
         assert row[0] == 1  # solo earthquake cuenta
@@ -265,11 +265,14 @@ class TestRefrescarBloque:
     def test_bloque_vacio_no_inserta(self, db):
         refrescar_bloque(db, "2026-01-01 12:00", 1)
         row = db.execute(
-            "SELECT 1 FROM tbl_historico_sismico_raw WHERE timestamp_blk='2026-01-01 12:00' AND id_nodo=1"
+            "SELECT 1 FROM mat_sismicidad_hora_nodo WHERE timestamp_blk='2026-01-01 12:00' AND id_nodo=1"
         ).fetchone()
         assert row is None
 
-    def test_bloque_que_queda_vacio_pone_ceros(self, db):
+    def test_bloque_que_queda_vacio_se_borra(self, db):
+        """Desde el 2026-12-22 el bloque que se queda sin sismos se BORRA: es
+        lo que da una reconstrucción. Antes quedaba en ceros (10 filas así en
+        producción que la reconstrucción no produce)."""
         _insert_evento(db, "g1", "2026-01-01 12:30:00.000000", 19.0, -99.0, 5.0)
         refrescar_bloque(db, "2026-01-01 12:00", 1)
         # Borrar el evento
@@ -277,18 +280,16 @@ class TestRefrescarBloque:
         db.commit()
         refrescar_bloque(db, "2026-01-01 12:00", 1)
         row = db.execute(
-            "SELECT sismo_count, chicos_count, sismo_max_mag FROM tbl_historico_sismico_raw "
+            "SELECT sismo_count, chicos_count, sismo_max_mag FROM mat_sismicidad_hora_nodo "
             "WHERE timestamp_blk='2026-01-01 12:00' AND id_nodo=1"
         ).fetchone()
-        assert row[0] == 0
-        assert row[1] == 0
-        assert row[2] is None
+        assert row is None
 
     def test_frontera_hora_59_59_999(self, db):
         _insert_evento(db, "g1", "2026-01-01 12:59:59.999000", 19.0, -99.0, 5.0)
         refrescar_bloque(db, "2026-01-01 12:00", 1)
         row = db.execute(
-            "SELECT sismo_count FROM tbl_historico_sismico_raw "
+            "SELECT sismo_count FROM mat_sismicidad_hora_nodo "
             "WHERE timestamp_blk='2026-01-01 12:00' AND id_nodo=1"
         ).fetchone()
         assert row[0] == 1
@@ -297,13 +298,13 @@ class TestRefrescarBloque:
         _insert_evento(db, "g1", "2026-01-01 13:00:00.000000", 19.0, -99.0, 5.0)
         refrescar_bloque(db, "2026-01-01 13:00", 1)
         row = db.execute(
-            "SELECT sismo_count FROM tbl_historico_sismico_raw "
+            "SELECT sismo_count FROM mat_sismicidad_hora_nodo "
             "WHERE timestamp_blk='2026-01-01 13:00' AND id_nodo=1"
         ).fetchone()
         assert row[0] == 1
         # No debe estar en el bloque anterior
         row2 = db.execute(
-            "SELECT sismo_count FROM tbl_historico_sismico_raw "
+            "SELECT sismo_count FROM mat_sismicidad_hora_nodo "
             "WHERE timestamp_blk='2026-01-01 12:00' AND id_nodo=1"
         ).fetchone()
         assert row2 is None or row2[0] == 0
@@ -319,7 +320,7 @@ class TestReconstruirTodo:
         assert n == 2  # dos bloques hora
 
         row1 = db.execute(
-            "SELECT sismo_count, chicos_count, sismo_max_mag FROM tbl_historico_sismico_raw "
+            "SELECT sismo_count, chicos_count, sismo_max_mag FROM mat_sismicidad_hora_nodo "
             "WHERE timestamp_blk='2026-01-01 12:00' AND id_nodo=1"
         ).fetchone()
         assert row1[0] == 1
@@ -327,7 +328,7 @@ class TestReconstruirTodo:
         assert row1[2] == 5.0
 
         row2 = db.execute(
-            "SELECT sismo_count, chicos_count, sismo_max_mag FROM tbl_historico_sismico_raw "
+            "SELECT sismo_count, chicos_count, sismo_max_mag FROM mat_sismicidad_hora_nodo "
             "WHERE timestamp_blk='2026-01-01 13:00' AND id_nodo=1"
         ).fetchone()
         assert row2[0] == 1

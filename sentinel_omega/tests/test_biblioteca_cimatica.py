@@ -19,7 +19,7 @@ def _conn_minima(sismos, no_sismicos=()):
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     conn.execute(
-        "CREATE TABLE tbl_historico_sismico_raw ("
+        "CREATE TABLE mat_sismicidad_hora_nodo ("
         "timestamp_blk TEXT, id_nodo INTEGER, sismo_count INTEGER DEFAULT 0, "
         "sismo_max_mag REAL DEFAULT 0.0, "
         "PRIMARY KEY (timestamp_blk, id_nodo))"
@@ -30,7 +30,7 @@ def _conn_minima(sismos, no_sismicos=()):
     )
     for ts, nodo, mag in sismos:
         conn.execute(
-            "INSERT INTO tbl_historico_sismico_raw VALUES (?,?,?,?)",
+            "INSERT INTO mat_sismicidad_hora_nodo VALUES (?,?,?,?)",
             (ts, nodo, 1, mag),
         )
     for ts, nodo, clase in no_sismicos:

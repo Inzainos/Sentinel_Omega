@@ -58,7 +58,7 @@ def main():
     for bot in BOTS:
         keys = BOT_FEATURES.get(bot)
         firmas = [json.loads(r[0]) for r in conn.execute(
-            "SELECT features_json FROM TBL_FIRMAS WHERE bot_name=? AND "
+            "SELECT features_json FROM view_firmas WHERE bot_name=? AND "
             "estado='consolidada' ORDER BY (firma_id * 2654435761) % 1000003 "
             "LIMIT ?", (bot, N_FIRMAS))]
         if not firmas:

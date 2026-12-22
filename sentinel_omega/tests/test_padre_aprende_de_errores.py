@@ -25,7 +25,7 @@ def mundo(tmp_path, monkeypatch):
     c = sqlite3.connect(ruta)
     c.execute("CREATE TABLE TBL_JUEZ_AUDITORIA (id INTEGER PRIMARY KEY, timestamp REAL, bot_name TEXT,"
               " prediccion TEXT, fase TEXT, en_vivo INTEGER, detalles_json TEXT)")
-    c.execute("CREATE TABLE tbl_historico_sismico_raw (timestamp_blk TEXT, id_nodo INT, sismo_count INT,"
+    c.execute("CREATE TABLE mat_sismicidad_hora_nodo (timestamp_blk TEXT, id_nodo INT, sismo_count INT,"
               " sismo_max_mag REAL)")
     det = json.dumps({"nodos": [{"id": 7}]})
     for i in range(300):
@@ -33,7 +33,7 @@ def mundo(tmp_path, monkeypatch):
         c.execute("INSERT INTO TBL_JUEZ_AUDITORIA (timestamp,bot_name,prediccion,fase,en_vivo,detalles_json)"
                   " VALUES (?,'padre','neutral','viva',1,?)", (ep, det))
     for h, m in ((100, 4.8), (900, 2.5)):
-        c.execute("INSERT INTO tbl_historico_sismico_raw VALUES (?,7,1,?)",
+        c.execute("INSERT INTO mat_sismicidad_hora_nodo VALUES (?,7,1,?)",
                   ((T0 + dt.timedelta(hours=h)).strftime(F), m))
     c.commit()
     c.close()

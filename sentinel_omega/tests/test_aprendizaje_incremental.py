@@ -25,7 +25,7 @@ def db(tmp_path):
     ruta = tmp_path / "aprende.db"
     conn = sqlite3.connect(ruta)
     conn.executescript("""
-        CREATE TABLE tbl_historico_sismico_raw (
+        CREATE TABLE mat_sismicidad_hora_nodo (
             timestamp_blk TEXT NOT NULL, id_nodo INTEGER NOT NULL,
             sismo_count INTEGER, sismo_max_mag REAL,
             PRIMARY KEY (timestamp_blk, id_nodo));
@@ -38,6 +38,8 @@ def db(tmp_path):
             estado TEXT DEFAULT 'nueva', primera_vista TEXT, ultima_vista TEXT,
             eventos_json TEXT DEFAULT '[]', created_at TEXT);
     """)
+    from sentinel_omega.infrastructure.database import por_modelo as _pm
+    _pm.asegurar(conn)   # vistas por modelo (2026-12-22)
     conn.commit()
     return str(ruta), conn
 
@@ -68,7 +70,7 @@ def test_desde_deja_fuera_lo_ya_aprendido(db, monkeypatch):
     ruta, conn = db
     mag = MIN_MAGNITUD_OBSERVAR + 1.0
     conn.executemany(
-        "INSERT INTO tbl_historico_sismico_raw VALUES (?,1,1,?)",
+        "INSERT INTO mat_sismicidad_hora_nodo VALUES (?,1,1,?)",
         [("2026-09-01 10:00", mag), ("2026-09-03 21:00", mag),
          ("2026-09-10 05:00", mag), ("2026-09-20 08:00", mag)])
     conn.commit()
@@ -85,7 +87,7 @@ def test_desde_deja_fuera_lo_ya_aprendido(db, monkeypatch):
 def test_sin_desde_se_recorre_todo(db, monkeypatch):
     ruta, conn = db
     mag = MIN_MAGNITUD_OBSERVAR + 1.0
-    conn.executemany("INSERT INTO tbl_historico_sismico_raw VALUES (?,1,1,?)",
+    conn.executemany("INSERT INTO mat_sismicidad_hora_nodo VALUES (?,1,1,?)",
                      [("2026-09-01 10:00", mag), ("2026-09-20 08:00", mag)])
     conn.commit()
     vistos = []
@@ -99,7 +101,7 @@ def test_sin_desde_se_recorre_todo(db, monkeypatch):
 def test_el_incremental_toma_el_corte_solo(db, monkeypatch):
     ruta, conn = db
     mag = MIN_MAGNITUD_OBSERVAR + 1.0
-    conn.executemany("INSERT INTO tbl_historico_sismico_raw VALUES (?,1,1,?)",
+    conn.executemany("INSERT INTO mat_sismicidad_hora_nodo VALUES (?,1,1,?)",
                      [("2026-09-01 10:00", mag), ("2026-09-20 08:00", mag)])
     conn.execute("INSERT INTO TBL_FIRMAS (firma_id, bot_name, event_class, features_json) "
                  "VALUES (1,'beta1','SISMO_M5','{}')")

@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from unittest.mock import patch, MagicMock
 
 from sentinel_omega.core import schumann_vivo as sv
+from sentinel_omega.infrastructure.database import schumann_diario as sd
 
 
 def _conn_con_vivo(ahora: float = None):
@@ -28,10 +29,7 @@ def _conn_con_vivo(ahora: float = None):
         # Insertar histórico simulado: 7 días previos con éxito para evitar fallback automático
         for i in range(1, 8):
             fecha = time.strftime("%Y-%m-%d", time.gmtime(ahora - i * 86400))
-            conn.execute(
-                f"INSERT INTO {sv.TABLA_DIARIO} (fecha, actividad, fuente) VALUES (?, ?, ?)",
-                (fecha, 2.5, "tomsk_wpc_corte_diario")
-            )
+            sd.guardar_tomsk(conn, fecha, "corte_diario", 2.5)
         conn.commit()
     return conn
 
@@ -93,9 +91,9 @@ class TestCorteDiario:
         r = sv.corte_diario(conn, ahora=t0)
         assert r["estado"] == "sin_senal" and r["actividad"] is None
         assert r["fuente"] == "tomsk_fallido"
-        n = conn.execute("SELECT COUNT(*) FROM tbl_schumann_diario").fetchone()[0]
+        n = conn.execute("SELECT COUNT(*) FROM view_schumann_diario").fetchone()[0]
         assert n == 8  # 7 histórico + 1 tomsk_fallido
-        fila = conn.execute("SELECT actividad, fuente FROM tbl_schumann_diario WHERE fecha = ?",
+        fila = conn.execute("SELECT actividad, fuente FROM view_schumann_diario WHERE fecha = ?",
                            (time.strftime("%Y-%m-%d", time.gmtime(t0)),)).fetchone()
         assert fila[0] is None and fila[1] == "tomsk_fallido"
 
@@ -154,7 +152,7 @@ class TestCorteDiarioProcedencia:
         assert resultado["estado"] == "en_vivo"
         fila = conn.execute(
             "SELECT actividad, actividad_raw, escala, fuente_timestamp, "
-            "atraso_segundos, sesgo_aplicado FROM tbl_schumann_diario "
+            "atraso_segundos, sesgo_aplicado FROM view_schumann_diario "
             "WHERE fecha='2026-11-07'"
         ).fetchone()
         assert fila == (
@@ -169,12 +167,13 @@ class TestCorteDiarioProcedencia:
             (2.5, "wpc_tomsk_pct", "lectura_dudosa"),
         ):
             conn = _conn_con_vivo()
-            conn.execute(
-                "INSERT INTO tbl_schumann_diario "
-                "(fecha, actividad, fuente, escala, cuarentena_motivo) "
-                "VALUES (?,?,?,?,?)",
-                (hoy, valores[0], "resonanceone_live", valores[1], valores[2]),
-            )
+            # Normalizado (2026-12-22): otra escala = otra API (su tabla);
+            # la cuarentena es una anotación hija de la medición de Tomsk.
+            if valores[1] == "wpc_tomsk_pct":
+                sd.guardar_tomsk(conn, hoy, "corte_diario", valores[0])
+                sd.poner_cuarentena(conn, "tomsk", hoy, valores[2], "2026-12-22T00:00:00Z")
+            else:
+                sd.guardar_resonanceone(conn, hoy, "live", valores[0], valores[1])
             assert sv.actividad_del_dia(conn) is None
             conn.close()
 
@@ -189,7 +188,7 @@ class TestCorteDiarioProcedencia:
         assert resultado["estado"] == "en_vivo"
         assert conn.execute(
             "SELECT escala, fuente_timestamp, atraso_segundos "
-            "FROM tbl_schumann_diario WHERE fecha='2026-12-02'"
+            "FROM view_schumann_diario WHERE fecha='2026-12-02'"
         ).fetchone() == (
             "wpc_tomsk_pct", "2026-12-02T00:00:00Z", 5400.0,
         )
@@ -208,7 +207,7 @@ class TestCorteDiarioProcedencia:
         assert resultado["actividad"] == 0.0
         fecha = time.strftime("%Y-%m-%d", time.gmtime(t0))
         assert conn.execute(
-            "SELECT actividad FROM tbl_schumann_diario WHERE fecha=?", (fecha,)
+            "SELECT actividad FROM view_schumann_diario WHERE fecha=?", (fecha,)
         ).fetchone()[0] == 0.0
         assert conn.execute(
             "SELECT en_vivo, schumann_activity FROM tbl_schumann_vivo"
@@ -286,7 +285,7 @@ class TestEnriquecerHistorico:
         tbl_enjambre_telemetria — el evento lleva el Schumann de SU nodo."""
         conn = sqlite3.connect(":memory:")
         conn.execute(
-            "CREATE TABLE tbl_historico_sismico_raw ("
+            "CREATE TABLE mat_sismicidad_hora_nodo ("
             "timestamp_blk TEXT, id_nodo INTEGER, sismo_count INTEGER, "
             "sismo_max_mag REAL, PRIMARY KEY (timestamp_blk, id_nodo))"
         )
@@ -303,7 +302,7 @@ class TestEnriquecerHistorico:
                 (base % h, 25, None, 1, 2.0 + h * 0.1),
             )
         conn.execute(
-            "INSERT INTO tbl_historico_sismico_raw VALUES (?,?,?,?)",
+            "INSERT INTO mat_sismicidad_hora_nodo VALUES (?,?,?,?)",
             (base % 12, 25, 1, 5.5),
         )
         conn.commit()

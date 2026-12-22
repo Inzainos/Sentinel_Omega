@@ -259,7 +259,7 @@ def fetch_space_weather(days: int = 30) -> Optional[SpaceWeather]:
 
     # products/solar-wind/{plasma,mag}-7-day.json: 404 desde 2026-09-10 (toda
     # la familia, también 1-day). Sin sustituto de 7 días; las ventanas largas
-    # salen de tbl_clima_espacial_raw (_space_weather_from_db).
+    # salen de view_clima_espacial (_space_weather_from_db).
 
     proton_by_day: Dict[str, list] = defaultdict(list)
     for url in _SWPC_PROTON_URLS:
@@ -352,7 +352,7 @@ def _schumann_from_wpc(db_path: Optional[Path] = None) -> Optional[SchumannData]
             day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
             conn = sqlite3.connect(str(db_path), timeout=5)
             cols = {r[1] for r in conn.execute(
-                "PRAGMA table_info(tbl_schumann_diario)"
+                "PRAGMA table_info(view_schumann_diario)"
             )}
             filtros = ["fecha = ?"]
             if "escala" in cols:
@@ -365,7 +365,7 @@ def _schumann_from_wpc(db_path: Optional[Path] = None) -> Optional[SchumannData]
             fila = conn.execute(
                 "SELECT actividad, actividad_raw, frecuencia_hz, fuente, "
                 "calidad, confianza, sesgo_aplicado "
-                f"FROM tbl_schumann_diario WHERE {' AND '.join(filtros)}",
+                f"FROM view_schumann_diario WHERE {' AND '.join(filtros)}",
                 (day,),
             ).fetchone()
             conn.close()
@@ -489,13 +489,13 @@ def _schumann_from_db(days: int, db_path=None) -> Optional[SchumannData]:
 
 
 def _schumann_from_diario(days: int, db_path=None) -> Optional[SchumannData]:
-    """Serie multi-día desde tbl_schumann_diario (corte diario WPC).
+    """Serie multi-día desde view_schumann_diario (corte diario WPC).
 
     H20 (2026-11-26): `_schumann_from_wpc` devuelve UN SOLO DÍA (la fila
     de hoy del corte diario) y `fetch_schumann` lo devolvía tal cual — una
     serie de n=1 que `cross._pearson` descarta (MIN_POINTS=7) y dejaba
     `schumann_coupling` en NaN ciclo tras ciclo. La historia diaria SÍ
-    existe: `tbl_schumann_diario` lleva `actividad` por día (14 días
+    existe: `view_schumann_diario` lleva `actividad` por día (14 días
     medidos 2026-11-13..26; frecuencia_hz NULL salvo 2026-11-13). Cada fila
     es la medición de SU día (corte diario), no un LOCF: es_locf=False.
     La amplitud usa el mismo mapeo que WPC/DB (`max(0.05, act/100)`); la
@@ -516,7 +516,7 @@ def _schumann_from_diario(days: int, db_path=None) -> Optional[SchumannData]:
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
     try:
         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-        cols = {r[1] for r in con.execute("PRAGMA table_info(tbl_schumann_diario)")}
+        cols = {r[1] for r in con.execute("PRAGMA table_info(view_schumann_diario)")}
         sel = "fecha, actividad, frecuencia_hz" if "frecuencia_hz" in cols else "fecha, actividad, NULL"
         filtros = ["fecha >= ?"]
         if "escala" in cols:
@@ -527,7 +527,7 @@ def _schumann_from_diario(days: int, db_path=None) -> Optional[SchumannData]:
         if "cuarentena_motivo" in cols:
             filtros.append("cuarentena_motivo IS NULL")
         rows = con.execute(
-            f"SELECT {sel} FROM tbl_schumann_diario "
+            f"SELECT {sel} FROM view_schumann_diario "
             f"WHERE {' AND '.join(filtros)} ORDER BY fecha",
             (cutoff,),
         ).fetchall()
@@ -581,7 +581,7 @@ def fetch_schumann(days: int = 30) -> Optional[SchumannData]:
     """
     Fetch Schumann resonance SR1 data.
     Order: Tomsk monthly TXT (legacy) → diario multi-día
-    (tbl_schumann_diario) + punto WPC de hoy si es nuevo → DB vivo LOCF.
+    (view_schumann_diario) + punto WPC de hoy si es nuevo → DB vivo LOCF.
     Returns None on total failure (never invents 7.83/0 series).
 
     H20 (2026-11-26): el orden viejo era TXT → WPC (1 día) → DB LOCF, y
@@ -784,7 +784,7 @@ def fetch_trends(
 # ---------------------------------------------------------------------------
 
 def _space_weather_from_db(days: int) -> Optional[SpaceWeather]:
-    """Drivers geofísicos desde tbl_clima_espacial_raw (agregado diario).
+    """Drivers geofísicos desde view_clima_espacial (agregado diario).
 
     NOAA descontinuó products/solar-wind/{mag,plasma}-7-day.json (404 toda la
     familia) y los rtsw solo cubren ~24 h, insuficiente para la ventana de 14
@@ -809,7 +809,7 @@ def _space_weather_from_db(days: int) -> Optional[SpaceWeather]:
             "SELECT substr(timestamp_blk,1,10) AS d, "
             "       MAX(kp_max), AVG(kp_promedio), MIN(bz_min), AVG(bz_promedio), "
             "       AVG(viento_solar_avg), MAX(proton_flux_10mev) "
-            "FROM tbl_clima_espacial_raw "
+            "FROM view_clima_espacial "
             "WHERE substr(timestamp_blk,1,10) >= ? "
             "GROUP BY d ORDER BY d",
             (cutoff,),

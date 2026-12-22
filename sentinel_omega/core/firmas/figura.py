@@ -6,8 +6,8 @@ puntos y se z-normaliza, asi que la comparacion es sobre la FORMA --- invariante
 al nivel y a la escala --- y no sobre la magnitud.
 
 Canales con serie horaria real (medido 2026-10-09):
-  tbl_clima_espacial_raw      287.105 filas  1994-2026  (Bz, viento, Kp, protones)
-  tbl_astronomia_cinematica   280.352 filas  1994-2025  (LOD, fase lunar)
+  view_clima_espacial      287.105 filas  1994-2026  (Bz, viento, Kp, protones)
+  view_astronomia_cinematica   280.352 filas  1994-2025  (LOD, fase lunar)
 Schumann queda FUERA a proposito: 880 filas, un nodo, 76 % con el mismo valor.
 """
 from __future__ import annotations
@@ -59,8 +59,8 @@ def figura(conn, ts_fin: str, id_nodo: int | None = None,
          "FROM {tabla} WHERE timestamp_blk < ? "
          "AND timestamp_blk >= datetime(?, '-{v} hours')")
 
-    for tabla, canales in (("tbl_clima_espacial_raw", CANALES_CLIMA),
-                           ("tbl_astronomia_cinematica", CANALES_ASTRO)):
+    for tabla, canales in (("view_clima_espacial", CANALES_CLIMA),
+                           ("view_astronomia_cinematica", CANALES_ASTRO)):
         sql = q.format(cols=", ".join(canales), tabla=tabla, v=VENTANA_H)
         try:
             filas = conn.execute(sql, (ts_fin, ts_fin, ts_fin)).fetchall()
@@ -71,7 +71,7 @@ def figura(conn, ts_fin: str, id_nodo: int | None = None,
 
     if con_sismo and id_nodo is not None:
         sql = ("SELECT (julianday(?) - julianday(timestamp_blk)) * 24.0, sismo_count "
-               f"FROM tbl_historico_sismico_raw WHERE id_nodo = ? "
+               f"FROM mat_sismicidad_hora_nodo WHERE id_nodo = ? "
                "AND timestamp_blk < ? AND timestamp_blk >= datetime(?, "
                f"'-{VENTANA_H} hours')")
         try:

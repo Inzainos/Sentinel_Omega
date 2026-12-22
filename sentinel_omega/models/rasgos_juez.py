@@ -51,7 +51,7 @@ hace. Aquí manda lo medido.
 **Un rasgo que no se reproduce, no se escribe.** Sólo se conservan los que la
 validación respalda (`RASGOS_VALIDADOS`). Se quedaron fuera, con su motivo:
 
-  * `fase_lunar`, `es_sicigia`: `tbl_astronomia_cinematica` se paró el
+  * `fase_lunar`, `es_sicigia`: `view_astronomia_cinematica` se paró el
     2025-12-31, así que la fila «más reciente» tiene nueve meses. En vivo la
     fase la calcula la efeméride del propio ciclo, no esta tabla
   * `sismo_count_win`, `sismo_count_72h`: en vivo valen **500 constante** ---
@@ -166,7 +166,7 @@ def _clima(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
     filas = conn.execute(
         "SELECT bz_promedio, bz_min, viento_solar_avg, viento_solar_max, "
         "       kp_promedio, kp_max, proton_flux_10mev "
-        "FROM tbl_clima_espacial_raw "
+        "FROM view_clima_espacial "
         "WHERE timestamp_blk >= ? AND timestamp_blk <= ? "
         "ORDER BY timestamp_blk",
         (ini, fin),
@@ -207,7 +207,7 @@ def _clima(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
 def _sismos(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
     fila = conn.execute(
         "SELECT SUM(sismo_count), MAX(sismo_max_mag) "
-        "FROM tbl_historico_sismico_raw "
+        "FROM mat_sismicidad_hora_nodo "
         "WHERE timestamp_blk >= ? AND timestamp_blk <= ?",
         (ini, fin),
     ).fetchone()
@@ -292,11 +292,10 @@ def _xray(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
 
 
 def _trends(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(tbl_trends_vivo)")}
-    filtro_fuente = "AND fuente='trends'" if "fuente" in cols else ""
+    # Solo Google Trends, de su tabla (2026-12-22); Wikipedia no entra.
     fila = conn.execute(
-        "SELECT solar_interest, fecha FROM tbl_trends_vivo "
-        f"WHERE fecha <= ? {filtro_fuente} ORDER BY fecha DESC LIMIT 1",
+        "SELECT solar_interest, fecha FROM fact_atencion_trends "
+        "WHERE fecha <= ? ORDER BY fecha DESC LIMIT 1",
         (fin[:10],),
     ).fetchone()
     if not fila or fila[0] is None:
@@ -309,7 +308,7 @@ def _trends(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
 def _lunar(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
     fila = conn.execute(
         "SELECT fase_lunar_pct, es_sicigia, timestamp_blk "
-        "FROM tbl_astronomia_cinematica "
+        "FROM view_astronomia_cinematica "
         "WHERE timestamp_blk <= ? ORDER BY timestamp_blk DESC LIMIT 1",
         (fin,),
     ).fetchone()
@@ -367,7 +366,7 @@ def _marea(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
 
 def _finanzas(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
     filas = conn.execute(
-        "SELECT volatilidad_24h, vix FROM tbl_psique_financiera "
+        "SELECT volatilidad_24h, vix FROM view_psique_financiera "
         "WHERE timestamp_blk >= ? AND timestamp_blk <= ? ORDER BY timestamp_blk",
         (ini, fin),
     ).fetchall()

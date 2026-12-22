@@ -43,6 +43,8 @@ MEMORIA = (
     ("tbl_sesgo_aprendizaje", ""),
     ("tbl_factores_lag", ""),
     ("tbl_lag_anticipacion", ""),
+    ("calc_lag_sondeo", ""),           # sondeos del lag (2026-12-22)
+    ("calc_lag_corrida", ""),
     # Bandas por lugar. `tbl_bandas_lugar_lectura` NO va: son lecturas en vivo.
     ("tbl_bandas_lugar", ""),
     ("tbl_bandas_lugar_dominio", ""),

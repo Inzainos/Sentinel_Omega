@@ -11,8 +11,8 @@ from sentinel_omega.core.firmas import bandas_lugar_memoria as m
 
 def _base(eventos):
     c = sqlite3.connect(":memory:")
-    c.execute("CREATE TABLE tbl_historico_sismico_raw (timestamp_blk TEXT, id_nodo INT, sismo_max_mag REAL)")
-    c.executemany("INSERT INTO tbl_historico_sismico_raw VALUES (?,?,?)", eventos)
+    c.execute("CREATE TABLE mat_sismicidad_hora_nodo (timestamp_blk TEXT, id_nodo INT, sismo_max_mag REAL)")
+    c.executemany("INSERT INTO mat_sismicidad_hora_nodo VALUES (?,?,?)", eventos)
     return c
 
 

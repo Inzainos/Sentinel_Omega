@@ -32,7 +32,7 @@ def _conn_sintetico(horas=2400, anchor_seismo=30, anchor_solar=30):
         "id_nodo INTEGER, event_class TEXT, fuente TEXT, intensidad REAL)"
     )
     conn.execute(
-        "CREATE TABLE tbl_historico_sismico_raw (timestamp_blk TEXT, "
+        "CREATE TABLE mat_sismicidad_hora_nodo (timestamp_blk TEXT, "
         "id_nodo INTEGER, sismo_count INTEGER DEFAULT 0, "
         "sismo_max_mag REAL DEFAULT 0.0, "
         "PRIMARY KEY (timestamp_blk, id_nodo))"
@@ -48,6 +48,8 @@ def _conn_sintetico(horas=2400, anchor_seismo=30, anchor_solar=30):
             "INSERT INTO tbl_clima_espacial_raw VALUES (?,?,?,?,?,?)",
             (ts, bz, 0.1, viento, kp, 5.0 if tormenta else 4.0),
         )
+    from sentinel_omega.infrastructure.database import clima_espacial as _ce
+    _ce.asegurar(conn)  # historia → fact_clima_legado + vista (2026-12-22)
     # anclas sísmicos en la primera banda quieta, con ventana completa.
     # Magnitud DISTINTA por ancla: el dedup del módulo (nodo+mag a ≤12 h =
     # el mismo sismo) colapsaría magnitudes repetidas.
@@ -55,7 +57,7 @@ def _conn_sintetico(horas=2400, anchor_seismo=30, anchor_solar=30):
         h = 400 + i * 5
         ts = (base + dt.timedelta(hours=h)).strftime("%Y-%m-%d %H:%M")
         conn.execute(
-            "INSERT OR IGNORE INTO tbl_historico_sismico_raw VALUES (?,?,?,?)",
+            "INSERT OR IGNORE INTO mat_sismicidad_hora_nodo VALUES (?,?,?,?)",
             (ts, 25, 1, 4.5 + (i % 20) * 0.1),
         )
     # anclas solares en plena banda de tormenta
@@ -94,6 +96,8 @@ def test_huella_sin_lectura_si_no_hay_cobertura():
         ts = (base + dt.timedelta(hours=h)).strftime("%Y-%m-%d %H:%M")
         conn.execute("INSERT INTO tbl_clima_espacial_raw VALUES (?,?,?,?,?,?)",
                      (ts, 1.0, 0.1, 300.0, 1.0, 4.0))
+    from sentinel_omega.infrastructure.database import clima_espacial as _ce
+    _ce.asegurar(conn)  # historia → fact_clima_legado + vista (2026-12-22)
     assert cs._huella_de_filas(cs._ventana(conn, "2020-01-02 00:00")) is None
 
 

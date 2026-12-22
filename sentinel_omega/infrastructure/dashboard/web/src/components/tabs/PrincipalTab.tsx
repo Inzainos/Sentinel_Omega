@@ -39,8 +39,12 @@ export function PrincipalTab() {
   const hm = usePoll(hmF, 60000)
 
   const acData = ac.data as Record<string, unknown> | undefined
-  const asertVivaGlobal = acData?.asertividad_viva_global
+  // Vara canónica (capa ETL, 2026-12-22): aciertos / ventanas juzgadas, con
+  // las falsas alarmas en el denominador y la del bot mudo al lado.
+  const asertVivaGlobal = acData?.vara_asertividad_global
   const asertGlobal = asertVivaGlobal != null ? `${(Number(asertVivaGlobal) * 100).toFixed(1)}%` : "---"
+  const asertMuda = acData?.vara_asertividad_muda_global != null
+    ? `${(Number(acData.vara_asertividad_muda_global) * 100).toFixed(1)}%` : "sin dato"
   const gananciaReal = acData?.ganancia_real != null ? `${Number(acData.ganancia_real).toFixed(2)}x` : "---"
   const tmx = (hm.data?.telemetry_x_events || {}) as {
     present?: boolean
@@ -134,7 +138,7 @@ export function PrincipalTab() {
           label="ASERTIVIDAD GLOBAL"
           value={asertGlobal}
           accent="#10b981"
-          hint="aciertos/(aciertos+fallos) - cuenta los silencios, sin falsos positivos"
+          hint={`aciertos / ventanas juzgadas (cuenta silencios y falsas alarmas) · bot que nunca alarma: ${asertMuda}`}
           size="md"
         />
         <KpiCard

@@ -141,7 +141,7 @@ de horas vivas no-neutral.
   en ventanas de CALMA del mismo nodo, **315 de 978 firmas con lag (32 %) no
   emparejan en calma** --- ahí el lag es tiempo de aviso --- y 663 sí, con vida
   igual o mayor: su número mide cuánto DURA el patrón. El promedio por clase
-  (`tbl_lag_anticipacion`) cuenta **solo las específicas**, y `lag_calma_n`
+  (`view_lag_anticipacion`, antes `tbl_lag_anticipacion`) cuenta **solo las específicas**, y `lag_calma_n`
   tiene tres valores (`0` específica, `>0` persiste, `NULL` sin medir) que hay
   que tratar como tres.
 - **Entrenamiento en 3 fases:** Fase 1 reconocimiento sísmico (sin castigo) → Fase 1b reconocimiento no sísmico (erupciones VEI≥3 + tormentas solares Kp≥6) → Fase 2
@@ -165,7 +165,7 @@ de horas vivas no-neutral.
 - **NO tiene modelos ONNX aprobados**: compuerta de habilidad negó a los 7 (AUC ~0.5 vs nulo-por-nodo 0.899).
 - **NO mide frecuencia Schumann en vivo**: retirada 2026-10-09; solo ACTIVIDAD (intensidad WPC Tomsk).
 - **Arquitectura viva**: 8 bots votantes + Juez. `jupiter` RETIRADO 2026-10-18 (0 alertas en 168 ciclos, 0 exigibles).
-- **Firmas (medido 18-oct)**: 23.274 consolidadas, 11.377 exigibles (49%). `exigible` = lift relativo ≥2.0 + suelo aciertos.
+- **Firmas (medido 2026-12-22)**: 48.112 consolidadas, 12.860 exigibles (27 %) de 76.082. El 18-oct eran 23.274 / 11.377 (49 %). `exigible` = lift relativo ≥2.0 + suelo aciertos.
 - **Familias**: `space_weather` (alfa1/alfa2), `schumann_cymatics` (beta1/beta2), `financial_sentiment` (delta). Consenso: ≥2 familias + ≥2 alertas + corroboración schumann_cymatics > 0.3.
 
 ## Estado medido 2026-12-13 (cadena Delta + fix H-FETCH D1–D6)
@@ -189,7 +189,8 @@ de horas vivas no-neutral.
   (GO del Capitán), junto con el 2.º pase (H20-F4, O-ITEM5-6) y M4-M09. H12: trial NO-GO sobre
   historial consolidado / GO CONDICIONAL con 9 condiciones sobre el actual;
   la decisión es del Capitán, igual que P1 (sutura motor Delta ↔ bot Delta).
-- **Delta apagado por compuerta**: vector 18 vivo desde el 2026-11-26, sin
+- **ONNX de Delta apagado por compuerta** (su REGLA sí vota: WATCH en 71 de
+  71 rondas vivas a 30 días, medido 2026-12-22): vector 18 vivo desde el 2026-11-26, sin
   modelo en el vivo, AUC 0.4630 y ganancia −0.3807 (2026-12-08, cuarta
   medición que niega). No restaurar el fósil, no reencender por decreto, no
   `--sin-compuerta`.
@@ -234,7 +235,7 @@ sentinel_omega/     El sistema (8 bots + notificador + Padre + Juez, pipeline, D
 data/               symlink: SENTINEL_OMEGA_PRO.db -> sentinel_omega/data/SENTINEL_OMEGA_PRO.db
 deploy/             Operación: generar_reporte.py, systemd/Windows, atajo iOS, .env.example, archivos .service para systemd --user
 estado/             Reportes publicados: REPORTE.md (último) + historial/AAAA/MM/ (versionado)
-.github/workflows/  roy-vigilante.yml — corre un ciclo cada 2h en GitHub Actions (serverless)
+.github/workflows/  roy-vigilante.yml — DESHABILITADO desde 2026-11-12 (D6); los ritmos los corre el timer local sentinel-omega-rutinas
 ```
 
 **Base de datos:** `data/SENTINEL_OMEGA_PRO.db` es un **enlace simbólico** a
@@ -260,7 +261,7 @@ canónica bajo `data/`.
 # Tests — desde la raíz del repo (/home/deamon/Sentinel_Omega) con el venv
 # del repo (NO es el de las units; las units usan .venv_unified).
 cd /home/deamon/Sentinel_Omega && .venv/bin/python -m pytest sentinel_omega/tests/ -q
-# Conteo y resultado REALES (2026-12-22): 2,127 pruebas en la suite completa
+# Conteo y resultado REALES (2026-12-22): 2,218 pruebas en la suite completa
 # sobre copia congelada; solo fallan las 2 de alfa2 de test_pipeline.py, que
 # piden la base real (pasan en producción). Antes: `estado/BITACORA_2026-11-13.md`. Las cifras
 # anteriores ("1.309 tests; 2 fallan") eran del 2026-10-11 y no se habían
@@ -344,7 +345,7 @@ Todos los servicios viven en `~/.config/systemd/user/` y se gestionan con
 | `sentinel-omega-dashboard-api.service` | FastAPI API | activo | 8787 |
 | `sentinel-omega-dashboard-dash.service` | **Dash/Plotly principal** (login + 17 tabs) | activo | **8128** |
 | `sentinel-omega-dashboard-web.service` | React/Vite (legacy) | **disabled/inactive** (medido 2026-12-22) | — |
-| `sentinel-omega-dashboard-spa.service` | SPA React ya compilada, servida por `dashboard/web/spa_server.py` | activo | 5173 (127.0.0.1) |
+| `sentinel-omega-dashboard-spa.service` | SPA React ya compilada, servida por `dashboard/web/spa_server.py`; reenvía `/api/*` a 8787 (desde 2026-12-22) | activo | 5173 (127.0.0.1) |
 | `sentinel-omega-dashboard.service` | Streamlit legacy | activo | 8510 (127.0.0.1) |
 | `sentinel-omega-d8.service` + `-d8-snapshots.timer` | Espacio D8 estático; publica 14 endpoints de :8787 en `estado/snapshots/` cada 15 min | activo | 8179 (127.0.0.1) |
 | `sentinel-omega-reconciliar-usgs.timer` | Corrección contra el catálogo USGS (`--reconciliar --dias 7`) | activo | 00:00 y 12:00 |
@@ -519,7 +520,10 @@ dispara la revisión del Padre y, si amerita, aviso por Telegram.
   `os.path.exists` y los ocho `.onnx` en disco no habían pasado nunca por la
   compuerta. Tres estados: aprobado con su AUC, negado con el motivo, y **sin
   medir** --- que no es ninguno de los dos. Sale de `models/models_meta.json`.
-- **La vara del Juez va en el digesto** (`get_vara_juez`): asertividad JUNTO a
+- **La vara del Juez va en el digesto** — OJO (2026-12-22): `get_vara_juez` y
+  `get_model_status` existen en `consenso_vigilante.py` pero NADIE las llama;
+  hoy la vara viaja por las plantillas y la MiniApp (`baseline.vara_viva`).
+  La regla de fondo sigue: asertividad JUNTO a
   su ganancia, nunca una sola. Medido: ganancia 1,17× con asertividad 35,3 %
   contra **97,1 % de un bot que nunca alarma**.
 - **Inmediato SOLO sin precedentes** (`is_unprecedented`): cimática NUEVO, firma nueva, muro kind nuevo, SYSTEM_DEAD. Precursores/firmas recurrentes → digest.

@@ -36,7 +36,7 @@ from sentinel_omega.infrastructure.database.repository import SentinelRepository
 from sentinel_omega.core.precursor.risk_calculator import classify_risk
 
 from sentinel_omega.infrastructure.dashboard.ask_faq import answer_question
-from sentinel_omega.core.precursor.baseline import evaluar_veredictos
+from sentinel_omega.core.precursor.baseline import veredicto_ganancia
 
 PHI = 1.6180339887
 TLAXCALA_LAT = 19.31
@@ -209,7 +209,7 @@ class ReadOnlyRepository(SentinelRepository):
             dict(r)
             for r in self._ro_execute(
                 "SELECT bot_name, peso, aciertos, fallos, updated_at "
-                "FROM TBL_PESOS_BOTS ORDER BY aciertos DESC"
+                "FROM view_pesos_bots ORDER BY aciertos DESC"
             ).fetchall()
         ]
         recent = [
@@ -236,32 +236,15 @@ class ReadOnlyRepository(SentinelRepository):
         # escribiendo a la vez (usuario + root) y se marcaron 603 veredictos
         # duplicados con `en_vivo=0`. La vista `viva_real` sólo filtra por fase,
         # así que sin esta cláusula esos 603 vuelven a entrar en la cuenta.
-        counts = {
-            r["resultado"]: r["n"]
-            for r in self._ro_execute(
-                """SELECT resultado, COUNT(*) AS n
-                   FROM TBL_JUEZ_AUDITORIA
-                   WHERE resultado IN ('ACIERTO','FALLO','FALSO_POSITIVO')
-                     AND fase = 'viva'
-                     AND COALESCE(en_vivo, 1) = 1
-                   GROUP BY resultado"""
-            ).fetchall()
-        }
-        aciertos = int(counts.get("ACIERTO", 0))
-        fallos = int(counts.get("FALLO", 0))
-        fps = int(counts.get("FALSO_POSITIVO", 0))
-        total = max(aciertos + fallos + fps, 1)
-        # Y la asertividad no se sirve sola: cuenta como acierto cada silencio
-        # en el que no pasó nada, y eso es casi todo. Al lado va la ganancia.
-        filas = [
-            (r["verdad"] or "", r["resultado"] or "")
-            for r in self._ro_execute(
-                "SELECT verdad, resultado FROM TBL_JUEZ_AUDITORIA "
-                "WHERE fase = 'viva' AND COALESCE(en_vivo, 1) = 1 "
-                "AND resultado != 'PENDIENTE' AND verdad != ''"
-            ).fetchall()
-        ]
-        m = evaluar_veredictos(filas)
+        # La vara viene de la capa ETL (`v_out_vara_viva`, 2026-12-22): la misma
+        # fila que leen /api/bots, el Dash, la MiniApp y el vigilante. Antes
+        # los conteos de aquí no excluían las verdades vacías y su Molchan sí.
+        v = self._ro_execute(
+            "SELECT * FROM v_out_vara_viva WHERE alcance = 'todos'").fetchone()
+        v = dict(v) if v else {}
+        aciertos = int(v.get("aciertos") or 0)
+        fallos = int(v.get("fallos") or 0)
+        fps = int(v.get("falsos_positivos") or 0)
         return {
             "pesos": pesos,
             "recent": recent,
@@ -269,20 +252,22 @@ class ReadOnlyRepository(SentinelRepository):
                 "aciertos": aciertos,
                 "fallos": fallos,
                 "falsos_positivos": fps,
-                "asertividad": aciertos / total,
+                # Sin veredictos no hay asertividad: None, no 0.
+                "asertividad": v.get("asertividad"),
                 "total_resueltos": aciertos + fallos + fps,
                 "asertividad_nota": (
                     "Cuenta como acierto cada silencio en el que no pasó nada; "
                     "la calma es el 98 % de las ventanas. Para saber si el "
                     "sistema aporta información, mirar ganancia_real."
                 ),
-                "ganancia_real": m.ganancia if m else None,
-                "precision_alarma": m.precision if m else None,
-                "tasa_base": m.tasa_base if m else None,
-                "asertividad_bot_mudo": m.asertividad_muda if m else None,
-                "veredicto_ganancia": m.veredicto if m else None,
-                "eventos_detectados": m.detectados if m else None,
-                "eventos_totales": m.con_evento if m else None,
+                "ganancia_real": v.get("ganancia"),
+                "precision_alarma": v.get("precision"),
+                "tasa_base": v.get("tasa_base"),
+                "asertividad_bot_mudo": v.get("asertividad_muda"),
+                "veredicto_ganancia": veredicto_ganancia(v.get("ganancia")) if v else None,
+                "eventos_detectados": v.get("detectados"),
+                "eventos_totales": v.get("con_evento"),
+                "fuente": "v_out_vara_viva",
             },
         }
 
@@ -707,7 +692,7 @@ def correlaciones() -> Dict[str, Any]:
 
 @app.get("/api/bots")
 def bots() -> Dict[str, Any]:
-    rows = _rows("SELECT bot_name, peso, aciertos, fallos, updated_at FROM TBL_PESOS_BOTS ORDER BY bot_name")
+    rows = _rows("SELECT bot_name, peso, aciertos, fallos, updated_at FROM view_pesos_bots ORDER BY bot_name")
     # Los RETIRADOS no se sirven en las superficies activas (ver BOTS_RETIRADOS
     # arriba): su peso congelado junto a los vivos se lee como «todavía vota».
     rows = [r for r in rows if str(r.get("bot_name") or "").lower() not in BOTS_RETIRADOS]
@@ -781,13 +766,20 @@ def bots() -> Dict[str, Any]:
             " SUM(CASE WHEN estado='consolidada' THEN 1 ELSE 0 END) consolidadas, "
             " SUM(CASE WHEN estado='consolidada' AND COALESCE(exigible,1)=1 "
             "          THEN 1 ELSE 0 END) exigibles "
-            "FROM TBL_FIRMAS GROUP BY bot_name"
+            "FROM view_firmas GROUP BY bot_name"
         ):
             exigibles[str(r.get("bot_name") or "").lower()] = {
                 "consolidadas": int(r.get("consolidadas") or 0),
                 "exigibles": int(r.get("exigibles") or 0),
             }
 
+    # La vara canónica por bot (capa ETL, 2026-12-22), AL LADO de la
+    # asertividad del marcador: esa sigue saliendo de TBL_PESOS_BOTS (sin
+    # falsas alarmas) porque la SPA la dibuja; cambiar qué significa ese
+    # campo es decisión del Capitán. Estos campos sí son la vara viva.
+    vara_bot = {str(v.get("bot_name") or "").lower(): v for v in _rows(
+        "SELECT bot_name, ventanas, asertividad, asertividad_muda, ganancia "
+        "FROM v_out_vara_viva WHERE alcance = 'bot'")} if _table_exists("v_out_vara_viva") else {}
     enriched = []
     sum_a = sum_f = 0
     padre = None
@@ -804,6 +796,10 @@ def bots() -> Dict[str, Any]:
             **r,
             "asertividad_viva_individual": rate,
             "n": den,
+            "vara_asertividad": vara_bot.get(nombre_l, {}).get("asertividad"),
+            "vara_asertividad_muda": vara_bot.get(nombre_l, {}).get("asertividad_muda"),
+            "vara_ganancia": vara_bot.get(nombre_l, {}).get("ganancia"),
+            "vara_ventanas": vara_bot.get(nombre_l, {}).get("ventanas"),
             # El voto, al lado del marcador. None cuando no se pudo calcular:
             # no se rellena con el marcador para que no parezcan lo mismo.
             "peso_voto": voto.get(nombre_l),
@@ -915,36 +911,25 @@ def bots() -> Dict[str, Any]:
     molchan = None
     falsos_positivos_total = None
     veredictos_sistema = None
-    if _table_exists("TBL_JUEZ_AUDITORIA"):
-        filas = [
-            (r.get("verdad") or "", r.get("resultado") or "")
-            for r in _rows(
-                "SELECT verdad, resultado FROM viva_real "
-                "WHERE COALESCE(en_vivo, 1) = 1 "
-                "AND resultado != 'PENDIENTE' AND verdad != ''"
-            )
-        ]
-        molchan = evaluar_veredictos(filas)
+    if _table_exists("v_out_vara_viva"):
+        # Capa ETL (2026-12-22): la misma fila que el resumen, el Dash, la
+        # MiniApp y el vigilante. Los conteos y el Molchan salen del MISMO
+        # universo (antes los conteos no excluían las verdades vacías).
+        from sentinel_omega.infrastructure.etl.vara import a_resultado
+        fila = next(iter(_rows("SELECT * FROM v_out_vara_viva WHERE alcance = 'todos'")), None)
+        molchan = a_resultado(fila)
         # Los falsos positivos se exponen explícitamente porque la asertividad
         # los deja FUERA del denominador. Sin este número el tablero no puede
         # dibujar la proporción real de veredictos, y 1.651 falsas alarmas
         # desaparecen detrás de un 98,6 % que suena impecable.
-        conteo = {
-            str(r["resultado"]): int(r["n"] or 0)
-            for r in _rows(
-                "SELECT resultado, COUNT(*) AS n FROM viva_real "
-                "WHERE COALESCE(en_vivo, 1) = 1 "
-                "AND resultado IN ('ACIERTO','FALLO','FALSO_POSITIVO') "
-                "GROUP BY resultado"
-            )
-        }
-        veredictos_sistema = {
-            "aciertos": conteo.get("ACIERTO", 0),
-            "falsos_positivos": conteo.get("FALSO_POSITIVO", 0),
-            "fallos": conteo.get("FALLO", 0),
-            "fuente": "viva_real WHERE COALESCE(en_vivo,1)=1",
-        }
-        falsos_positivos_total = conteo.get("FALSO_POSITIVO", 0)
+        if fila:
+            veredictos_sistema = {
+                "aciertos": int(fila["aciertos"]),
+                "falsos_positivos": int(fila["falsos_positivos"]),
+                "fallos": int(fila["fallos"]),
+                "fuente": "v_out_vara_viva (viva_real, en_vivo=1, con verdad)",
+            }
+            falsos_positivos_total = int(fila["falsos_positivos"])
 
     # C-M16: bandera de degradado (el 200 NO cambia sin GO de Elán).
     # True cuando el núcleo (voto por mérito y/o mérito) no se pudo
@@ -981,6 +966,12 @@ def bots() -> Dict[str, Any]:
             "caption": "TBL_PESOS_BOTS es un SNAPSHOT (no serie temporal). Curva de aprendizaje: /api/aprendizaje desde TBL_JUEZ_AUDITORIA fase=viva. Los bots con rol=notificador operan sin peso: avisan, no votan.",
             "items": enriched,
             "asertividad_viva_global": (sum_a / den) if den else None,
+            # La vara canónica de todos los veredictos (capa ETL, 2026-12-22):
+            # la que la SPA muestra desde ese día; la de arriba sale del
+            # marcador y excluye las falsas alarmas.
+            "vara_asertividad_global": molchan.asertividad if molchan else None,
+            "vara_asertividad_muda_global": molchan.asertividad_muda if molchan else None,
+            "vara_ventanas_global": molchan.ventanas if molchan else None,
             "asertividad_excluye_falsos_positivos": True,
             "asertividad_nota": (
                 "Cuenta como acierto cada silencio en el que no pasó nada (la "
@@ -1019,7 +1010,7 @@ def bots() -> Dict[str, Any]:
 
 @app.get("/api/sesgo")
 def sesgo() -> Dict[str, Any]:
-    if not _table_exists("tbl_sesgo_aprendizaje"):
+    if not _table_exists("view_sesgo_aprendizaje"):
         return {"present": False, "items": [], "source": "tbl_sesgo_aprendizaje"}
     # `falsa_alarma` y `ganancia` entraron el 2026-10-07. Sin ellas este
     # endpoint servia «causal 0,95» como si fuera un logro, cuando la falsa
@@ -1036,7 +1027,7 @@ def sesgo() -> Dict[str, Any]:
     if "consolidadas_sin_exigir" in cols:
         campos += ["consolidadas_sin_exigir"]
     items = _rows(
-        f"SELECT {', '.join(campos)} FROM tbl_sesgo_aprendizaje ORDER BY bot")
+        f"SELECT {', '.join(campos)} FROM view_sesgo_aprendizaje ORDER BY bot")
     caption = (
         "`causal` son los eventos que la memoria reconoce; `falsa_alarma`, "
         "cuanta CALMA empareja igual. La GANANCIA es la resta, y es el numero "
@@ -1115,10 +1106,10 @@ def aprendizaje() -> Dict[str, Any]:
 
 @app.get("/api/firmas")
 def firmas() -> Dict[str, Any]:
-    if not _table_exists("TBL_FIRMAS"):
+    if not _table_exists("view_firmas"):
         return {"present": False, "by_clase": [], "total": 0}
-    by_clase = _rows("SELECT event_class AS clase, COUNT(*) AS n FROM TBL_FIRMAS GROUP BY event_class ORDER BY n DESC")
-    total = int(_scalar("SELECT COUNT(*) FROM TBL_FIRMAS") or 0)
+    by_clase = _rows("SELECT event_class AS clase, COUNT(*) AS n FROM view_firmas GROUP BY event_class ORDER BY n DESC")
+    total = int(_scalar("SELECT COUNT(*) FROM view_firmas") or 0)
     return _jsonable({"present": True, "source": "TBL_FIRMAS", "total": total, "by_clase": by_clase})
 
 
@@ -1139,7 +1130,7 @@ def firmas_espacio(
     aquí una firma en disco no es conocimiento demostrado — `exigible` y
     `discriminacion` son los campos que deciden.
     """
-    if not _table_exists("TBL_FIRMAS"):
+    if not _table_exists("view_firmas"):
         return {"present": False, "firmas": [], "feature_keys": [], "total": 0}
 
     where = "WHERE 1=1"
@@ -1155,7 +1146,7 @@ def firmas_espacio(
         f"""SELECT firma_id, bot_name, event_class, id_nodo, features_json,
                    ventana_horas, recurrencia, estado, primera_vista, ultima_vista,
                    discriminacion, exigible, discrimina_lift
-            FROM TBL_FIRMAS {where}
+            FROM view_firmas {where}
             ORDER BY firma_id DESC LIMIT ?""",
         tuple(params + [limit]),
     )
@@ -1348,9 +1339,9 @@ def lag() -> Dict[str, Any]:
             if _table_exists("tbl_factores_lag")
             else [],
             "anticipacion": _rows(
-                "SELECT event_class, lag_promedio_h, lag_max_h, lag_min_h, n_eventos, updated_at FROM tbl_lag_anticipacion ORDER BY lag_promedio_h DESC"
+                "SELECT event_class, lag_promedio_h, lag_max_h, lag_min_h, n_eventos, updated_at FROM view_lag_anticipacion ORDER BY lag_promedio_h DESC"
             )
-            if _table_exists("tbl_lag_anticipacion")
+            if _table_exists("view_lag_anticipacion")
             else [],
             "nulo": nulo,
             "anticipacion_solo_especificas": nulo.get("disponible", False),
@@ -1548,9 +1539,9 @@ def telemetry() -> Dict[str, Any]:
     usgs_n = int(_scalar("SELECT COUNT(*) FROM TBL_HISTORICO_SISMICO WHERE (duplicado_de IS NULL OR duplicado_de = '')", default=0) or 0)
     usgs_m45 = int(_scalar("SELECT COUNT(*) FROM TBL_HISTORICO_SISMICO WHERE magnitude>=4.5 AND (duplicado_de IS NULL OR duplicado_de = '')", default=0) or 0)
 
-    clima_ts = _scalar("SELECT MAX(timestamp_blk) FROM tbl_clima_espacial_raw", default=None) if _table_exists("tbl_clima_espacial_raw") else None
-    clima_n = int(_scalar("SELECT COUNT(*) FROM tbl_clima_espacial_raw", default=0) or 0) if _table_exists("tbl_clima_espacial_raw") else 0
-    clima_last = _rows("SELECT timestamp_blk, bz_promedio, viento_solar_avg, kp_max, proton_flux_10mev FROM tbl_clima_espacial_raw ORDER BY timestamp_blk DESC LIMIT 1") if clima_n else []
+    clima_ts = _scalar("SELECT MAX(timestamp_blk) FROM view_clima_espacial", default=None) if _table_exists("view_clima_espacial") else None
+    clima_n = int(_scalar("SELECT COUNT(*) FROM view_clima_espacial", default=0) or 0) if _table_exists("view_clima_espacial") else 0
+    clima_last = _rows("SELECT timestamp_blk, bz_promedio, viento_solar_avg, kp_max, proton_flux_10mev FROM view_clima_espacial ORDER BY timestamp_blk DESC LIMIT 1") if clima_n else []
     cl0 = clima_last[0] if clima_last else {}
 
     sch_ts = _scalar("SELECT MAX(timestamp_blk) FROM tbl_schumann_vivo", default=None) if _table_exists("tbl_schumann_vivo") else None
@@ -1558,8 +1549,8 @@ def telemetry() -> Dict[str, Any]:
     sch_last = _rows("SELECT timestamp_blk, schumann_hz, schumann_activity FROM tbl_schumann_vivo ORDER BY timestamp_blk DESC LIMIT 1") if sch_n else []
     s0 = sch_last[0] if sch_last else {}
 
-    astro_ts = _scalar("SELECT MAX(timestamp_blk) FROM tbl_astronomia_cinematica", default=None) if _table_exists("tbl_astronomia_cinematica") else None
-    astro_n = int(_scalar("SELECT COUNT(*) FROM tbl_astronomia_cinematica", default=0) or 0) if _table_exists("tbl_astronomia_cinematica") else 0
+    astro_ts = _scalar("SELECT MAX(timestamp_blk) FROM view_astronomia_cinematica", default=None) if _table_exists("view_astronomia_cinematica") else None
+    astro_n = int(_scalar("SELECT COUNT(*) FROM view_astronomia_cinematica", default=0) or 0) if _table_exists("view_astronomia_cinematica") else 0
 
     cob_ts = _scalar("SELECT MAX(timestamp_blk) FROM tbl_cobertura_satelital", default=None) if _table_exists("tbl_cobertura_satelital") else None
     cob_n = int(_scalar("SELECT COUNT(*) FROM tbl_cobertura_satelital", default=0) or 0) if _table_exists("tbl_cobertura_satelital") else 0
@@ -1569,8 +1560,8 @@ def telemetry() -> Dict[str, Any]:
     delta_ts = _scalar("SELECT MAX(timestamp_blk) FROM tbl_delta_cross", default=None) if _table_exists("tbl_delta_cross") else None
     delta_n = int(_scalar("SELECT COUNT(*) FROM tbl_delta_cross", default=0) or 0) if _table_exists("tbl_delta_cross") else 0
 
-    psi_ts = _scalar("SELECT MAX(timestamp_blk) FROM tbl_psique_financiera", default=None) if _table_exists("tbl_psique_financiera") else None
-    psi_n = int(_scalar("SELECT COUNT(*) FROM tbl_psique_financiera", default=0) or 0) if _table_exists("tbl_psique_financiera") else 0
+    psi_ts = _scalar("SELECT MAX(timestamp_blk) FROM view_psique_financiera", default=None) if _table_exists("view_psique_financiera") else None
+    psi_n = int(_scalar("SELECT COUNT(*) FROM view_psique_financiera", default=0) or 0) if _table_exists("view_psique_financiera") else 0
 
     locf_n = int(_scalar("SELECT COUNT(*) FROM tbl_locf_cache", default=0) or 0) if _table_exists("tbl_locf_cache") else 0
     locf_items = _rows("SELECT source_key, updated_at FROM tbl_locf_cache ORDER BY source_key") if locf_n else []
@@ -1606,14 +1597,14 @@ def telemetry() -> Dict[str, Any]:
         ),
         _src(
             "noaa_bz_viento", "NOAA Bz / viento solar",
-            "tbl_clima_espacial_raw (OMNI2/backcast)", clima_ts, clima_n,
+            "view_clima_espacial (OMNI2/backcast)", clima_ts, clima_n,
             "TBL_PRECURSORES_COSMICOS.bz_nT + viento_km_s",
             {"bz_nT": p0.get("bz_nT"), "viento_km_s": p0.get("viento_km_s"), "bz2": bz2, "viento_term": viento_term, "precursor_ts": p0.get("timestamp")},
             "Crudo histórico en clima_espacial_raw. Lo que usa Fantasma es Bz² y viento×0.02 del último precursor. Si el crudo termina en 2025, es backcast, no el loop vivo.",
         ),
         _src(
             "kp", "Kp (NOAA / GFZ Potsdam)",
-            "tbl_clima_espacial_raw.kp_max", clima_ts, clima_n,
+            "view_clima_espacial.kp_max", clima_ts, clima_n,
             "TBL_PRECURSORES_COSMICOS.kp",
             {"kp_precursor": p0.get("kp"), "kp_max_raw": cl0.get("kp_max")},
             "GFZ se consulta en el loop (Kp histórico) pero no tiene tabla propia: no hay reloj GFZ persistido. El Kp que usa Sentinel está en precursores.",
@@ -1647,7 +1638,7 @@ def telemetry() -> Dict[str, Any]:
         ),
         _src(
             "lod", "LOD / cinemática terrestre",
-            "tbl_astronomia_cinematica", astro_ts, astro_n,
+            "view_astronomia_cinematica", astro_ts, astro_n,
             "TBL_PRECURSORES_COSMICOS.lod_ms",
             p0.get("lod_ms"),
             "LOD entra por astronomía (backcast) y se copia al precursor. Si el crudo para en 2025, no inventamos un reloj vivo.",
@@ -1660,34 +1651,44 @@ def telemetry() -> Dict[str, Any]:
              "zones_with_anomalies": _rows("SELECT zona, thermal_anomalies, coverage_score, clear_passes, total_passes FROM tbl_cobertura_satelital WHERE timestamp_blk = (SELECT MAX(timestamp_blk) FROM tbl_cobertura_satelital) AND thermal_anomalies > 0 ORDER BY thermal_anomalies DESC") if cob_n else []},
             "Así entra la cobertura satelital; Alfa-2 usa coverage_score / anomalías térmicas por precedente de zona. ≥1 zona sin precedente → WATCH; ≥3 → ALERT.",
         ),
+        # Una tarjeta por API, cada una de SU tabla (2026-12-22): antes las
+        # dos compartían tbl_trends_vivo y la fila de Wikipedia tapaba la de
+        # Trends del mismo día. La muestra sale de la vista por día.
         _src(
-            "trends", "Atención solar (Trends → Wikipedia fallback)",
-            "tbl_trends_vivo",
-            _scalar("SELECT MAX(fecha) FROM tbl_trends_vivo", default=None) if _table_exists("tbl_trends_vivo") else None,
-            int(_scalar("SELECT COUNT(*) FROM tbl_trends_vivo", default=0) or 0) if _table_exists("tbl_trends_vivo") else 0,
-            "tbl_trends_vivo.solar_interest",
+            "trends", "Atención solar — Google Trends (Delta)",
+            "fact_atencion_trends",
+            _scalar("SELECT MAX(fecha) FROM fact_atencion_trends", default=None) if _table_exists("fact_atencion_trends") else None,
+            int(_scalar("SELECT COUNT(*) FROM fact_atencion_trends", default=0) or 0) if _table_exists("fact_atencion_trends") else 0,
+            "view_atencion_diaria.trends",
             (_rows(
-                "SELECT fecha, solar_interest, fuente FROM tbl_trends_vivo "
+                "SELECT fecha, trends, wiki FROM view_atencion_diaria "
                 "ORDER BY fecha DESC LIMIT 5"
-            ) if _table_exists("tbl_trends_vivo") else None),
-            "Atención solar diaria. Fuente PRIMARIA: Google Trends (escala "
-            "0–100); FALLBACK desde 2026-10-19: Wikipedia pageviews "
-            "(pageviews crudos) cuando Trends responde 400 — Google "
-            "throttlea por IP y falla por días seguidos. La columna "
-            "`fuente` marca cuál es cuál: las dos escalas NO son "
-            "comparables entre sí. Alimenta a DELTA (jupiter retirado) "
-            "como «tendencias», su dominio documentado.",
+            ) if _table_exists("view_atencion_diaria") else None),
+            "Interés de búsqueda diario de Google Trends (escala 0–100, "
+            "relativa a la ventana pedida). Es lo único que entra al rasgo "
+            "`trends_mean` de DELTA: media de los 14 días previos.",
+        ),
+        _src(
+            "wiki", "Atención solar — Wikipedia (referencia)",
+            "fact_atencion_wiki",
+            _scalar("SELECT MAX(fecha) FROM fact_atencion_wiki", default=None) if _table_exists("fact_atencion_wiki") else None,
+            int(_scalar("SELECT COUNT(*) FROM fact_atencion_wiki", default=0) or 0) if _table_exists("fact_atencion_wiki") else 0,
+            "view_atencion_diaria.wiki",
+            None,
+            "Vistas diarias de artículos de Wikipedia sobre clima espacial "
+            "(cifras crudas, NO comparables con Trends). Se guardan aparte "
+            "y no entran a ningún rasgo.",
         ),
         _src(
             "delta", "Delta / acoplamiento geo-financiero",
             "tbl_delta_cross", delta_ts, delta_n,
             "tbl_delta_cross.composite_score",
             delta_n,
-            "Cross-coupling ya procesado. Psique BTC en tbl_psique_financiera (histórico).",
+            "Cross-coupling ya procesado. Psique BTC en view_psique_financiera (histórico).",
         ),
         _src(
             "btc", "BTC / psique financiera",
-            "tbl_psique_financiera", psi_ts, psi_n,
+            "view_psique_financiera", psi_ts, psi_n,
             "tbl_delta_cross.sentiment_coupling",
             psi_n,
             "Precio/volatilidad crudos vs acoplamiento que usa Delta.",
@@ -1904,10 +1905,10 @@ def cimatica_ahora() -> Dict[str, Any]:
     try:
         n_pat = con.execute("SELECT COUNT(*) FROM tbl_cimatica_patrones").fetchone()[0] if _table_exists("tbl_cimatica_patrones") else 0
         latest_pat = None
-        if _table_exists("tbl_cimatica_patrones"):
+        if _table_exists("v_out_cimatica_ciclo"):
             latest_pat = con.execute(
                 """SELECT patron_id, clave, ambito, id_nodo, event_class, frecuencia, primera_vez, ultima_vez, telemetria_json
-                   FROM tbl_cimatica_patrones ORDER BY ultima_vez DESC LIMIT 1"""
+                   FROM v_out_cimatica_ciclo"""
             ).fetchone()
 
         # `biblioteca_n` distingue AUSENTE de VACÍA. Antes ambos casos daban 0 y
@@ -2154,18 +2155,24 @@ def consenso(limit: int = Query(50, ge=1, le=500)) -> Dict[str, Any]:
                           muro_walls_active, muro_breach, alerts_dispatched
                    FROM TBL_CICLOS ORDER BY timestamp DESC LIMIT ?""", (limit,))
 
-    bots = _rows("SELECT bot_name, peso, aciertos, fallos, updated_at FROM TBL_PESOS_BOTS ORDER BY bot_name")
+    bots = _rows("SELECT bot_name, peso, aciertos, fallos, updated_at FROM view_pesos_bots ORDER BY bot_name")
     # Retirados fuera de las superficies activas (BOTS_RETIRADOS, ver arriba).
     bots = [r for r in bots if str(r.get("bot_name") or "").lower() not in BOTS_RETIRADOS]
 
-    # Enrich bots with asertividad
+    # La asertividad viva de cada bot viene de la capa ETL (2026-12-22): era
+    # aciertos/(aciertos+fallos) de TBL_PESOS_BOTS —contadores del
+    # aprendizaje, no veredictos vivos, y sin las falsas alarmas—. Va con la
+    # del bot mudo y la ganancia al lado; `n` son sus ventanas juzgadas.
+    vara = {str(v.get("bot_name")): v for v in _rows(
+        "SELECT bot_name, ventanas, asertividad, asertividad_muda, ganancia "
+        "FROM v_out_vara_viva WHERE alcance = 'bot'")} if _table_exists("v_out_vara_viva") else {}
     enriched_bots = []
     for r in bots:
-        a = int(r.get('aciertos') or 0)
-        f = int(r.get('fallos') or 0)
-        den = a + f
-        rate = (a / den) if den else None
-        enriched_bots.append({**r, 'asertividad_viva': rate, 'n': den})
+        v = vara.get(str(r.get("bot_name")), {})
+        enriched_bots.append({**r, 'asertividad_viva': v.get("asertividad"),
+                              'asertividad_muda': v.get("asertividad_muda"),
+                              'ganancia_real': v.get("ganancia"),
+                              'n': v.get("ventanas")})
 
     latest = cycles[0] if cycles else None
 
@@ -2290,14 +2297,14 @@ def delta_family(limit: int = Query(80, ge=1, le=400)) -> Dict[str, Any]:
             (limit,),
         )
         sources.append("tbl_delta_cross")
-    if _table_exists("tbl_psique_financiera"):
+    if _table_exists("view_psique_financiera"):
         psi_items = _rows(
             "SELECT timestamp_blk, btc_precio_usd, volatilidad_24h, vix, fear_greed, "
             "yield_spread, btc_dominance, fetch_flags "
-            "FROM tbl_psique_financiera ORDER BY timestamp_blk DESC LIMIT ?",
+            "FROM view_psique_financiera ORDER BY timestamp_blk DESC LIMIT ?",
             (limit,),
         )
-        sources.append("tbl_psique_financiera")
+        sources.append("view_psique_financiera")
     return _jsonable({
         "present": bool(delta_items or psi_items),
         "delta": delta_items,
@@ -2312,12 +2319,12 @@ def delta_family(limit: int = Query(80, ge=1, le=400)) -> Dict[str, Any]:
 @app.get("/api/clima_espacial")
 def clima_espacial(limit: int = Query(80, ge=1, le=400)) -> Dict[str, Any]:
     """Muestras Bz/Kp/viento para Alfa."""
-    if not _table_exists("tbl_clima_espacial_raw"):
-        return {"present": False, "items": [], "latest": None, "source": "tbl_clima_espacial_raw", "caption": "Tabla ausente."}
+    if not _table_exists("view_clima_espacial"):
+        return {"present": False, "items": [], "latest": None, "source": "view_clima_espacial", "caption": "Tabla ausente."}
     items = _rows(
         "SELECT timestamp_blk, bz_promedio, bz_derivada, bz_min, bz_max, "
         "viento_solar_avg, viento_solar_max, kp_max, kp_promedio, proton_flux_10mev "
-        "FROM tbl_clima_espacial_raw ORDER BY timestamp_blk DESC LIMIT ?",
+        "FROM view_clima_espacial ORDER BY timestamp_blk DESC LIMIT ?",
         (limit,),
     )
     return _jsonable({
@@ -2325,7 +2332,7 @@ def clima_espacial(limit: int = Query(80, ge=1, le=400)) -> Dict[str, Any]:
         "items": items,
         "latest": items[0] if items else None,
         "n": len(items),
-        "source": "tbl_clima_espacial_raw",
+        "source": "view_clima_espacial",
         "caption": "OMNI-ish Bz/Kp/viento/protones. Solo lectura.",
     })
 
@@ -2444,17 +2451,17 @@ def _health_apis() -> Dict[str, Any]:
     # --- Schumann: CORTE DIARIO (2026-10-26) ---
     # El fetch por ciclo se retiró (288 descargas/día de un valor que Tomsk
     # reescribe igual cada hora, 212 fallos medidos). La fuente ahora es
-    # tbl_schumann_diario: 1 corte/día → LIVE si el corte es de hoy
+    # view_schumann_diario (antes tbl_schumann_diario): 1 corte/día → LIVE si el corte es de hoy
     # (≤30 h por el margen de reintento), CONGELADO si varios días repiten
     # el MISMO valor (la fuente pegada), STALE si no hay corte reciente.
     # Tabla diaria VACÍA (Tomsk caído todo el día, corte aún sin éxito):
     # cae a la serie viva histórica — el chip no desaparece.
     _sch_diario = (
         _rows(
-            "SELECT fecha, actividad, tomado_en FROM tbl_schumann_diario "
+            "SELECT fecha, actividad, tomado_en FROM view_schumann_diario "
             "ORDER BY fecha DESC LIMIT 5"
         )
-        if _table_exists("tbl_schumann_diario")
+        if _table_exists("view_schumann_diario")
         else []
     )
     if _sch_diario:

@@ -45,7 +45,7 @@ RESONANCEONE_FALLBACK = 19.5
 
 def get_schumann_diario(conn, start, end):
     return conn.execute(
-        "SELECT fecha, actividad, fuente FROM tbl_schumann_diario "
+        "SELECT fecha, actividad, fuente FROM view_schumann_diario "
         "WHERE fecha BETWEEN ? AND ? ORDER BY fecha",
         (start, end)
     ).fetchall()

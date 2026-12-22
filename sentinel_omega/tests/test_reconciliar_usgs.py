@@ -51,9 +51,9 @@ def base(tmp_path):
     c = sqlite3.connect(ruta)
     c.executescript(SQL.read_text(encoding="utf-8"))
     existe = c.execute("SELECT 1 FROM sqlite_master WHERE "
-                       "name='tbl_historico_sismico_raw'").fetchone()
+                       "name='mat_sismicidad_hora_nodo'").fetchone()
     if not existe:
-        c.execute("CREATE TABLE tbl_historico_sismico_raw (timestamp_blk TEXT, "
+        c.execute("CREATE TABLE mat_sismicidad_hora_nodo (timestamp_blk TEXT, "
                   "id_nodo INTEGER, sismo_count INTEGER, sismo_max_mag REAL, "
                   "PRIMARY KEY(timestamp_blk, id_nodo))")
     usgs_catalogo.asegurar_columnas(c)
@@ -100,9 +100,9 @@ def test_corrige_magnitud_sustituye_preliminar_y_retira_fantasma(base):
     assert (s["insertados"], s["marcados"], s["retirados"]) == (2, 1, 1)
     with sqlite3.connect(base) as c:
         g, ch = c.execute("SELECT SUM(sismo_count), SUM(chicos_count) "
-                          "FROM tbl_historico_sismico_raw").fetchone()
+                          "FROM mat_sismicidad_hora_nodo").fetchone()
         leer = ("SELECT timestamp_blk, id_nodo, sismo_count, chicos_count, "
-                "sismo_max_mag FROM tbl_historico_sismico_raw "
+                "sismo_max_mag FROM mat_sismicidad_hora_nodo "
                 "WHERE sismo_count + chicos_count > 0 ORDER BY 1, 2")
         antes = c.execute(leer).fetchall()
         sismicidad.reconstruir_todo(c)
@@ -183,8 +183,11 @@ def test_los_lectores_corren_con_el_esquema_verdadero_y_no_ven_retirados(base):
         audit_tono_eventos(c, time.time() - 30 * 86400)
         # `created_at` es el momento de llegada: ambos acaban de entrar
         llegados = mensajes.sismos_llegados(c, 0, time.time() + 60, 4.5)
-        assert "7.0" not in str([tuple(x) if isinstance(x, sqlite3.Row) else x
-                                 for x in llegados])
+        # Por id y magnitud, no por subcadena: el 2026-12-22 el epoch de
+        # `ts` (1797837257.0) contenía «7.0» y el test caía sin motivo.
+        filas = [dict(x) for x in llegados]
+        assert {f["id"] for f in filas} == {"us1"}
+        assert all(f["mag"] != 7.0 for f in filas)
         nodo = c.execute("SELECT id_nodo FROM tbl_eventos_sismicos_fuente "
                          "WHERE usgs_id='us1'").fetchone()[0]
         v = _sismos_de_ventana(c, AHORA.strftime("%Y-%m-%d %H:%M"), nodo)

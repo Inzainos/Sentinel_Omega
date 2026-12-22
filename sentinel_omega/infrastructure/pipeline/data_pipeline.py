@@ -67,7 +67,7 @@ from sentinel_omega.infrastructure.api.bolsa import (
     fetch_yahoo_quote,
     fetch_vix,
     fetch_sector_etfs,
-    fetch_yield_spread,
+    fetch_tasas_yahoo,
 )
 from sentinel_omega.infrastructure.api._redact import sin_credenciales
 
@@ -657,7 +657,7 @@ class GeodynamicPipeline:
             "klines_XRPUSDT": lambda: fetch_binance_klines("XRPUSDT", limit=30),
             "vix": fetch_vix,
             "btc_yahoo": lambda: fetch_yahoo_quote("BTC-USD", days=15),
-            "spread": fetch_yield_spread,
+            "tasas": fetch_tasas_yahoo,
             "sectores": lambda: fetch_sector_etfs(days=30),
             "enriquecido": _enriquecido,
         }
@@ -737,9 +737,13 @@ class GeodynamicPipeline:
                 result["btc_precio_usd"] = float(closes.iloc[-1])
                 result["btc_vol_24h"] = float(vol.iloc[-1])
 
-        spread = datos["spread"]
-        if spread is not None:
-            result["yield_spread"] = spread
+        # Tasas crudas (^TNX, ^IRX) para su tabla; el diferencial 10A−3M que
+        # usa el compuesto se calcula aquí igual que antes en bolsa.py.
+        tasas = datos["tasas"]
+        if tasas is not None:
+            result["tnx_10y"] = tasas["tnx_10y"]
+            result["irx_3m"] = tasas["irx_3m"]
+            result["yield_spread"] = float(tasas["tnx_10y"] - tasas["irx_3m"])
             sources_ok.append("yield_spread")
         else:
             failures.append("yield_spread")
@@ -906,9 +910,10 @@ class GeodynamicPipeline:
         2026-09-10: skip INSERT when data_completeness==0 or all couplings ~0
         (was poisoning hourly rows with EQUILIBRIUM / conf=0.15 junk).
         F-DELTA-1 (2026-11-13): the psique half of this docstring is now
-        real — one INSERT OR REPLACE into tbl_psique_financiera per UTC
-        hour-block (same ts as delta_cross), measured values only, NULL
-        where the source failed this cycle. The psique write is independent
+        real — one write per UTC hour-block (same ts as delta_cross), each
+        measured value to its own API table (normalized 2026-12-22,
+        infrastructure/database/finanzas.py), nothing where the source
+        failed this cycle. The psique write is independent
         of the delta_cross junk-skip below: raw measurements are history
         even when the couplings are junk.
         H-DBA1 (2026-11-13, opción A): _persist_delta escribe por la
@@ -925,7 +930,6 @@ class GeodynamicPipeline:
         """
         from datetime import datetime, timezone
         from pathlib import Path as _P
-        import json
         # H-DBA1 2026-11-13 (opción A, reporte del DBA + revisión PASA de
         # la Vigía): el fix DBA A5 (conexion_de_lote, 120 s) NO podía
         # funcionar — el lock lo retiene la propia transacción diferida
@@ -966,7 +970,7 @@ class GeodynamicPipeline:
                         "SELECT name FROM sqlite_master WHERE type='table'"
                     )
                 }
-                for _t in ("tbl_psique_financiera", "tbl_delta_cross", "tbl_delta_fetch_log"):
+                for _t in ("tbl_delta_cross", "tbl_delta_fetch_log"):
                     if _t not in _tablas:
                         logger.warning(
                             "H-DBA1: esquema incompleto en la conexion del ciclo "
@@ -985,49 +989,26 @@ class GeodynamicPipeline:
                         (f"live/{src}", 0, 0, "fetch returned no data"),
                     )
 
-            # F-DELTA-1 (2026-11-13): persist the measured psique row.
-            # Same UTC hour-block ts as tbl_delta_cross. Only measured
-            # values; a failed source stays NULL (never 0, never LOCF —
-            # the LOCF fallback returns before _persist_delta is called,
-            # so this result is always this cycle's fresh fetch). No row
-            # at all when nothing was measured this cycle. The write is
-            # independent of the delta_cross junk-skip below and cannot
-            # break it: its own try/except only logs and continues.
-            # fetch_flags follows the backfill format (historico.py):
-            # one boolean per source, True = measured this cycle.
+            # F-DELTA-1 (2026-11-13) → normalizado (2026-12-22): cada valor
+            # medido va a la tabla de SU API (finanzas.py); lo que falló no
+            # deja fila (NULL en view_psique_financiera, nunca 0 ni LOCF).
+            # Las tasas se guardan crudas; el diferencial lo calcula la vista.
+            # La volatilidad viva va a su tabla de cálculo: usa el cierre
+            # previo de Yahoo, que no se guarda. Mismo bloque horario UTC que
+            # tbl_delta_cross. Independiente del junk-skip de abajo.
             try:
-                _flags = {
-                    "btc": result.get("btc_precio_usd") is not None,
-                    "btc_dominance": result.get("btc_dominance") is not None,
-                    "fear_greed": result.get("fear_greed") is not None,
-                    "vix": result.get("vix") is not None,
-                    "yield_spread": result.get("yield_spread") is not None,
-                }
-                _psique_vals = (
-                    _finito_o_none(result.get("btc_precio_usd")),
-                    _finito_o_none(result.get("btc_vol_24h")),
-                    _finito_o_none(result.get("vix")),
-                    _finito_o_none(result.get("fear_greed")),
-                    _finito_o_none(result.get("yield_spread")),
-                    _finito_o_none(result.get("btc_dominance")),
+                from sentinel_omega.infrastructure.database import finanzas
+                finanzas.asegurar(conn)
+                finanzas.guardar_vivo(
+                    conn, ts,
+                    btc_precio_usd=_finito_o_none(result.get("btc_precio_usd")),
+                    volatilidad_24h=_finito_o_none(result.get("btc_vol_24h")),
+                    vix=_finito_o_none(result.get("vix")),
+                    fear_greed=_finito_o_none(result.get("fear_greed")),
+                    btc_dominance=_finito_o_none(result.get("btc_dominance")),
+                    tnx_10y=_finito_o_none(result.get("tnx_10y")),
+                    irx_3m=_finito_o_none(result.get("irx_3m")),
                 )
-                if any(v is not None for v in _psique_vals):
-                    conn.execute(
-                        "INSERT OR REPLACE INTO tbl_psique_financiera "
-                        "(timestamp_blk, btc_precio_usd, volatilidad_24h, vix, "
-                        " fear_greed, yield_spread, btc_dominance, fetch_flags) "
-                        "VALUES (?,?,?,?,?,?,?,?)",
-                        (
-                            ts,
-                            _psique_vals[0],
-                            _psique_vals[1],
-                            _psique_vals[2],
-                            _psique_vals[3],
-                            _psique_vals[4],
-                            _psique_vals[5],
-                            json.dumps(_flags, sort_keys=True),
-                        ),
-                    )
             except Exception as exc:
                 logger.warning("Psique persist failed (non-blocking): %s", exc)
 
@@ -1146,6 +1127,22 @@ class GeodynamicPipeline:
             if _propia:
                 conn.close()
 
+    def _atencion_en_cache(self, clave: str, bajar, nombre: str):
+        """Una fuente de atención con su propio TTL (`_TRENDS_TTL_S`). Si la
+        bajada falla, NO se cachea el vacío: el próximo ciclo reintenta (el
+        breaker de google_trends.py limita los reintentos de pytrends)."""
+        edad = time.time() - self._cache_ts.get(clave, 0)
+        if self._cache.get(clave) is not None and edad < self._TRENDS_TTL_S:
+            logger.info(f"Atención {nombre} desde caché (edad={edad / 3600:.1f}h)")
+            return self._cache[clave]
+        df = bajar()
+        if df is None:
+            logger.warning(f"Atención: {nombre} sin dato en este ciclo")
+            return None
+        self._cache[clave] = df
+        self._cache_ts[clave] = time.time()
+        return df
+
     def fetch_space_weather_attention(
         self, schumann_series: Optional[Any] = None
     ) -> Dict[str, Any]:
@@ -1153,10 +1150,10 @@ class GeodynamicPipeline:
         Data for space-weather attention (antes `fetch_jupiter_data` —
         renombrado H-JUPITER 2026-11-13: el bot Júpiter está retirado desde
         el 2026-10-18 y el nombre mentía): long-history Kp (GFZ) + GOES
-        X-ray + Google Trends / Wikipedia.
+        X-ray + Google Trends + Wikipedia (las dos, cada una por su lado).
 
-        Kp/X-ray are fetched fresh each cycle; Trends/Wikipedia is cached
-        for `_TRENDS_TTL_S` to avoid rate-limiting the live loop.
+        Kp/X-ray are fetched fresh each cycle; Trends and Wikipedia are
+        cached for `_TRENDS_TTL_S` each to avoid rate-limiting the live loop.
         `schumann_series` (a daily Series from repository.schumann_trend)
         is passed through when the caller has DB access; otherwise the
         attention fetch runs without it.
@@ -1164,56 +1161,31 @@ class GeodynamicPipeline:
         kp = fetch_kp_history(days=90)
         xray = fetch_goes_xray()
 
-        trends = None
-        trends_fuente = None
-        cached = self._cache.get("space_weather_trends")
-        age = time.time() - self._cache_ts.get("space_weather_trends", 0)
-        if cached and age < self._TRENDS_TTL_S:
-            trends = cached.get("trends_df")
-            trends_fuente = cached.get("fuente")
-            logger.info(
-                f"Space-weather trends from cache (age={age / 3600:.1f}h)"
-            )
-        else:
-            # P3 2026-11-13: Wikipedia es el PRIMARIO y pytrends el
-            # fallback (orden invertido). pytrends lleva días con HTTP 400
-            # (Google cambió el endpoint) y llamarlo primero pagaba una
-            # llamada condenada en cada ciclo antes de caer al wiki. Ambos
-            # tienen el MISMO contrato [date, solar_interest], pero escala
-            # distinta (Trends 0-100, wiki pageviews crudos): la fuente se
-            # marca en `trends_fuente` para que la columna no mezcle
-            # significados en silencio. Ver api/atencion_wiki.py y
-            # BITACORA_2026-10-19. `TrendReq` ya tiene timeout=15 y el
-            # breaker manual de google_trends.py limita los reintentos.
-            from sentinel_omega.infrastructure.api.atencion_wiki import (
-                fetch_atencion_wiki,
-            )
+        # Las DOS fuentes, cada ciclo de caché, cada una a su tabla
+        # (2026-12-22, decisión del Capitán): antes Wikipedia era primaria y
+        # Google Trends solo se pedía si Wikipedia fallaba (P3, 2026-11-13),
+        # así que `trends_mean` de Delta —que solo lee Trends— quedó sin dato
+        # desde entonces aunque pytrends volvió a responder. Escalas NO
+        # comparables: Trends 0-100, Wikipedia vistas crudas. Ver
+        # infrastructure/database/atencion.py.
+        from sentinel_omega.infrastructure.api.atencion_wiki import (
+            fetch_atencion_wiki,
+        )
 
-            trends = fetch_atencion_wiki()
-            if trends is not None:
-                trends_fuente = "wiki"
-            else:
-                trends = fetch_solar_storm_trends(timeframe="today 3-m")
-                if trends is not None:
-                    trends_fuente = "trends"
-                    logger.info(
-                        "Atención: Wikipedia sin dato — usando Google "
-                        "Trends como fallback (escala 0-100, marcada en fuente)"
-                    )
-            if trends is not None:
-                self._cache["space_weather_trends"] = {
-                    "trends_df": trends,
-                    "fuente": trends_fuente,
-                }
-                self._cache_ts["space_weather_trends"] = time.time()
+        trends = self._atencion_en_cache(
+            "space_weather_trends",
+            lambda: fetch_solar_storm_trends(timeframe="today 3-m"),
+            "Google Trends")
+        wiki = self._atencion_en_cache(
+            "space_weather_wiki", fetch_atencion_wiki, "Wikipedia")
 
         result = {
             "kp_df": kp,
             "xray_df": xray,
             "trends_df": trends,
-            "trends_fuente": trends_fuente,
+            "wiki_df": wiki,
             "schumann_series": schumann_series,
         }
-        n = sum(1 for v in (kp, xray, trends) if v is not None and len(v))
-        logger.info(f"Space-weather attention: {n}/3 sources")
+        n = sum(1 for v in (kp, xray, trends, wiki) if v is not None and len(v))
+        logger.info(f"Space-weather attention: {n}/4 sources")
         return result

@@ -52,7 +52,7 @@ def conn(tmp_path):
             (f"e{i}", _hora(h, "%Y-%m-%d %H:%M:%S.000000"), mag, nodo))
     sismicidad.reconstruir_todo(c)
     c.executemany(
-        "INSERT OR REPLACE INTO tbl_clima_espacial_raw (timestamp_blk, bz_promedio, "
+        "INSERT OR REPLACE INTO fact_clima_legado (timestamp_blk, bz_promedio, "
         "bz_min, viento_solar_avg, viento_solar_max, kp_promedio, kp_max) "
         "VALUES (?,?,?,?,?,?,?)",
         [(_hora(h), -1.0 - (h % 5) / 10, -4.0, 400.0 + h % 7, 480.0, 2.0, 3.0)
@@ -104,7 +104,7 @@ def test_si_el_extractor_falla_usa_el_feed_y_avisa(conn, monkeypatch, caplog):
 
 
 def test_sin_sismos_en_14_dias_usa_el_feed_y_avisa(conn, caplog):
-    conn.execute("DELETE FROM tbl_historico_sismico_raw")
+    conn.execute("DELETE FROM mat_sismicidad_hora_nodo")
     with caplog.at_level(logging.WARNING):
         vivo = launcher._build_live_features(_runner(), conn)
     assert vivo["bz_mean"] == pytest.approx(-15.0)

@@ -21,7 +21,7 @@ def _db(tmp_path):
     t = datetime(2026, 11, 1)
     for h in range(48):
         kp = 7.0 if 10 <= h < 13 else 2.0  # una tormenta nueva (onset h=10)
-        conn.execute("INSERT OR IGNORE INTO tbl_clima_espacial_raw (timestamp_blk, kp_max) VALUES (?, ?)",
+        conn.execute("INSERT OR IGNORE INTO fact_clima_legado (timestamp_blk, kp_max) VALUES (?, ?)",
                      ((t + timedelta(hours=h)).strftime("%Y-%m-%d %H:%M"), kp))
     conn.commit()
     conn.close()

@@ -361,7 +361,7 @@ def entrenar_cimatica(
     descontados = _preparar_reentrenamiento(conn)
     eventos = conn.execute(
         "SELECT timestamp_blk, id_nodo, sismo_max_mag "
-        "FROM tbl_historico_sismico_raw WHERE sismo_max_mag >= ? "
+        "FROM mat_sismicidad_hora_nodo WHERE sismo_max_mag >= ? "
         "ORDER BY timestamp_blk", (MIN_MAGNITUD_OBSERVAR,),
     ).fetchall()
     no_sismicos = []
@@ -427,6 +427,21 @@ def entrenar_cimatica(
         logger.info(f"  Biblioteca de figuras tras entrenamiento: {bib}")
     except Exception as e:  # noqa: BLE001 — el entrenamiento ya está hecho
         logger.warning("Biblioteca de figuras no construida: %s", e)
+    # Los centroides del tono (capa espectral) también son derivados de los
+    # mismos eventos: se construyeron UNA vez el 2026-10-21 y ningún rebuild
+    # los volvía a hacer (auditoría 2026-12-22). Tardan ~12 s.
+    try:
+        from sentinel_omega.core.firmas.cimatica_espectral import (
+            construir_centroides,
+        )
+        cent = construir_centroides(conn)
+        stats["centroides_tono"] = (
+            None if cent is None else
+            {k: v["n"] for k, v in cent.items() if isinstance(v, dict)})
+        logger.info("  Centroides del tono tras entrenamiento: %s",
+                    stats["centroides_tono"])
+    except Exception as e:  # noqa: BLE001 — el entrenamiento ya está hecho
+        logger.warning("Centroides del tono no construidos: %s", e)
     logger.info(f"Entrenamiento cimático completo: {stats}")
     conn.close()
     return stats

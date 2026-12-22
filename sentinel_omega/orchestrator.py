@@ -54,6 +54,11 @@ class SystemStatus:
     total_signals: int = 0
     cycle_count: int = 0
     alerts_dispatched: int = 0
+    # Alertas de ESTE ciclo. `alerts_dispatched` es el acumulado del proceso
+    # (para el log); TBL_CICLOS guardaba ese acumulado como si fuera del
+    # ciclo (76, 71, 66… medido 2026-12-22) y `reporte_periodico` lo SUMA por
+    # día, inflando las alertas. Se pone en 0 al empezar cada ciclo.
+    alerts_cycle: int = 0
 
 
 class SentinelOrchestrator:
@@ -149,6 +154,7 @@ class SentinelOrchestrator:
 
     def run_cycle(self) -> Dict[str, ConsensusResult]:
         self._status.cycle_count += 1
+        self._status.alerts_cycle = 0
         # H-5 (tuning P0-C, 2026-11-10): reset por ciclo. Antes
         # `active_precursors` solo se asignaba `if detections:` en
         # `_analyze_results`, así que un ciclo sin detecciones conservaba los
@@ -299,6 +305,7 @@ class SentinelOrchestrator:
                             },
                         )
                         self._status.alerts_dispatched += 1
+                        self._status.alerts_cycle += 1
                     except Exception as _e:
                         # Corrección 2026-12-19: era logger.debug y el
                         # fallo de despacho quedaba invisible (detección
@@ -402,6 +409,7 @@ class SentinelOrchestrator:
             muro_breach=muro_breach,
         )
         self._status.alerts_dispatched += n
+        self._status.alerts_cycle += n
 
     def get_status(self) -> SystemStatus:
         self._status.uptime_s = time.time() - self._start_time

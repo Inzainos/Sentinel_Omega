@@ -213,7 +213,7 @@ def recalcular_dominios(conn: sqlite3.Connection) -> int:
     # y la recarga se reintenta, en vez de darse por hecha con todo en cero.
     try:
         filas = conn.execute(
-            "SELECT bot_name, bandas_json FROM TBL_FIRMAS "
+            "SELECT bot_name, bandas_json FROM view_firmas "
             "WHERE bandas_json IS NOT NULL").fetchall()
     except sqlite3.OperationalError as e:
         if not falta_esquema(e):

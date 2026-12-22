@@ -142,7 +142,7 @@ def validate_database(db_path: Path, previous_cycle_id: int, ahora=None) -> dict
     try:
         ciclo = _evidence(conn, "SELECT id,timestamp FROM TBL_CICLOS ORDER BY id DESC LIMIT 1")
         cycle_id = int(ciclo[0]) if ciclo else None
-        clima = _evidence(conn, "SELECT MAX(timestamp_blk) FROM tbl_clima_espacial_raw")
+        clima = _evidence(conn, "SELECT MAX(timestamp_blk) FROM view_clima_espacial")
         esa = _evidence(conn, "SELECT MAX(timestamp_blk) FROM tbl_cobertura_satelital")
         rot = _evidence(conn, "SELECT MAX(medido_at) FROM tbl_alfa2_cobertura_zona")
         xray = _evidence(conn, "SELECT timestamp_blk,flux_max,banda FROM tbl_xray_vivo ORDER BY timestamp_blk DESC LIMIT 1")
@@ -189,7 +189,7 @@ def validate_database(db_path: Path, previous_cycle_id: int, ahora=None) -> dict
             actualizado=beta2[0] if beta2 else None,
             medicion=medicion,
         )
-        fin = _evidence(conn, "SELECT timestamp_blk,fetch_flags FROM tbl_psique_financiera ORDER BY timestamp_blk DESC LIMIT 1")
+        fin = _evidence(conn, "SELECT timestamp_blk,fetch_flags FROM view_psique_financiera ORDER BY timestamp_blk DESC LIMIT 1")
         flags = {}
         if fin:
             try:

@@ -73,6 +73,8 @@ def barrido_diario(db_path: str, dias_full: int = DIAS_RETENCION_FULL,
             "fantasma_media REAL, nivel_max TEXT, breaches INTEGER, alertas INTEGER, "
             "senal_dominante TEXT, creada_at TEXT DEFAULT (datetime('now')))"
         )
+        from sentinel_omega.infrastructure.etl import resumen as _resumen
+        _resumen.asegurar(conn)   # su vista de salida (capa ETL, 2026-12-22)
 
     hoy = datetime.now(timezone.utc).date()
     corte = hoy - timedelta(days=dias_full)
@@ -426,7 +428,7 @@ def construir_correlaciones_padre(db_path: str, min_n: int = CORRELACION_MIN_N) 
     conteo: Dict[tuple, int] = {}
     for feats_json, clase, rec in conn.execute(
         "SELECT features_json, event_class, recurrencia "
-        "FROM TBL_FIRMAS WHERE bot_name = 'padre'"
+        "FROM view_firmas WHERE bot_name = 'padre'"
     ):
         try:
             patron = _patron_padre(_json.loads(feats_json))
@@ -519,7 +521,7 @@ def construir_correlaciones_omega(db_path: str, min_n: int = CORRELACION_OMEGA_M
     conteo: Dict[tuple, int] = {}
     for feats_json, clase, rec in conn.execute(
         "SELECT features_json, event_class, recurrencia "
-        "FROM TBL_FIRMAS WHERE bot_name = 'omega'"
+        "FROM view_firmas WHERE bot_name = 'omega'"
     ):
         try:
             patron = _patron_omega(_json.loads(feats_json))
@@ -648,6 +650,8 @@ def evaluar_sesgo_aprendizaje(
                    ("consolidadas_sin_exigir", "INTEGER")):
         if _c not in _cols:
             conn.execute(f"ALTER TABLE tbl_sesgo_aprendizaje ADD COLUMN {_c} {_t}")
+    from sentinel_omega.infrastructure.database import por_modelo as _pm
+    _pm.asegurar(conn)   # vistas por modelo (2026-12-22)
 
     # Incluye 'omega' en el dominio de evaluación aunque no esté en BOT_FEATURES
     # (Omega usa None como keys → vector completo)
@@ -670,7 +674,7 @@ def evaluar_sesgo_aprendizaje(
         _bandas.cargar_si_hace_falta(conn)
     for firma_id, bot, feats, banda_s in conn.execute(
         "SELECT firma_id, bot_name, features_json, "
-        + ("bandas_json" if con_b else "NULL") + " FROM TBL_FIRMAS "
+        + ("bandas_json" if con_b else "NULL") + " FROM view_firmas "
         # EXIGIBLES, no solo consolidadas (2026-10-08). Si esta medición usara
         # un conjunto distinto del que el sistema consulta por
         # `consolidadas()`, estaría midiendo ---y castigando por--- una memoria
@@ -682,7 +686,7 @@ def evaluar_sesgo_aprendizaje(
         try:
             f = _json.loads(feats)
             row = conn.execute(
-                "SELECT MIN(ts_evento) FROM tbl_firma_eventos WHERE firma_id = ?",
+                "SELECT MIN(ts_evento) FROM view_firma_eventos WHERE firma_id = ?",
                 (firma_id,),
             ).fetchone()
             t0 = row[0] if row else None
@@ -692,7 +696,7 @@ def evaluar_sesgo_aprendizaje(
 
     # Muestra de eventos repartida por toda la línea de tiempo
     todos = conn.execute(
-        "SELECT timestamp_blk, id_nodo FROM tbl_historico_sismico_raw "
+        "SELECT timestamp_blk, id_nodo FROM mat_sismicidad_hora_nodo "
         "WHERE sismo_max_mag >= 4.5 ORDER BY timestamp_blk"
     ).fetchall()
     if not todos:
@@ -711,7 +715,7 @@ def evaluar_sesgo_aprendizaje(
     for _ts, _nd in todos:
         por_nodo_ev.setdefault(int(_nd), []).append(str(_ts))
     horas = [r[0] for r in conn.execute(
-        "SELECT timestamp_blk FROM tbl_clima_espacial_raw ORDER BY timestamp_blk")]
+        "SELECT timestamp_blk FROM view_clima_espacial ORDER BY timestamp_blk")]
     from sentinel_omega.core.shared.geometria_uvg import MATRIZ_UVG_125
     nodos_reales = [int(nd["id"]) for nd in MATRIZ_UVG_125 if nd["tipo"] == "real"]
     _rng = _rnd.Random(SESGO_MUESTRA)
@@ -814,7 +818,7 @@ def evaluar_sesgo_aprendizaje(
             # 2026-10-09 salía solo por el log, y el log no es lo que leen los
             # reportes ni `/api/sesgo`.
             cons = conn.execute(
-                "SELECT COUNT(*) FROM TBL_FIRMAS WHERE bot_name=? AND "
+                "SELECT COUNT(*) FROM view_firmas WHERE bot_name=? AND "
                 "estado='consolidada'", (bot,)).fetchone()[0]
             conn.execute(
                 "INSERT OR REPLACE INTO tbl_sesgo_aprendizaje "
@@ -1003,7 +1007,7 @@ def _ventanas_evento_calma(conn, n_evento: int, n_calma: int, horizonte_h: int):
     from sentinel_omega.core.shared.geometria_uvg import MATRIZ_UVG_125
 
     eventos_nodo = conn.execute(
-        "SELECT timestamp_blk, id_nodo FROM tbl_historico_sismico_raw "
+        "SELECT timestamp_blk, id_nodo FROM mat_sismicidad_hora_nodo "
         "WHERE sismo_max_mag >= 4.5 ORDER BY timestamp_blk").fetchall()
     if not eventos_nodo:
         return [], [], "sin catálogo sísmico"
@@ -1011,7 +1015,7 @@ def _ventanas_evento_calma(conn, n_evento: int, n_calma: int, horizonte_h: int):
     for _ts, _nd in eventos_nodo:
         por_nodo.setdefault(int(_nd), []).append(str(_ts))
     horas = [r[0] for r in conn.execute(
-        "SELECT timestamp_blk FROM tbl_clima_espacial_raw "
+        "SELECT timestamp_blk FROM view_clima_espacial "
         "ORDER BY timestamp_blk")]
     reales = [int(nd["id"]) for nd in MATRIZ_UVG_125 if nd["tipo"] == "real"]
     if not horas or not reales:
@@ -1099,7 +1103,7 @@ def medir_discriminacion_firmas(
             _bandas.cargar_si_hace_falta(conn)
         filas = conn.execute(
             "SELECT firma_id, bot_name, features_json, "
-            + ("bandas_json" if con_b else "NULL") + " FROM TBL_FIRMAS "
+            + ("bandas_json" if con_b else "NULL") + " FROM view_firmas "
             "WHERE recurrencia >= ?", (min_recurrencia,)).fetchall()
         if not filas:
             return {"firmas": 0, "motivo": "sin firmas con esa recurrencia"}
@@ -1228,7 +1232,7 @@ def calibrar_umbral_quorum(db_path: str, n_ventanas: int = CAL_QUORUM_VENTANAS,
         if motivo:
             return {"motivo": motivo}
         bots = [r[0] for r in conn.execute(
-            "SELECT DISTINCT bot_name FROM TBL_FIRMAS WHERE estado='consolidada' "
+            "SELECT DISTINCT bot_name FROM view_firmas WHERE estado='consolidada' "
             "AND bandas_json IS NOT NULL ORDER BY bot_name")]
         resultado: Dict[str, Dict] = {}
         for bot in bots:
@@ -1242,7 +1246,7 @@ def calibrar_umbral_quorum(db_path: str, n_ventanas: int = CAL_QUORUM_VENTANAS,
                     conn.commit()
 
             filas = conn.execute(
-                "SELECT bandas_json FROM TBL_FIRMAS WHERE bot_name=? AND "
+                "SELECT bandas_json FROM view_firmas WHERE bot_name=? AND "
                 "estado='consolidada' AND bandas_json IS NOT NULL "
                 "ORDER BY (firma_id * 2654435761) % 1000003 LIMIT ?",
                 (bot, CAL_QUORUM_FIRMAS)).fetchall()
@@ -1325,14 +1329,14 @@ def _orden_evento(conn, ts_evento: str, id_nodo: int) -> str:
         fin = f"-{336 - (seg + 1) * horas_tramo} hours"
         # SOLAR: tormenta geomagnética en el tramo
         kp = conn.execute(
-            "SELECT MAX(kp_max) FROM tbl_clima_espacial_raw "
+            "SELECT MAX(kp_max) FROM view_clima_espacial "
             "WHERE timestamp_blk >= datetime(?, ?) AND timestamp_blk < datetime(?, ?)",
             (ts_evento, ini, ts_evento, fin)).fetchone()[0]
         if kp is not None and kp >= 4 and "SOLAR" not in activacion:
             activacion["SOLAR"] = seg
         # SISMICO: actividad en el nodo del evento (solo grandes M>=4.5, comparables con histórico)
         sis = conn.execute(
-            "SELECT COUNT(*) FROM tbl_historico_sismico_raw WHERE id_nodo = ? "
+            "SELECT COUNT(*) FROM mat_sismicidad_hora_nodo WHERE id_nodo = ? "
             "AND sismo_max_mag >= 4.5 "
             "AND timestamp_blk >= datetime(?, ?) AND timestamp_blk < datetime(?, ?)",
             (id_nodo, ts_evento, ini, ts_evento, fin)).fetchone()[0]
@@ -1347,7 +1351,7 @@ def _orden_evento(conn, ts_evento: str, id_nodo: int) -> str:
             activacion["DESGAS"] = seg
         # FINANCIERO: volatilidad BTC elevada en el tramo
         vol = conn.execute(
-            "SELECT MAX(volatilidad_24h) FROM tbl_psique_financiera "
+            "SELECT MAX(volatilidad_24h) FROM view_psique_financiera "
             "WHERE timestamp_blk >= datetime(?, ?) AND timestamp_blk < datetime(?, ?)",
             (ts_evento, ini, ts_evento, fin)).fetchone()[0]
         if vol is not None and vol >= 5 and "FINANCIERO" not in activacion:
@@ -1372,7 +1376,7 @@ def _orden_evento(conn, ts_evento: str, id_nodo: int) -> str:
         # extrema en el tramo — el ritmo cósmico como precursor de marea.
         cos = conn.execute(
             "SELECT MAX(es_sicigia), MIN(fase_lunar_pct), MAX(fase_lunar_pct) "
-            "FROM tbl_astronomia_cinematica "
+            "FROM view_astronomia_cinematica "
             "WHERE timestamp_blk >= datetime(?, ?) AND timestamp_blk < datetime(?, ?)",
             (ts_evento, ini, ts_evento, fin)).fetchone()
         if cos and cos[0] and "COSMICO" not in activacion:
@@ -1504,7 +1508,7 @@ def _catalogo_eventos_energia(conn) -> list:
     eventos: list = []
     for ts, nodo, mag in conn.execute(
         "SELECT timestamp_blk, id_nodo, sismo_max_mag "
-        "FROM tbl_historico_sismico_raw WHERE sismo_max_mag >= 4.5"
+        "FROM mat_sismicidad_hora_nodo WHERE sismo_max_mag >= 4.5"
     ):
         clase = ("SISMO_M7" if mag >= 7 else "SISMO_M6" if mag >= 6
                  else "SISMO_M5" if mag >= 5 else "SISMO_M4")
@@ -1530,7 +1534,7 @@ def _secuencia_nodos_evento(conn, ts_evento: str, id_nodo_evento: int) -> str:
     """
     ini = f"-{SEC_NODOS_VENTANA_H} hours"
     filas = conn.execute(
-        "SELECT id_nodo FROM tbl_historico_sismico_raw "
+        "SELECT id_nodo FROM mat_sismicidad_hora_nodo "
         "WHERE timestamp_blk >= datetime(?, ?) AND timestamp_blk < ? "
         "AND sismo_count > 0 ORDER BY timestamp_blk",
         (ts_evento, ini, ts_evento)).fetchall()
@@ -1723,7 +1727,7 @@ def _ensure_hist_tables(conn: sqlite3.Connection) -> None:
 #
 #   TBL_HISTORICO_SISMICO        (vivo, USGS)          último: hoy      ✅
 #   tbl_eventos_sismicos_fuente  (fuente de topología) último: 15-sep
-#   tbl_historico_sismico_raw    (bloques por hora)    último:  3-sep
+#   mat_sismicidad_hora_nodo    (bloques por hora)    último:  3-sep
 #   tbl_firma_eventos            (de donde salen las firmas) último: 3-sep
 #
 # Dos cortes: la tabla fuente solo se llenaba con `topologia_cascada --refetch`
@@ -1948,8 +1952,9 @@ def promover_eventos_vivos(db_path: str, dry_run: bool = False) -> Dict:
     }
     conn = conexion_de_lote(db_path)
     try:
-        for tabla in ("TBL_HISTORICO_SISMICO", "tbl_eventos_sismicos_fuente",
-                      "tbl_historico_sismico_raw"):
+        # Las dos fuentes. La materializada (`mat_sismicidad_hora_nodo`) la
+        # crea `asegurar_columnas` desde el catálogo si falta (2026-12-22).
+        for tabla in ("TBL_HISTORICO_SISMICO", "tbl_eventos_sismicos_fuente"):
             existe = conn.execute(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' "
                 "AND name=?)", (tabla,)).fetchone()[0]

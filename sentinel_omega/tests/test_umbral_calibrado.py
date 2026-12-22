@@ -64,7 +64,7 @@ def _muestras(conn, n):
     from sentinel_omega.core.shared.geometria_uvg import MATRIZ_UVG_125
 
     ev = conn.execute(
-        "SELECT timestamp_blk, id_nodo FROM tbl_historico_sismico_raw "
+        "SELECT timestamp_blk, id_nodo FROM mat_sismicidad_hora_nodo "
         "WHERE sismo_max_mag >= 4.5 ORDER BY timestamp_blk").fetchall()
     if not ev:
         return [], []

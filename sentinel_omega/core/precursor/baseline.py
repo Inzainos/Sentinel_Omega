@@ -184,6 +184,18 @@ class AlwaysAlertBaseline:
 # sacaba 56.70× y el sistema 53.50%×: la métrica premiaba callarse, justo lo
 # contrario del diseño del Juez (un FALLO cuesta 10 o 20; un falso positivo, 1).
 
+def veredicto_ganancia(ganancia: Optional[float]) -> str:
+    """El texto del veredicto de una ganancia de Molchan (lo comparten
+    `VeredictosResult` y la capa ETL de salidas)."""
+    if ganancia is None:
+        return "sin alarmas o sin eventos — ganancia indefinida"
+    if ganancia > 1.5:
+        return "GANANCIA REAL: el sistema aporta información"
+    if ganancia > 1.0:
+        return "ganancia marginal sobre alertar a ciegas"
+    return "SIN ganancia — alertar siempre habría rendido igual o mejor"
+
+
 @dataclass
 class VeredictosResult:
     """Molchan a partir de veredictos ya resueltos."""
@@ -209,13 +221,7 @@ class VeredictosResult:
 
     @property
     def veredicto(self) -> str:
-        if self.ganancia is None:
-            return "sin alarmas o sin eventos — ganancia indefinida"
-        if self.ganancia > 1.5:
-            return "GANANCIA REAL: el sistema aporta información"
-        if self.ganancia > 1.0:
-            return "ganancia marginal sobre alertar a ciegas"
-        return "SIN ganancia — alertar siempre habría rendido igual o mejor"
+        return veredicto_ganancia(self.ganancia)
 
 
 def evaluar_veredictos(

@@ -226,7 +226,7 @@ def layout_presentacion():
     counters = []
     tables = [
         ("TBL_HISTORICO_SISMICO", "Sismos"),
-        ("tbl_clima_espacial_raw", "Clima Espacial"),
+        ("view_clima_espacial", "Clima Espacial"),
         ("tbl_schumann_vivo", "Schumann"),
         ("TBL_DETECCIONES", "Detecciones"),
         ("TBL_CICLOS", "Ciclos"),
@@ -240,7 +240,7 @@ def layout_presentacion():
             html.P(str(cnt), className="accent")
         ], className="card kpi-card", style={"display":"inline-block","width":"18%","margin":"1%"}))
     # Model status from TBL_PESOS_BOTS
-    pesos = query_df("SELECT bot_name, peso, aciertos, fallos FROM TBL_PESOS_BOTS ORDER BY peso DESC")
+    pesos = query_df("SELECT bot_name, peso, aciertos, fallos FROM view_pesos_bots ORDER BY peso DESC")
     if not pesos.empty:
         # build table
         header = html.Thead(html.Tr([html.Th(col) for col in pesos.columns]))
@@ -267,7 +267,7 @@ def layout_presentacion():
         html.P(uptime_str, className="accent")
     ], className="card kpi-card", style={"display":"inline-block","width":"22%","margin":"1%"})
     # Top 5 sismos recientes as table (excluir duplicado_de IS NOT NULL)
-    top5 = query_df("SELECT event_id, datetime(timestamp,'unixepoch') as ts, magnitude, lat, lon FROM TBL_HISTORICO_SISMICO WHERE (duplicado_de IS NULL OR duplicado_de = '') ORDER BY timestamp DESC LIMIT 5")
+    top5 = query_df("SELECT event_id, datetime(timestamp,'unixepoch') as ts, magnitude, lat, lon FROM v_out_sismos_vivos ORDER BY timestamp DESC LIMIT 5")
     if not top5.empty:
         header = html.Thead(html.Tr([html.Th(c) for c in top5.columns]))
         body = html.Tbody([html.Tr([html.Td(str(v)) for v in row.values()]) for row in top5.to_dict('records')])
@@ -276,7 +276,7 @@ def layout_presentacion():
     else:
         top_card = html.Div([html.H4("Top 5 sismos recientes"), html.P("Sin datos")], className="card")
     # Mapa sismos M5+ with continent silhouettes (excluir duplicado_de IS NOT NULL)
-    map_df = query_df("SELECT lat, lon, magnitude FROM TBL_HISTORICO_SISMICO WHERE magnitude >=5.0 AND (duplicado_de IS NULL OR duplicado_de = '') ORDER BY timestamp DESC LIMIT 500")
+    map_df = query_df("SELECT lat, lon, magnitude FROM v_out_sismos_vivos WHERE magnitude >=5.0 ORDER BY timestamp DESC LIMIT 500")
     if not map_df.empty:
         fig = px.scatter_geo(map_df, lat="lat", lon="lon", size="magnitude", color="magnitude",
                              hover_name="magnitude", projection="natural earth",
@@ -311,7 +311,7 @@ def layout_presentacion():
                      map_comp])
 
 def layout_telemetria():
-    clima = query_df("SELECT * FROM tbl_clima_espacial_raw ORDER BY timestamp_blk DESC LIMIT 1")
+    clima = query_df("SELECT * FROM view_clima_espacial ORDER BY timestamp_blk DESC LIMIT 1")
     sch = query_df("SELECT * FROM tbl_schumann_vivo ORDER BY timestamp_blk DESC LIMIT 1")
     # Sin dato = None, nunca 0 (auditoría 2026-12-22): el medidor de la
     # frecuencia Schumann marcaba 0 Hz con la columna NULL desde el retiro del
@@ -415,7 +415,7 @@ def layout_telemetria():
 def layout_graficas():
     graphs = []
     # KP and Bz time series
-    clima = query_df("SELECT timestamp_blk, kp_max, bz_promedio FROM tbl_clima_espacial_raw ORDER BY timestamp_blk DESC LIMIT 2000")
+    clima = query_df("SELECT timestamp_blk, kp_max, bz_promedio FROM view_clima_espacial ORDER BY timestamp_blk DESC LIMIT 2000")
     if not clima.empty:
         clima['timestamp_blk'] = pd.to_datetime(clima['timestamp_blk'], errors='coerce')
         clima = clima.dropna(subset=['timestamp_blk'])
@@ -445,7 +445,7 @@ def layout_graficas():
                 fig.update_layout(template="plotly_white", paper_bgcolor="white", plot_bgcolor="#fffdf6", xaxis_title="Tiempo", yaxis_title="Actividad")
                 graphs.append(html.Div(dcc.Graph(figure=fig, config={"displayModeBar": False}), className="card"))
     # Sismos por día (excluir duplicado_de IS NOT NULL)
-    sismo = query_df("SELECT timestamp, magnitude FROM TBL_HISTORICO_SISMICO WHERE (duplicado_de IS NULL OR duplicado_de = '') ORDER BY timestamp DESC LIMIT 10000")
+    sismo = query_df("SELECT timestamp, magnitude FROM v_out_sismos_vivos ORDER BY timestamp DESC LIMIT 10000")
     if not sismo.empty:
         sismo['ts_dt'] = pd.to_datetime(sismo['timestamp'], unit='s', errors='coerce')
         sismo = sismo.dropna(subset=['ts_dt'])
@@ -459,8 +459,8 @@ def layout_graficas():
             fig.update_layout(template="plotly_white", paper_bgcolor="white", plot_bgcolor="#fffdf6", xaxis_title="Fecha", yaxis_title="Cantidad")
             graphs.append(html.Div(dcc.Graph(figure=fig, config={"displayModeBar": False}), className="card"))
     # Correlación KP vs Sismos scatter
-    kp_daily = query_df("SELECT date(timestamp_blk) as d, AVG(kp_max) as kp_mean FROM tbl_clima_espacial_raw GROUP BY d ORDER BY d DESC LIMIT 365")
-    sismo_daily = query_df("SELECT date(datetime(timestamp,'unixepoch')) as d, COUNT(*) as cnt FROM TBL_HISTORICO_SISMICO WHERE (duplicado_de IS NULL OR duplicado_de = '') GROUP BY d ORDER BY d DESC LIMIT 365")
+    kp_daily = query_df("SELECT date(timestamp_blk) as d, AVG(kp_max) as kp_mean FROM view_clima_espacial GROUP BY d ORDER BY d DESC LIMIT 365")
+    sismo_daily = query_df("SELECT date(datetime(timestamp,'unixepoch')) as d, COUNT(*) as cnt FROM v_out_sismos_vivos GROUP BY d ORDER BY d DESC LIMIT 365")
     if not kp_daily.empty and not sismo_daily.empty:
         kp_daily['d'] = pd.to_datetime(kp_daily['d'], errors='coerce')
         sismo_daily['d'] = pd.to_datetime(sismo_daily['d'], errors='coerce')
@@ -590,8 +590,8 @@ def layout_predicciones():
                                            style_data_conditional=[{"if":{"row_mod":2},"backgroundColor":"#fffdf6"}])])
 
 def layout_ml():
-    sesgo = query_df("SELECT bot, n, recon_insample, recon_causal, sesgo, castigos, n_calma, falsa_alarma, ganancia, consolidadas_sin_exigir, evaluada_at FROM tbl_sesgo_aprendizaje ORDER BY bot")
-    pesos = query_df("SELECT bot_name, peso, aciertos, fallos, updated_at FROM TBL_PESOS_BOTS ORDER BY peso DESC")
+    sesgo = query_df("SELECT bot, n, recon_insample, recon_causal, sesgo, castigos, n_calma, falsa_alarma, ganancia, consolidadas_sin_exigir, evaluada_at FROM view_sesgo_aprendizaje ORDER BY bot")
+    pesos = query_df("SELECT bot_name, peso, aciertos, fallos, updated_at FROM view_pesos_bots ORDER BY peso DESC")
 
     if not pesos.empty:
         pesos['tasa_acierto'] = pesos.apply(lambda r: r['aciertos']/(r['aciertos']+r['fallos']) if (r['aciertos']+r['fallos'])>0 else None, axis=1)
@@ -640,34 +640,28 @@ def layout_ml():
     ])
 
 def layout_asertividad():
-    # 2026-12-22: solo la fase VIVA y en_vivo=1 (trampa nº 3 del CLAUDE.md).
-    # Antes contaba las 2.5 M filas de reconocimiento (alfa1 salía con 412 mil
-    # aciertos cuando en vivo tiene 177), y la tasa iba sola: ahora va junto
-    # a su ganancia de Molchan, de la misma tabla que la pestaña «Por bot».
-    df = query_df("SELECT bot_name, resultado, COUNT(*) as cnt FROM TBL_JUEZ_AUDITORIA "
-                  "WHERE fase='viva' AND COALESCE(en_vivo,1)=1 "
-                  "AND resultado IN ('ACIERTO','FALLO') GROUP BY bot_name, resultado")
-    if df.empty:
+    # 2026-12-22: lee la capa ETL (`v_out_vara_viva`), la misma fila que el
+    # API, la MiniApp y el digesto. Antes esta pestaña daba su propia «tasa de
+    # acierto» = ACIERTO/(ACIERTO+FALLO), SIN las falsas alarmas en el
+    # denominador: Delta salía con 100 % (asertividad real 21.6 %), justo la
+    # trampa que CLAUDE.md prohíbe. La asertividad va siempre con la del bot
+    # mudo y la ganancia de Molchan al lado.
+    vara = query_df("SELECT bot_name, ventanas, aciertos, falsos_positivos, fallos, "
+                    "asertividad, asertividad_muda, ganancia, precision, tasa_base "
+                    "FROM v_out_vara_viva WHERE alcance = 'bot' ORDER BY bot_name")
+    if vara.empty:
         return empty_state("ASERTIVIDAD")
-    fig = px.bar(df, x="bot_name", y="cnt", color="resultado", barmode="group", title="Aciertos/Fallos por bot")
+    largo = vara.melt(id_vars="bot_name", value_vars=["aciertos", "falsos_positivos", "fallos"],
+                      var_name="resultado", value_name="ventanas_n")
+    fig = px.bar(largo, x="bot_name", y="ventanas_n", color="resultado", barmode="group",
+                 title="Veredictos vivos por bot (aciertos, falsas alarmas, fallos)")
     fig.update_layout(template="plotly_white", paper_bgcolor="white", plot_bgcolor="#fffdf6")
-
-    pivot = df.pivot(index='bot_name', columns='resultado', values='cnt').fillna(0)
-    pivot['total'] = pivot.sum(axis=1)
-    pivot['tasa_acierto'] = pivot.apply(lambda r: r.get('ACIERTO',0)/r['total'] if r['total']>0 else None, axis=1)
-    pivot = pivot.reset_index()
-    from vistas_por_bot import ganancia_molchan
-    molchan = query_df("SELECT bot_name, predijo_evento, evento_ocurrio, "
-                       "(predijo_evento*evento_ocurrio) AS acierto_evento "
-                       "FROM tbl_veredictos_molchan")
-    gan = ganancia_molchan(molchan)[["bot_name", "ganancia"]] if not molchan.empty else None
-    if gan is not None:
-        pivot = pivot.merge(gan, on="bot_name", how="left")
-    else:
-        pivot["ganancia"] = None  # sin veredictos de Molchan: «sin dato», no 0
-    columns = [{"name": str(c), "id": str(c)} for c in pivot.columns]
+    tabla = vara.copy()
+    for c in ["asertividad", "asertividad_muda", "precision", "tasa_base"]:
+        tabla[c] = tabla[c].round(3)
+    columns = [{"name": str(c), "id": str(c)} for c in tabla.columns]
     summary_table = dash_table.DataTable(
-        data=pivot.to_dict('records'),
+        data=tabla.to_dict('records'),
         columns=columns,
         page_size=20,
         style_table={"overflowX":"auto","overflowY":"auto","maxHeight":"600px","height":"600px"},
@@ -675,21 +669,20 @@ def layout_asertividad():
         style_cell={"backgroundColor":"#ffffff", "color":"#111111", "fontFamily":"Inter, Consolas, monospace", "padding":"8px"}
     )
 
-    roc_card = html.Div([html.H4("ROC AUC"), html.P("Placeholder: métrica ROC AUC no calculada en DB. Valor pendiente de implementación.")], className="card")
-
     return html.Div([html.H2("ASERTIVIDAD", className="accent"),
                      html.Div([
                          html.H4("Descripción de la pestaña", className="accent"),
-                         html.P("Evaluación de aciertos y fallos por bot con métricas de asertividad."),
+                         html.P("Veredictos vivos del Juez por bot (viva_real, en_vivo=1, con verdad). "
+                                "La asertividad cuenta los silencios en calma como aciertos: se lee "
+                                "contra la del bot que nunca alarma y junto a la ganancia de Molchan "
+                                "(ganancia ≤ 1 = sin habilidad real; vacía = sin alarmas o sin eventos)."),
                          html.Ul([
-                             html.Li("Gráfico de barras: aciertos/fallos por bot"),
-                             html.Li("Tabla resumen: total y tasa de acierto por bot"),
-                             html.Li("Tarjeta ROC AUC: placeholder de métrica"),
+                             html.Li("Gráfico: aciertos, falsas alarmas y fallos por bot"),
+                             html.Li("Tabla: asertividad, la del bot mudo y la ganancia, del mismo periodo"),
                          ], style={"color":"var(--muted)"})
                      ], className="card"),
                      dcc.Graph(figure=fig, className="card"),
-                     html.Div([html.H4("Resumen por bot"), summary_table], className="card"),
-                     roc_card])
+                     html.Div([html.H4("Resumen por bot (v_out_vara_viva)"), summary_table], className="card")])
 
 def layout_simulaciones():
     tables_df = query_df("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
@@ -715,7 +708,7 @@ def layout_simulaciones():
     ])
 
 def layout_globo():
-    df = query_df("SELECT lat, lon, magnitude, datetime(timestamp,'unixepoch') as ts FROM TBL_HISTORICO_SISMICO WHERE magnitude >=4.5 AND (duplicado_de IS NULL OR duplicado_de = '') ORDER BY timestamp DESC LIMIT 2000")
+    df = query_df("SELECT lat, lon, magnitude, datetime(timestamp,'unixepoch') as ts FROM v_out_sismos_vivos WHERE magnitude >=4.5 ORDER BY timestamp DESC LIMIT 2000")
     if df.empty:
         return empty_state("GLOBO 3D")
     fig = px.scatter_geo(df, lat="lat", lon="lon", size="magnitude", color="magnitude", hover_name="magnitude",
@@ -824,7 +817,7 @@ def layout_corr():
 DATA_LAKE_TABLES = [
     {"label": "TBL_CICLOS", "value": "TBL_CICLOS"},
     {"label": "TBL_HISTORICO_SISMICO", "value": "TBL_HISTORICO_SISMICO"},
-    {"label": "tbl_clima_espacial_raw", "value": "tbl_clima_espacial_raw"},
+    {"label": "view_clima_espacial", "value": "view_clima_espacial"},
     {"label": "tbl_schumann_vivo", "value": "tbl_schumann_vivo"},
 ]
 
@@ -834,7 +827,7 @@ def layout_tablas():
                          html.H4("Descripción de la pestaña", className="accent"),
                          html.P("Explorador interactivo de tablas principales del data lake con descarga CSV."),
                          html.Ul([
-                             html.Li("Selector de tabla: TBL_CICLOS, TBL_HISTORICO_SISMICO, tbl_clima_espacial_raw, tbl_schumann_vivo"),
+                             html.Li("Selector de tabla: TBL_CICLOS, TBL_HISTORICO_SISMICO, view_clima_espacial, tbl_schumann_vivo"),
                              html.Li("Tabla paginada con últimos 100 registros"),
                              html.Li("Botón Descargar CSV para exportar vista actual"),
                          ], style={"color":"var(--muted)"})
@@ -883,17 +876,23 @@ def layout_retro():
                      ], className="card"),
                      dcc.Graph(figure=fig, className="card")])
 
+# Huérfano = sismo vivo vigente que todavía no está en el catálogo. Hasta el
+# 2026-12-22 se comparaba contra `tbl_eventos_catalogo`, que está VACÍA: el panel
+# daba por huérfanos los 500 sismos más recientes (había 1).
+SQL_HUERFANOS = """
+    SELECT magnitude, datetime(timestamp,'unixepoch') as timestamp, region
+    FROM v_out_sismos_vivos
+    WHERE NOT EXISTS (SELECT 1 FROM tbl_eventos_sismicos_fuente f
+                      WHERE f.usgs_id = v_out_sismos_vivos.event_id)
+    ORDER BY timestamp DESC
+    LIMIT 500
+"""
+
+
 def layout_huerfanos():
-    df = query_df("""
-        SELECT magnitude, datetime(timestamp,'unixepoch') as timestamp, region
-        FROM TBL_HISTORICO_SISMICO
-        WHERE event_id NOT IN (SELECT CAST(event_id AS TEXT) FROM tbl_eventos_catalogo)
-        AND (duplicado_de IS NULL OR duplicado_de = '')
-        ORDER BY timestamp DESC
-        LIMIT 500
-    """)
+    df = query_df(SQL_HUERFANOS)
     if df.empty:
-        return html.Div([html.H2("EVENTOS HUÉRFANOS", className="accent"), html.Div("Sin eventos huérfanos encontrados o tabla vacía.", className="card")])
+        return html.Div([html.H2("EVENTOS HUÉRFANOS", className="accent"), html.Div("Sin eventos huérfanos: todo sismo vivo ya está en el catálogo.", className="card")])
     columns = [{"name": str(c).capitalize(), "id": str(c)} for c in df.columns]
     data = df.to_dict("records")
     table = dash_table.DataTable(
@@ -915,12 +914,12 @@ def layout_huerfanos():
             html.P("Listado de eventos sísmicos sin correspondencia en catálogo oficial."),
             html.Ul([
                 html.Li("Tabla paginada de eventos huérfanos: magnitud, timestamp, región"),
-                html.Li("Consulta SQL contra TBL_HISTORICO_SISMICO excluyendo tbl_eventos_catalogo"),
+                html.Li("Sismos vivos vigentes que aún no están en el catálogo (el mantenimiento los promueve a diario)"),
             ], style={"color":"var(--muted)"})
         ], className="card"),
         html.Div([
             html.H4("Eventos sísmicos sin catálogo asociado"),
-            html.P("Consulta: TBL_HISTORICO_SISMICO WHERE event_id NOT IN (SELECT event_id FROM tbl_eventos_catalogo)", style={"color":"#aaa"}),
+            html.P("Consulta: v_out_sismos_vivos sin usgs_id en tbl_eventos_sismicos_fuente", style={"color":"#aaa"}),
             table
         ], className="card")
     ])

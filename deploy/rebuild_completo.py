@@ -322,12 +322,12 @@ def escribir_reporte_rebuild():
         except sqlite3.OperationalError:
             return d
 
-    firmas = q1("SELECT COUNT(*) FROM TBL_FIRMAS")
-    consol = q1("SELECT COUNT(*) FROM TBL_FIRMAS WHERE estado='consolidada'")
+    firmas = q1("SELECT COUNT(*) FROM view_firmas")
+    consol = q1("SELECT COUNT(*) FROM view_firmas WHERE estado='consolidada'")
     pesos = conn.execute(
-        "SELECT bot_name, ROUND(peso,3) FROM TBL_PESOS_BOTS "
+        "SELECT bot_name, ROUND(peso,3) FROM view_pesos_bots "
         "ORDER BY bot_name").fetchall() if q1(
-        "SELECT COUNT(*) FROM TBL_PESOS_BOTS") else []
+        "SELECT COUNT(*) FROM view_pesos_bots") else []
     # Desde el 2026-10-08 se leen tambien `falsa_alarma` y `ganancia`. Sin
     # ellas el reporte mostraba «causal 0,95» como si fuera un logro, cuando la
     # falsa alarma era 0,945 y la ganancia +0,005: reconocer todo emparejando
@@ -336,15 +336,15 @@ def escribir_reporte_rebuild():
     _cols_sesgo = {r[1] for r in conn.execute(
         "PRAGMA table_info(tbl_sesgo_aprendizaje)")}
     _tiene_ganancia = {"falsa_alarma", "ganancia"} <= _cols_sesgo
-    if q1("SELECT COUNT(*) FROM tbl_sesgo_aprendizaje") and _tiene_ganancia:
+    if q1("SELECT COUNT(*) FROM view_sesgo_aprendizaje") and _tiene_ganancia:
         sesgo = conn.execute(
             "SELECT bot, ROUND(recon_insample,3), ROUND(recon_causal,3), "
             "ROUND(sesgo,3), ROUND(falsa_alarma,3), ROUND(ganancia,3), "
-            "castigos FROM tbl_sesgo_aprendizaje ORDER BY bot").fetchall()
-    elif q1("SELECT COUNT(*) FROM tbl_sesgo_aprendizaje"):
+            "castigos FROM view_sesgo_aprendizaje ORDER BY bot").fetchall()
+    elif q1("SELECT COUNT(*) FROM view_sesgo_aprendizaje"):
         sesgo = [(b, i, c, s, None, None, None) for b, i, c, s in conn.execute(
             "SELECT bot, ROUND(recon_insample,3), ROUND(recon_causal,3), "
-            "ROUND(sesgo,3) FROM tbl_sesgo_aprendizaje ORDER BY bot")]
+            "ROUND(sesgo,3) FROM view_sesgo_aprendizaje ORDER BY bot")]
     else:
         sesgo = []
     # Cuanta memoria quedo EXIGIBLE, que es lo que el sistema puede exigir.
@@ -354,7 +354,7 @@ def escribir_reporte_rebuild():
             " SUM(CASE WHEN estado='consolidada' THEN 1 ELSE 0 END), "
             " SUM(CASE WHEN estado='consolidada' AND COALESCE(exigible,1)=1 "
             "          THEN 1 ELSE 0 END) "
-            "FROM TBL_FIRMAS GROUP BY bot_name ORDER BY 2 DESC").fetchall()
+            "FROM view_firmas GROUP BY bot_name ORDER BY 2 DESC").fetchall()
     else:
         exig = []
     cim = q1("SELECT COUNT(*) FROM tbl_cimatica_patrones")

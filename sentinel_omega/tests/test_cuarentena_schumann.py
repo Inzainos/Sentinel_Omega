@@ -75,16 +75,22 @@ def test_apply_es_idempotente_conserva_valores_y_no_borra():
     ).fetchone() == (
         3.01, MODULO.MOTIVO_EVENTOS, "2026-12-02T00:00:00Z"
     )
+    # Normalizado (2026-12-22): la historia se copió a las tablas por API; la
+    # cuarentena es una anotación hija y la vista la muestra con la medición
+    # intacta. La tabla vieja no se tocó (las 3 filas siguen, sin borrar).
     assert conn.execute(
         "SELECT actividad, actividad_raw, escala, cuarentena_motivo "
-        "FROM tbl_schumann_diario WHERE fecha='2025-11-08'"
+        "FROM view_schumann_diario WHERE fecha='2025-11-08'"
     ).fetchone() == (
         3.01, 43, "wpc_estimado_factor_0_07_no_calibrado",
         MODULO.MOTIVO_DIARIO,
     )
     assert conn.execute(
-        "SELECT escala FROM tbl_schumann_diario WHERE fecha='2026-12-01'"
+        "SELECT escala FROM view_schumann_diario WHERE fecha='2026-12-01'"
     ).fetchone()[0] == "wpc_tomsk_pct"
+    assert conn.execute(
+        "SELECT cuarentena_motivo FROM view_schumann_diario WHERE fecha='2026-11-07'"
+    ).fetchone()[0] is None
 
     segunda = MODULO.cuarentenar(conn, aplicar=True, ahora=ahora)
     assert segunda["eventos_candidatos"] == 0

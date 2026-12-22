@@ -46,6 +46,9 @@ def conn(tmp_path):
         CREATE TABLE TBL_CICLOS (timestamp REAL, fantasma REAL);
         CREATE TABLE viva_real (resultado TEXT, en_vivo INT, resuelto_at TEXT);
     """)
+    # Los sismos se leen de la capa ETL (2026-12-22).
+    from sentinel_omega.infrastructure.etl import sismos
+    sismos.asegurar(c)
     yield c
     c.close()
 

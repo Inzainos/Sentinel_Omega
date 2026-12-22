@@ -8,7 +8,6 @@ import time
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, Optional, Tuple
 
-from sentinel_omega.core.sismicidad import filtro_validos
 
 # P2 2026-11-10: caché en memoria de TBL_NODOS_TOPOLOGIA para `nearest_nodo`
 # (antes: un SELECT de tabla completa por cada alerta). La topología cambia
@@ -186,9 +185,9 @@ def epicentro_reciente(conn: sqlite3.Connection, hours: float = 72.0) -> Optiona
         row = conn.execute(
             f"""
             SELECT time_utc, lat, lon, mag, id_nodo
-            FROM tbl_eventos_sismicos_fuente
+            FROM v_out_sismos_catalogo
             WHERE time_utc >= datetime('now', ?)
-              AND mag >= 4.5 AND {filtro_validos(conn)}
+              AND mag >= 4.5
             ORDER BY mag DESC, time_utc DESC
             LIMIT 1
             """,
@@ -248,7 +247,7 @@ def ancla_de_racha_viva(conn, event_class: Optional[str]):
         fila = conn.execute(
             "SELECT r.inicio_ts, f.lag_promedio_h, r.ciclos "
             "FROM tbl_firma_racha_viva r "
-            "JOIN TBL_FIRMAS f ON f.firma_id = r.firma_id "
+            "JOIN view_firmas f ON f.firma_id = r.firma_id "
             "WHERE f.event_class = ? AND f.lag_promedio_h IS NOT NULL "
             "  AND r.ultimo_ts >= datetime('now', '-30 minutes') "
             "ORDER BY r.ciclos DESC, f.recurrencia DESC LIMIT 1",
@@ -267,7 +266,7 @@ def lag_for_event_class(conn: sqlite3.Connection, event_class: Optional[str] = N
         event_class = "SISMO_M5"
     try:
         row = conn.execute(
-            "SELECT lag_promedio_h, lag_max_h FROM tbl_lag_anticipacion WHERE event_class=? LIMIT 1",
+            "SELECT lag_promedio_h, lag_max_h FROM view_lag_anticipacion WHERE event_class=? LIMIT 1",
             (event_class,),
         ).fetchone()
         if row:
@@ -276,7 +275,7 @@ def lag_for_event_class(conn: sqlite3.Connection, event_class: Optional[str] = N
         pass
     try:
         row = conn.execute(
-            "SELECT AVG(lag_promedio_h), MAX(lag_max_h) FROM tbl_lag_anticipacion"
+            "SELECT AVG(lag_promedio_h), MAX(lag_max_h) FROM view_lag_anticipacion"
         ).fetchone()
         if row and row[0] is not None:
             return _as_float(row[0]), _as_float(row[1])

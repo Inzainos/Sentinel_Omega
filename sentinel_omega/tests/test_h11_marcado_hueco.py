@@ -11,6 +11,7 @@ del código (regla 12). Los datos son sintéticos de prueba, no ingesta
 (regla 2 no aplica a bases de test).
 """
 
+from sentinel_omega.infrastructure.database import finanzas
 import sqlite3
 from datetime import datetime, timedelta
 
@@ -65,7 +66,7 @@ def _seed_clima(conn, ts_evento, horas=336):
         ts = ts_evento - timedelta(hours=horas - h)
         blk = ts.strftime("%Y-%m-%d %H:%M")
         conn.execute(
-            "INSERT OR IGNORE INTO tbl_clima_espacial_raw "
+            "INSERT OR IGNORE INTO fact_clima_legado "
             "(timestamp_blk, bz_promedio, bz_min, bz_derivada, "
             " viento_solar_avg, viento_solar_max, kp_max, kp_promedio, "
             " proton_flux_10mev) VALUES (?,?,?,?,?,?,?,?,?)",
@@ -76,9 +77,9 @@ def _seed_clima(conn, ts_evento, horas=336):
 def _seed_sismo(conn, ts_evento, mag=6.4, nodo=45):
     blk = ts_evento.strftime("%Y-%m-%d %H:%M")
     conn.execute(
-        "INSERT OR IGNORE INTO tbl_historico_sismico_raw "
-        "(timestamp_blk, id_nodo, sismo_count, sismo_max_mag) "
-        "VALUES (?, ?, 1, ?)",
+        "INSERT OR IGNORE INTO mat_sismicidad_hora_nodo "
+        "(timestamp_blk, id_nodo, sismo_count, chicos_count, sismo_max_mag) "
+        "VALUES (?, ?, 1, 0, ?)",
         (blk, nodo, mag),
     )
 
@@ -105,12 +106,11 @@ def _seed_psique(conn, ts_evento, dias, por_dia=1, hora=None):
             # texto contra datetime(...,'-336 hours') excluye la fila justo
             # en el inicio de la ventana ('12:00' < '12:00:00').
             blk = ts.strftime("%Y-%m-%d %H:%M:%S")
-            conn.execute(
-                "INSERT OR IGNORE INTO tbl_psique_financiera "
-                "(timestamp_blk, btc_precio_usd, volatilidad_24h, vix, "
-                " fear_greed) VALUES (?,?,?,?,?)",
-                (blk, 60000.0 + d, 5.0 + d * 0.1, 18.0, 25.0),
-            )
+            # Psique normalizada (2026-12-22): cada valor a la tabla de su
+            # API; la firma lee view_psique_financiera con la misma forma.
+            finanzas.guardar_vivo(
+                conn, blk, btc_precio_usd=60000.0 + d,
+                volatilidad_24h=5.0 + d * 0.1, vix=18.0, fear_greed=25.0)
 
 
 def _seed_evento(conn, ts_evento, con_psique):
@@ -239,7 +239,9 @@ class TestMarcadoEntrenamiento:
             _seed_evento(conn, base + timedelta(days=30 * ev),
                          con_psique=True)
         entrenar_reconocimiento(path)
-        conn.execute("DELETE FROM tbl_psique_financiera")
+        for _t in ("fact_fin_btc_vivo", "calc_fin_btc_volatilidad",
+                   "fact_fin_vix_vivo", "fact_fin_fear_greed_vivo"):
+            conn.execute(f"DELETE FROM {_t}")
         conn.commit()
         stats = backtest_disciplinario(path, bots=["delta"])
         assert stats["firmas_evaluadas"] > 0

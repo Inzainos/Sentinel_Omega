@@ -24,22 +24,29 @@ def test_orden_doc6_y_ninguna_pestana_perdida():
                          "Padre", "Reportes", "Auditoría"]
 
 
-def test_ganancia_molchan_sin_denominador_es_nan():
-    df = pd.DataFrame({"bot_name": ["a"] * 4 + ["b"] * 2,
-                       "predijo_evento": [1, 1, 0, 0, 0, 0],
-                       "evento_ocurrio": [1, 0, 1, 0, 1, 1]})
-    df["acierto_evento"] = df["predijo_evento"] * df["evento_ocurrio"]
-    g = vb.ganancia_molchan(df).set_index("bot_name")
-    assert g.loc["a", "hit_rate"] == pytest.approx(0.5)
-    assert g.loc["a", "alarma"] == pytest.approx(0.5)
-    assert g.loc["a", "ganancia"] == pytest.approx(1.0)
-    assert np.isnan(g.loc["b", "ganancia"])  # nunca alarmó: sin dato, no 0
-
-
-def test_asertividad_cuenta_fp_y_fallo():
-    df = pd.DataFrame({"bot_name": ["x"] * 4, "resultado": ["ACIERTO", "ACIERTO", "FALLO", "FALSO_POSITIVO"]})
-    r = vb.asertividad(df).iloc[0]
-    assert r["resueltos"] == 4 and r["asertividad"] == pytest.approx(0.5)
+def test_la_vara_se_lee_de_la_capa_etl_y_cuenta_las_falsas_alarmas():
+    """2026-12-22: el Dash ya no calcula la vara; la lee de `v_out_vara_viva*`.
+    La pestaña ASERTIVIDAD daba A/(A+F) y Delta salía con 100 %."""
+    import sqlite3
+    import time
+    from sentinel_omega.infrastructure import etl
+    c = sqlite3.connect(":memory:")
+    c.execute("CREATE TABLE TBL_JUEZ_AUDITORIA (id INTEGER PRIMARY KEY, timestamp REAL, "
+              "bot_name TEXT, verdad TEXT, resultado TEXT, fase TEXT, en_vivo INTEGER)")
+    c.execute("CREATE VIEW viva_real AS SELECT * FROM TBL_JUEZ_AUDITORIA WHERE fase='viva'")
+    ahora = time.time()
+    filas = [("delta", "sin eventos", "FALSO_POSITIVO")] * 3 + [("delta", "M6 en nodo 3", "ACIERTO")]
+    c.executemany("INSERT INTO TBL_JUEZ_AUDITORIA (timestamp, bot_name, verdad, resultado, fase, "
+                  "en_vivo) VALUES (?,?,?,?, 'viva', 1)", [(ahora - 60, *f) for f in filas])
+    etl.asegurar(c)
+    for dias in (None, 7, 30):
+        fila = c.execute(vb.sql_vara(dias, 1), ("delta",)).fetchone()
+        cols = [d[0] for d in c.execute(vb.sql_vara(dias, 1), ("delta",)).description]
+        r = dict(zip(cols, fila))
+        assert r["ventanas"] == 4 and r["falsos_positivos"] == 3
+        assert r["asertividad"] == pytest.approx(0.25)      # no 1.0
+        assert r["asertividad_muda"] == pytest.approx(0.75)
+        assert r["ganancia"] == pytest.approx(1.0)
 
 
 def test_correlacion_descarta_constantes():

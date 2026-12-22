@@ -1,4 +1,5 @@
-"""Extensión diaria de tbl_astronomia_cinematica (hallazgo 2026-12-14).
+"""Extensión de la astronomía horaria (hallazgo 2026-12-14; normalizada 2026-12-22:
+`calc_luna_hora` + `fact_iers_lod_diario`, leídas por `view_astronomia_cinematica`).
 
 La tabla la sembraba solo `backcast.py` hasta `YEAR_END = 2025`; nadie la
 extendía, y los eventos de 2026 quedaron sin rasgos astronómicos. Este paso,
@@ -26,7 +27,7 @@ logger = logging.getLogger(__name__)
 AU_KM = 149_597_870.7
 SICIGIA_DIAS = 1.0
 FMT = "%Y-%m-%d %H:%M"
-TABLA = "tbl_astronomia_cinematica"
+TABLA = "view_astronomia_cinematica"   # lectura (normalizada 2026-12-22)
 
 
 def calcular_lunares(timestamps: Iterable[str]) -> List[Tuple[float, int, float, str]]:
@@ -94,33 +95,44 @@ def extender_astronomia(
     ahora: Optional[datetime] = None,
     fuente_lod: Callable[[], Dict[str, float]] = _lod_iers,
 ) -> Dict:
+    """Extiende la astronomía normalizada (2026-12-22) hasta la hora actual.
+
+    - La Luna (fase, distancia, sicigia) es un cálculo de efemérides: se
+      calcula para cada hora que falte en `calc_luna_hora`, desde la última
+      calculada. No se siembran filas vacías: una hora sin cálculo no existe.
+    - El LOD es medición del IERS por día: va a `fact_iers_lod_diario`, sin
+      reescribir un día ya medido. Sin IERS, nada (la vista da NULL).
+    La forma de siempre se lee en `view_astronomia_cinematica`.
+    """
+    from sentinel_omega.infrastructure.database import astronomia
+
     stats: Dict = {"insertadas": 0, "lunares": 0, "lod": 0, "lod_pendiente": 0}
     con = sqlite3.connect(db_path, timeout=60)
     try:
         con.execute("PRAGMA busy_timeout=60000")
-        if not con.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (TABLA,)
-        ).fetchone():
-            logger.info("extender_astronomia: falta %s — se omite", TABLA)
+        tablas = {r[0] for r in con.execute(
+            "SELECT name FROM sqlite_master WHERE type IN ('table','view')")}
+        if astronomia.LUNA not in tablas and astronomia.TABLA_VIEJA not in tablas:
+            logger.info("extender_astronomia: falta la astronomía — se omite")
             stats["omitido"] = "sin tabla"
             return stats
-
-        ult = con.execute(f"SELECT max(timestamp_blk) FROM {TABLA}").fetchone()[0]
+        if not dry_run:
+            astronomia.asegurar(con)
+            con.commit()
+        origen = astronomia.LUNA if astronomia.LUNA in {
+            r[0] for r in con.execute("SELECT name FROM sqlite_master")} else astronomia.TABLA_VIEJA
+        ult = con.execute(f"SELECT max(timestamp_blk) FROM {origen}").fetchone()[0]
         ahora = (ahora or datetime.now(timezone.utc)).replace(
             tzinfo=None, minute=0, second=0, microsecond=0
         )
-        nuevas: List[Tuple[str]] = []
+        nuevas: List[str] = []
         if ult:
             t = datetime.strptime(ult, FMT) + timedelta(hours=1)
             while t <= ahora:
-                nuevas.append((t.strftime(FMT),))
+                nuevas.append(t.strftime(FMT))
                 t += timedelta(hours=1)
         stats["insertadas"] = len(nuevas)
-
-        pendientes = [r[0] for r in con.execute(
-            f"SELECT timestamp_blk FROM {TABLA} WHERE fase_lunar_pct IS NULL"
-        )] + [n[0] for n in nuevas]
-        lunares = calcular_lunares(pendientes) if pendientes else []
+        lunares = calcular_lunares(nuevas) if nuevas else []
         stats["lunares"] = len(lunares)
 
         try:
@@ -132,27 +144,11 @@ def extender_astronomia(
         if dry_run:
             return stats
 
-        con.executemany(
-            f"INSERT OR IGNORE INTO {TABLA}"
-            "(timestamp_blk, lod_ms, fase_lunar_pct, distancia_lunar_km, es_sicigia) "
-            "VALUES (?, NULL, NULL, NULL, NULL)",
-            nuevas,
-        )
-        con.executemany(
-            f"UPDATE {TABLA} SET fase_lunar_pct=?, es_sicigia=?, distancia_lunar_km=? "
-            "WHERE timestamp_blk=?",
-            lunares,
-        )
-        dias_null = [r[0] for r in con.execute(
-            f"SELECT DISTINCT substr(timestamp_blk,1,10) FROM {TABLA} WHERE lod_ms IS NULL"
-        )]
-        cruce = [(lod[d], d) for d in dias_null if d in lod]
-        con.executemany(
-            f"UPDATE {TABLA} SET lod_ms=? WHERE lod_ms IS NULL AND substr(timestamp_blk,1,10)=?",
-            cruce,
-        )
-        stats["lod"] = len(cruce)
-        stats["lod_pendiente"] = len(dias_null) - len(cruce)
+        astronomia.guardar_luna(con, lunares)
+        stats["lod"] = astronomia.guardar_lod(con, lod)
+        stats["lod_pendiente"] = con.execute(
+            f"SELECT COUNT(DISTINCT substr(timestamp_blk, 1, 10)) FROM {astronomia.VISTA} "
+            "WHERE lod_ms IS NULL").fetchone()[0]
         con.commit()
         logger.info("extender_astronomia: %s", stats)
         return stats

@@ -9,8 +9,9 @@ secciones del menú lateral; las 21 pestañas existentes NO se borran, quedan
 agrupadas bajo la sección a la que pertenecen.
 
 Reglas que gobiernan las cifras:
-  * La asertividad nunca va sola: siempre junto a la ganancia de Molchan
-    (`tbl_veredictos_molchan`), y se lee solo de `viva_real` con en_vivo=1.
+  * La asertividad nunca va sola: siempre junto a la del bot mudo y la
+    ganancia de Molchan del MISMO periodo, leídas de la capa ETL
+    (`v_out_vara_viva`, `_7d`, `_30d`: viva_real con en_vivo=1 y verdad).
   * Dato faltante = «sin dato»; nada se rellena.
   * Las lecturas SNT se rotulan como lectura teórica, no evidencia.
 """
@@ -68,36 +69,22 @@ def ordenar_tabs(tabs_info: List[Dict]) -> List[Dict]:
     return out
 
 
-# ── cálculo puro ──────────────────────────────────────────────────────
-
-def ganancia_molchan(df: pd.DataFrame) -> pd.DataFrame:
-    """Por bot: tasa de acierto (eventos anticipados / eventos), fracción de
-    alarma (predijo / ventanas) y ganancia = acierto ÷ alarma. Sin
-    denominador → NaN (sin dato), nunca 0."""
-    if df.empty:
-        return pd.DataFrame(columns=["bot_name", "ventanas", "hit_rate", "alarma", "ganancia"])
-    g = df.groupby("bot_name").agg(ventanas=("predijo_evento", "size"),
-                                   predijo=("predijo_evento", "sum"),
-                                   ocurrio=("evento_ocurrio", "sum"),
-                                   ambos=("acierto_evento", "sum")).reset_index()
-    g["hit_rate"] = np.where(g["ocurrio"] > 0, g["ambos"] / g["ocurrio"].where(g["ocurrio"] > 0), np.nan)
-    g["alarma"] = np.where(g["ventanas"] > 0, g["predijo"] / g["ventanas"], np.nan)
-    g["ganancia"] = np.where(g["alarma"] > 0, g["hit_rate"] / g["alarma"].where(g["alarma"] > 0), np.nan)
-    return g[["bot_name", "ventanas", "hit_rate", "alarma", "ganancia"]]
+# ── la vara viene de la capa ETL ──────────────────────────────────────
+# 2026-12-22: asertividad, bot mudo y ganancia se leen de `v_out_vara_viva*`
+# (la misma fila que el API, la MiniApp y el digesto). Aquí se calculaban
+# con pandas, y la pestaña «Por bot» ponía la asertividad de 7 días junto a
+# la ganancia de todo el periodo.
+VISTAS_VARA = {None: "v_out_vara_viva", 7: "v_out_vara_viva_7d", 30: "v_out_vara_viva_30d"}
+COLUMNAS_VARA = ("bot_name, ventanas, aciertos, falsos_positivos, fallos, asertividad, "
+                 "asertividad_muda, deteccion AS hit_rate, tau AS alarma, ganancia")
 
 
-def asertividad(df: pd.DataFrame) -> pd.DataFrame:
-    """df: bot_name, resultado (solo resueltos). Asertividad = ACIERTO/total,
-    con FP y FALLO visibles al lado."""
-    if df.empty:
-        return pd.DataFrame(columns=["bot_name", "resueltos", "ACIERTO", "FALLO", "FALSO_POSITIVO", "asertividad"])
-    p = df.pivot_table(index="bot_name", columns="resultado", aggfunc="size", fill_value=0)
-    for c in ["ACIERTO", "FALLO", "FALSO_POSITIVO"]:
-        if c not in p:
-            p[c] = 0
-    p["resueltos"] = p[["ACIERTO", "FALLO", "FALSO_POSITIVO"]].sum(1)
-    p["asertividad"] = p["ACIERTO"] / p["resueltos"].where(p["resueltos"] > 0)
-    return p.reset_index()[["bot_name", "resueltos", "ACIERTO", "FALLO", "FALSO_POSITIVO", "asertividad"]]
+def sql_vara(dias: Optional[int] = None, n_bots: int = 0) -> str:
+    """La consulta de la vara por bot del periodo pedido (todo, 7 o 30 días)."""
+    q = f"SELECT {COLUMNAS_VARA} FROM {VISTAS_VARA[dias]} WHERE alcance = 'bot'"
+    if n_bots:
+        q += f" AND bot_name IN ({','.join('?' * n_bots)})"
+    return q + " ORDER BY bot_name"
 
 
 def matriz_correlacion(votos: pd.DataFrame, metricas: Optional[pd.DataFrame] = None) -> pd.DataFrame:
@@ -181,45 +168,52 @@ def construir(query_df: Callable[..., pd.DataFrame]):
             p += bots
         return query_df(q, tuple(p))
 
-    def _molchan(bots=None):
-        q = ("SELECT bot_name, predijo_evento, evento_ocurrio, (predijo_evento*evento_ocurrio) AS acierto_evento "
-             "FROM tbl_veredictos_molchan")
-        df = query_df(q)
-        if bots and not df.empty:
-            df = df[df["bot_name"].isin(bots)]
-        return ganancia_molchan(df)
+    def _vara(bots=None, dias=None):
+        """Vara por bot del periodo (todo, 7 o 30 días) desde la capa ETL."""
+        bots = list(bots or [])
+        return query_df(sql_vara(dias, len(bots)), tuple(bots))
 
     def _periodo_molchan():
         """De cuándo es la ganancia: se calcula aparte y puede estar vieja."""
-        r = query_df("SELECT date(MIN(timestamp),'unixepoch') AS de, "
-                     "date(MAX(timestamp),'unixepoch') AS a FROM tbl_veredictos_molchan")
+        r = query_df("SELECT date(desde,'unixepoch') AS de, date(hasta,'unixepoch') AS a "
+                     "FROM v_out_vara_viva WHERE alcance = 'todos'")
         if r.empty or not r.iloc[0]["a"]:
             return "sin medición"
-        return f"medida del {r.iloc[0]['de']} al {r.iloc[0]['a']}, NO de estos 7 días"
+        return f"veredictos vivos del {r.iloc[0]['de']} al {r.iloc[0]['a']}"
 
     def _bloque_bot(bots, titulo):
         v = _votos(7, bots)
         if v.empty:
             return _card(html.H4(titulo), "Sin votos vivos en 7 días (sin dato).")
         conteo = v.pivot_table(index="bot_name", columns="prediccion", aggfunc="size", fill_value=0).reset_index()
-        res = asertividad(v[v["resultado"] != "PENDIENTE"])
-        mol = _molchan(bots)
-        t = res.merge(mol, on="bot_name", how="outer")
-        for c in ["asertividad", "hit_rate", "alarma", "ganancia"]:
+        # Asertividad y ganancia del MISMO periodo (7 d); la ganancia de todo el
+        # periodo va aparte, como referencia, con su rango de fechas.
+        t = _vara(bots, 7)
+        total = _vara(bots)[["bot_name", "ganancia"]].rename(columns={"ganancia": "ganancia_todo"})
+        t = t.merge(total, on="bot_name", how="outer") if not t.empty else total
+        for c in ["asertividad", "asertividad_muda", "hit_rate", "alarma", "ganancia", "ganancia_todo"]:
             if c in t:
                 t[c] = t[c].round(3)
         return _card(html.H4(titulo),
                      html.P("Votos vivos 7 d por predicción:"), _tabla(conteo),
-                     html.P("Asertividad (viva_real, 7 d) junto a la ganancia de Molchan histórica "
-                            f"({_periodo_molchan()}) — nunca una sin la otra:", style={"marginTop": "10px"}),
-                     _tabla(t))
+                     html.P("Asertividad de 7 d junto a la del bot mudo y la ganancia de Molchan de los "
+                            "MISMOS 7 d; `ganancia_todo` es la de "
+                            f"{_periodo_molchan()} — nunca una sin la otra:", style={"marginTop": "10px"}),
+                     _tabla(t) if not t.empty else html.P("Sin veredictos resueltos (sin dato)."))
 
     def _firmas(bots):
+        # `lag_h` es el lag de anticipación del bot y la clase tal como lo
+        # publica la capa (`view_lag_anticipacion_bot`: solo firmas que NO
+        # emparejan en calma). Era AVG(lag_promedio_h) de todas las
+        # consolidadas, persistencia incluida: omega SISMO_M4 177 h contra 80 h
+        # (medido 2026-12-22).
         f = query_df(
-            f"SELECT bot_name, event_class, COUNT(*) firmas, SUM(exigible) exigibles, "
-            f"ROUND(AVG(discrimina_lift),2) lift_medio, ROUND(AVG(lag_promedio_h),1) lag_h, "
-            f"SUM(recurrencia) recurrencia FROM TBL_FIRMAS WHERE estado='consolidada' "
-            f"AND bot_name IN ({','.join('?' * len(bots))}) GROUP BY 1,2 ORDER BY exigibles DESC, recurrencia DESC LIMIT 20",
+            f"SELECT f.bot_name, f.event_class, COUNT(*) firmas, SUM(f.exigible) exigibles, "
+            f"ROUND(AVG(f.discrimina_lift),2) lift_medio, "
+            f"(SELECT ROUND(l.lag_promedio_h,1) FROM view_lag_anticipacion_bot l "
+            f" WHERE l.bot_name = f.bot_name AND l.event_class = f.event_class) lag_h, "
+            f"SUM(f.recurrencia) recurrencia FROM view_firmas f WHERE f.estado='consolidada' "
+            f"AND f.bot_name IN ({','.join('?' * len(bots))}) GROUP BY 1,2 ORDER BY exigibles DESC, recurrencia DESC LIMIT 20",
             tuple(bots))
         return f
 
@@ -265,12 +259,9 @@ def construir(query_df: Callable[..., pd.DataFrame]):
         verdad = query_df("SELECT datetime(timestamp,'unixepoch') AS emitida_utc, prediccion, ROUND(confianza,3) confianza, "
                           "resultado, verdad FROM TBL_JUEZ_AUDITORIA WHERE fase='viva' AND COALESCE(en_vivo,1)=1 "
                           "AND bot_name='padre' AND resultado!='PENDIENTE' ORDER BY timestamp DESC LIMIT 40")
-        global_ = asertividad(query_df("SELECT 'sistema(padre)' AS bot_name, resultado FROM TBL_JUEZ_AUDITORIA "
-                                       "WHERE fase='viva' AND COALESCE(en_vivo,1)=1 AND bot_name='padre' "
-                                       "AND resultado!='PENDIENTE'"))
-        mol = _molchan(["padre"])
-        g = mol["ganancia"].iloc[0] if not mol.empty else None
-        a = global_["asertividad"].iloc[0] if not global_.empty else None
+        padre = _vara(["padre"])
+        g = padre["ganancia"].iloc[0] if not padre.empty else None
+        a = padre["asertividad"].iloc[0] if not padre.empty else None
         return html.Div([
             html.H2("🛰️ OPERACIÓN", className="accent"),
             html.Div(kpis + [_kpi("Asertividad Padre", _fmt(a, "{:.1%}"), "viva_real"),
@@ -341,7 +332,7 @@ def construir(query_df: Callable[..., pd.DataFrame]):
         ghost = query_df("SELECT node_id, nombre, region, clase_geografica, estado_nodo, ROUND(saturacion,3) intensidad, "
                          "relieve_m FROM TBL_NODOS_TOPOLOGIA WHERE tipo='ghost' ORDER BY saturacion DESC")
         muro = query_df("SELECT datetime(timestamp,'unixepoch') utc, walls_active, muro_breach, wall_geofisico, "
-                        "wall_atmosferico, wall_oceanico, wall_solar FROM TBL_MURO_EVENTOS ORDER BY id DESC LIMIT 1")
+                        "wall_atmosferico, wall_oceanico, wall_solar FROM v_out_muro_ultimo")
         brechas = query_df("SELECT COUNT(*) n, SUM(muro_breach) b FROM TBL_MURO_EVENTOS WHERE timestamp > ?",
                            (_ahora_s() - 7 * 86400,))
         her = query_df("SELECT e.nodo_a, a.nombre AS origen, e.nodo_b, b.nombre AS destino, e.clase, e.n_saltos, "
@@ -372,8 +363,7 @@ def construir(query_df: Callable[..., pd.DataFrame]):
         from vistas_auditoria import figura_svg, _svg_uri
         sch = query_df("SELECT timestamp_blk, schumann_activity, escala, atraso_horas FROM tbl_schumann_vivo "
                        "ORDER BY timestamp_blk DESC LIMIT 1")
-        actual = query_df("SELECT clave, frecuencia, event_class, ultima_vez FROM tbl_cimatica_patrones "
-                          "WHERE ambito='general' ORDER BY ultima_vez DESC LIMIT 1")
+        actual = query_df("SELECT clave, frecuencia, event_class, ultima_vez FROM v_out_cimatica_ciclo")
         cob = query_df("SELECT zona, coverage_score, thermal_anomalies, clear_passes, revisit_days, timestamp_blk "
                        "FROM tbl_cobertura_satelital WHERE timestamp_blk=(SELECT MAX(timestamp_blk) FROM tbl_cobertura_satelital)")
         fig_cim = None
@@ -446,14 +436,12 @@ def construir(query_df: Callable[..., pd.DataFrame]):
     # ── Padre ──
     def layout_padre():
         v30 = _votos(30)
-        res = asertividad(v30[v30["resultado"] != "PENDIENTE"]) if not v30.empty else pd.DataFrame()
-        v7 = v30[v30["timestamp"] > _ahora_s() - 7 * 86400] if not v30.empty else v30
-        res7 = asertividad(v7[v7["resultado"] != "PENDIENTE"]) if not v7.empty else pd.DataFrame()
-        mol = _molchan()
-        t = res.merge(mol, on="bot_name", how="outer") if not res.empty else mol
-        if not res7.empty:
-            t = t.merge(res7[["bot_name", "asertividad"]].rename(columns={"asertividad": "asertividad_7d"}),
-                        on="bot_name", how="left")
+        # Cada periodo con su propia ganancia (capa ETL): 30 d, 7 d y todo.
+        t = _vara(dias=30)
+        for dias, suf in ((7, "_7d"), (None, "_todo")):
+            otra = _vara(dias=dias)[["bot_name", "asertividad", "ganancia"]].rename(
+                columns={"asertividad": "asertividad" + suf, "ganancia": "ganancia" + suf})
+            t = t.merge(otra, on="bot_name", how="outer") if not t.empty else otra
         for c in t.columns:
             if t[c].dtype.kind == "f":
                 t[c] = t[c].round(3)
@@ -469,7 +457,7 @@ def construir(query_df: Callable[..., pd.DataFrame]):
         cons = query_df("SELECT geo_consensus, COUNT(*) n FROM TBL_CICLOS WHERE timestamp > ? GROUP BY 1",
                         (_ahora_s() - 7 * 86400,))
         import vistas_auditoria as va
-        raw = query_df("SELECT timestamp_blk, sismo_max_mag FROM tbl_historico_sismico_raw")
+        raw = query_df("SELECT timestamp_blk, sismo_max_mag FROM mat_sismicidad_hora_nodo")
         carga = va.carga_estimada(va.serie_energia_diaria(raw))
         g = go.Figure(go.Indicator(mode="gauge+number", value=carga["percentil"] if carga["percentil"] is not None else 0,
                                    number={"suffix": " pct"}, title={"text": "Carga terrestre estimada (energía liberada 30 d)"},
@@ -499,7 +487,7 @@ def construir(query_df: Callable[..., pd.DataFrame]):
                              "AND resultado IN ('FALLO','FALSO_POSITIVO') ORDER BY timestamp DESC LIMIT 60")
         cic = query_df("SELECT timestamp, fantasma FROM TBL_CICLOS WHERE timestamp > ? ORDER BY timestamp",
                        (_ahora_s() - 30 * 86400,))
-        ev = query_df("SELECT timestamp, magnitude, region FROM TBL_HISTORICO_SISMICO WHERE magnitude >= 5.5 AND timestamp > ? AND (duplicado_de IS NULL OR duplicado_de = '')",
+        ev = query_df("SELECT timestamp, magnitude, region FROM v_out_sismos_vivos WHERE magnitude >= 5.5 AND timestamp > ?",
                       (_ahora_s() - 30 * 86400,))
         pa = v[(v["bot_name"] == "padre") & (~v["prediccion"].isin(["neutral", "no_signal"]))] if not v.empty else v
         f = go.Figure()
@@ -555,10 +543,8 @@ def construir(query_df: Callable[..., pd.DataFrame]):
                            "CASE WHEN nodo_a=? THEN nodo_b ELSE nodo_a END AS otro, clase, n_saltos, "
                            "ROUND(lift,2) lift, dist_km FROM tbl_enlaces_nodos WHERE (nodo_a=? OR nodo_b=?) "
                            "AND clase IN ('fuerte','debil') ORDER BY lift DESC LIMIT 15", (nid, nid, nid, nid))
-            ev = query_df("SELECT datetime(substr(time_utc,1,19)) utc, mag, place FROM tbl_eventos_sismicos_fuente "
-                          "WHERE id_nodo=? AND mag>=4.5 AND duplicado_de IS NULL "
-                          "AND (event_type IS NULL OR event_type='earthquake') "
-                          "ORDER BY time_utc DESC LIMIT 10", (nid,))
+            ev = query_df("SELECT datetime(substr(time_utc,1,19)) utc, mag, place FROM v_out_sismos_catalogo "
+                          "WHERE id_nodo=? AND mag>=4.5 ORDER BY time_utc DESC LIMIT 10", (nid,))
             return html.Div([_tabla(ficha, page=20),
                              html.H5("Hermanos (fuerte/débil)"), _tabla(enl) if not enl.empty else html.P("ninguno"),
                              html.H5("Eventos liberatorios recientes (M≥4.5)"), _tabla(ev) if not ev.empty else html.P("sin eventos")])

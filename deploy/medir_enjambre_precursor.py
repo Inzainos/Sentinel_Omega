@@ -3,7 +3,7 @@ La precursora sísmica con datos disponibles.
 
 Por qué podría funcionar:
 - Omori difuso: la sismicidad se mueve antes del evento principal
-- Datos en tbl_enjambre_telemetria y tbl_historico_sismico_raw
+- Datos en tbl_enjambre_telemetria y mat_sismicidad_hora_nodo
 - USGS ya en la DB (1994-2026)
 
 Uso:  .venv/bin/python deploy/medir_enjambre_precursor.py <db_eventos> <db_enjambre>
@@ -53,7 +53,7 @@ N_BINS = 48
 CANALES = ("schumann_hz", "schumann_activity")
 
 # Tabla de eventos sísmicos (para buscar sismos M4.5+)
-TABLA_EVENTOS = "tbl_historico_sismico_raw"
+TABLA_EVENTOS = "mat_sismicidad_hora_nodo"
 
 
 def _znorm(c):
@@ -159,7 +159,7 @@ def main():
     print(f"Enjambre: {rango[2]:,} intervalos, {rango[0][:10]} -> {rango[1][:10]}")
 
     ev = c.execute(
-        "SELECT timestamp_blk, id_nodo FROM tbl_historico_sismico_raw "
+        "SELECT timestamp_blk, id_nodo FROM mat_sismicidad_hora_nodo "
         "WHERE sismo_max_mag >= 4.5 AND timestamp_blk >= ? AND timestamp_blk <= ? "
         "ORDER BY timestamp_blk", (rango[0][:16], rango[1][:16])).fetchall()
     print(f"eventos M4.5+ dentro del periodo: {len(ev):,}")

@@ -191,7 +191,7 @@ def load_firmas_from_db(db_path: str) -> Dict[str, Tuple[np.ndarray, np.ndarray,
     conn = sqlite3.connect(str(path))
     try:
         rows = conn.execute(
-            "SELECT bot_name, event_class, estado, features_json FROM TBL_FIRMAS"
+            "SELECT bot_name, event_class, estado, features_json FROM view_firmas"
         ).fetchall()
     except sqlite3.Error as e:
         logger.warning(f"No se pudo leer TBL_FIRMAS: {e}")
@@ -297,7 +297,7 @@ def _label_desde_desenlace(mag: Optional[float]) -> Tuple[float, float]:
 
 def _eventos_por_nodo(conn: sqlite3.Connection, mag_min: float) -> Dict[int, list]:
     filas = conn.execute(
-        "SELECT id_nodo, timestamp_blk, sismo_max_mag FROM tbl_historico_sismico_raw "
+        "SELECT id_nodo, timestamp_blk, sismo_max_mag FROM mat_sismicidad_hora_nodo "
         "WHERE sismo_max_mag >= ? ORDER BY id_nodo, timestamp_blk", (mag_min,)
     ).fetchall()
     por_nodo: Dict[int, list] = {}
@@ -358,9 +358,9 @@ def construir_ventanas_etiquetadas(
     try:
         por_nodo = _eventos_por_nodo(conn, mag_min)
         horas = [r[0] for r in conn.execute(
-            "SELECT timestamp_blk FROM tbl_clima_espacial_raw ORDER BY timestamp_blk")]
+            "SELECT timestamp_blk FROM view_clima_espacial ORDER BY timestamp_blk")]
         if not horas:
-            logger.warning("sin horas en tbl_clima_espacial_raw: no hay ventanas")
+            logger.warning("sin horas en view_clima_espacial: no hay ventanas")
             return {}
         reales = [int(nd["id"]) for nd in MATRIZ_UVG_125 if nd["tipo"] == "real"]
         rng = random.Random(semilla)

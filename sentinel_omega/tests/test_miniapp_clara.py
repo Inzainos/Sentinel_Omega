@@ -88,6 +88,8 @@ def test_muros_dicen_causa_propia_ultima_vez_y_pico_del_dia():
     c = sqlite3.connect(":memory:"); c.row_factory = sqlite3.Row
     c.execute("CREATE TABLE TBL_MURO_EVENTOS(id INTEGER PRIMARY KEY, timestamp REAL, walls_active INT,"
               "wall_geofisico INT, wall_atmosferico INT, wall_oceanico INT, wall_solar INT, active_types_json TEXT)")
+    from sentinel_omega.infrastructure.etl import muro   # capa ETL (2026-12-22)
+    muro.asegurar(c)
     assert pc._muros_miniapp(c)["lista"] is None
     def mete(ts, g, a, o, s, tipos):
         c.execute("INSERT INTO TBL_MURO_EVENTOS VALUES(NULL,?,?,?,?,?,?,?)",

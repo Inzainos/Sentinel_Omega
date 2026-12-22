@@ -49,23 +49,15 @@ def _stub_red_no_mockeada():
 
 @pytest.fixture
 def test_db_schumann(monkeypatch, tmp_path):
-    """Create test database with tbl_schumann_diario populated."""
+    """Create test database with the normalized Schumann daily cut populated."""
     db_path = tmp_path / "test.db"
     conn = sqlite3.connect(str(db_path))
-    conn.execute("""
-        CREATE TABLE tbl_schumann_diario (
-            fecha TEXT PRIMARY KEY,
-            actividad REAL,
-            fuente TEXT,
-            tomado_en TEXT DEFAULT (datetime('now'))
-        )
-    """)
-    # Insert test data for today
+    # Diario normalizado (2026-12-22): el corte de hoy es una medición de
+    # Tomsk en su tabla (lo único que `actividad_del_dia` acepta: escala WPC).
+    from sentinel_omega.infrastructure.database import schumann_diario as sd
+    sd.asegurar(conn)
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    conn.execute(
-        "INSERT INTO tbl_schumann_diario (fecha, actividad, fuente) VALUES (?, ?, ?)",
-        (today, 3.5, "test_fallback")
-    )
+    sd.guardar_tomsk(conn, today, "corte_diario", 3.5)
     conn.commit()
     conn.close()
     
@@ -230,7 +222,7 @@ class TestGeodynamicPipeline:
 
     @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_sector_etfs")
     @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_vix")
-    @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_yield_spread")
+    @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_tasas_yahoo")
     @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_binance_klines")
     @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_coingecko_dominance")
     @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_fear_greed_index")
@@ -238,7 +230,7 @@ class TestGeodynamicPipeline:
         mock_fg.return_value = {"value": 25, "classification": "Extreme Fear"}
         mock_dom.return_value = {"btc": 54.0, "eth": 17.0}
         mock_klines.return_value = _mock_binance_df()
-        mock_spread.return_value = 1.5
+        mock_spread.return_value = {"tnx_10y": 4.0, "irx_3m": 2.5}  # diferencial 1.5
         mock_vix.return_value = pd.DataFrame({"close": [22.0], "volume": [1e6]})
         mock_sectors.return_value = {
             "XLK": pd.DataFrame({"close": [200.0], "volume": [5e6]}),
@@ -272,7 +264,7 @@ class TestLayerRunner:
     @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.GeodynamicPipeline.fetch_space_weather_attention", return_value={})
     @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_sector_etfs")
     @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_vix")
-    @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_yield_spread")
+    @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_tasas_yahoo")
     @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_binance_klines")
     @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_coingecko_dominance")
     @patch("sentinel_omega.infrastructure.pipeline.data_pipeline.fetch_air_quality")
@@ -306,7 +298,7 @@ class TestLayerRunner:
         mock_aq.return_value = None
         mock_dom.return_value = {"btc": 54.0}
         mock_klines.return_value = _mock_binance_df()
-        mock_spread.return_value = 0.8
+        mock_spread.return_value = {"tnx_10y": 3.3, "irx_3m": 2.5}  # diferencial 0.8
         mock_vix.return_value = pd.DataFrame({"close": [18.0], "volume": [1e6]})
         mock_sectors.return_value = {
             "XLK": pd.DataFrame({"close": [200.0], "volume": [5e6]}),

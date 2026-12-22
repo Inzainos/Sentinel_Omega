@@ -17,8 +17,8 @@ EVENTOS = [("2010-01-01 00:00", 14, 5.2), ("2010-02-01 00:00", 14, 5.2),
 def ruta(tmp_path, monkeypatch):
     r = str(tmp_path / "c.db")
     c = sqlite3.connect(r)
-    c.execute("CREATE TABLE tbl_historico_sismico_raw (timestamp_blk, id_nodo, sismo_count, sismo_max_mag)")
-    c.executemany("INSERT INTO tbl_historico_sismico_raw VALUES (?,?,1,?)", EVENTOS)
+    c.execute("CREATE TABLE mat_sismicidad_hora_nodo (timestamp_blk, id_nodo, sismo_count, sismo_max_mag)")
+    c.executemany("INSERT INTO mat_sismicidad_hora_nodo VALUES (?,?,1,?)", EVENTOS)
     c.commit()
     c.close()
     monkeypatch.setattr(SE, "extraer_features_ventana",

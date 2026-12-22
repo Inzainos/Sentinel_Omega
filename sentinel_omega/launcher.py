@@ -1032,7 +1032,9 @@ def _log_cycle_summary(status, results, repo, config, runner=None):
                     precursor_types=status.active_precursors,
                     muro_walls_active=walls_active,
                     muro_breach=muro_breach,
-                    alerts_dispatched=status.alerts_dispatched,
+                    # Las de ESTE ciclo, no el acumulado del proceso
+                    # (auditoría 2026-12-22, ver SystemStatus.alerts_cycle).
+                    alerts_dispatched=status.alerts_cycle,
                 )
             except Exception as e:
                 logger.warning(f"Failed to persist cycle record: {e}")
@@ -1229,9 +1231,10 @@ _LUNA_HORA = {"ultima": None}
 
 
 def _extender_luna_por_hora(ahora=None) -> None:
-    """Extiende tbl_astronomia_cinematica hasta la hora actual, una vez por
-    hora y sin red (fase, sicigia y distancia; `lod_ms` queda NULL hasta que
-    el mantenimiento diario traiga la medición del IERS)."""
+    """Extiende la Luna (`calc_luna_hora`) hasta la hora actual, una vez por
+    hora y sin red (fase, sicigia y distancia). El LOD (`fact_iers_lod_diario`)
+    no se pide aquí: queda NULL en la vista hasta que el mantenimiento diario
+    traiga la medición del IERS."""
     from datetime import datetime as _dt, timezone as _tz
     hora = (ahora or _dt.now(_tz.utc)).strftime("%Y-%m-%d %H")
     if _LUNA_HORA["ultima"] == hora:
@@ -1291,7 +1294,7 @@ def _rasgos_del_extractor(conn) -> dict:
         extraer_features_ventana,
     )
     fila = conn.execute(
-        "SELECT id_nodo FROM tbl_historico_sismico_raw "
+        "SELECT id_nodo FROM mat_sismicidad_hora_nodo "
         "WHERE timestamp_blk >= datetime('now','-336 hours') "
         "GROUP BY id_nodo ORDER BY SUM(sismo_count) DESC, id_nodo LIMIT 1"
     ).fetchone()
@@ -1364,7 +1367,7 @@ def _rasgos_del_feed(runner, conn=None) -> dict:
     # El Kp se agrega de la MISMA tabla y con las MISMAS ventanas que la firma,
     # o no significa lo mismo. Medido el 2026-09-27 (hallazgo de Agente-C):
     #
-    #   entrenamiento (signature_engine:148/280)  tbl_clima_espacial_raw, bloques
+    #   entrenamiento (signature_engine:148/280)  view_clima_espacial, bloques
     #                                             de 1 h, ventanas de 336 h y 72 h
     #   inferencia    (esto, antes)               `kp_series` de NOAA, que es
     #                                             `planetary_k_index_1m.json`
@@ -1393,7 +1396,7 @@ def _rasgos_del_feed(runner, conn=None) -> dict:
         try:
             fila = conn.execute(
                 "SELECT AVG(kp_promedio), MAX(kp_max) "
-                "FROM tbl_clima_espacial_raw "
+                "FROM view_clima_espacial "
                 "WHERE timestamp_blk >= datetime('now','-336 hours')"
             ).fetchone()
             if fila and fila[0] is not None:
@@ -1401,7 +1404,7 @@ def _rasgos_del_feed(runner, conn=None) -> dict:
             if fila and fila[1] is not None:
                 features["kp_max"] = float(fila[1])
             fila = conn.execute(
-                "SELECT MAX(kp_max) FROM tbl_clima_espacial_raw "
+                "SELECT MAX(kp_max) FROM view_clima_espacial "
                 "WHERE timestamp_blk >= datetime('now','-72 hours')"
             ).fetchone()
             if fila and fila[0] is not None:
@@ -1413,7 +1416,7 @@ def _rasgos_del_feed(runner, conn=None) -> dict:
             # es la misma trampa que costó el desajuste del Kp.
             fila = conn.execute(
                 "SELECT AVG(densidad_protones), MAX(densidad_protones) "
-                "FROM tbl_clima_espacial_raw "
+                "FROM view_clima_espacial "
                 "WHERE timestamp_blk >= datetime('now','-336 hours')"
             ).fetchone()
             if fila and fila[0] is not None:
@@ -1467,7 +1470,7 @@ def _rasgos_del_feed(runner, conn=None) -> dict:
                 fila = conn.execute(
                     "SELECT COALESCE(MAX(n),0) FROM ("
                     "  SELECT SUM(sismo_count) AS n"
-                    "  FROM tbl_historico_sismico_raw"
+                    "  FROM mat_sismicidad_hora_nodo"
                     f" WHERE timestamp_blk >= datetime('now','-{horas} hours')"
                     "  GROUP BY id_nodo)"
                 ).fetchone()
@@ -1521,9 +1524,15 @@ def _rasgos_del_feed(runner, conn=None) -> dict:
             if fila and fila[0] is not None:
                 features["xray_mean"] = float(fila[0])
                 features["xray_max"] = float(fila[1] or fila[0])
+            # La MISMA ventana que la firma (`signature_engine`: media de los
+            # 14 días previos, solo fuente 'trends'). Antes tomaba la última
+            # fila sin importar su edad: desde el 2026-11-13 eso era un valor
+            # de semanas pasado como dato de hoy (auditoría 2026-12-22).
             fila = conn.execute(
-                "SELECT solar_interest FROM tbl_trends_vivo "
-                "WHERE fuente='trends' ORDER BY fecha DESC LIMIT 1"
+                "SELECT AVG(solar_interest) FROM fact_atencion_trends "
+                "WHERE fecha < date('now') "
+                "AND fecha >= date('now', '-14 days') "
+                "AND solar_interest IS NOT NULL"
             ).fetchone()
             if fila and fila[0] is not None:
                 features["trends_mean"] = float(fila[0])
@@ -1678,7 +1687,7 @@ def _auditar_ciclo(geo, repo, runner, config=None) -> None:
         # el valor del día 288 veces no añadía información (Tomsk reescribe
         # igual cada hora, medido) y sí llenaba la tabla de repeticiones que
         # el CONGELADO de salud detectaba como fuente muerta.
-        # El pipeline ya no hace fetch: lee tbl_schumann_diario.
+        # El pipeline ya no hace fetch: lee view_schumann_diario (corte diario normalizado, 2026-12-22).
 
         # Luna al día cada hora (2026-12-22): el extensor corría solo en el
         # mantenimiento diario, y el vector vivo leía la fase lunar con hasta
@@ -1735,7 +1744,7 @@ def _auditar_ciclo(geo, repo, runner, config=None) -> None:
                     try:
                         lag_firma = conn.execute(
                             "SELECT lag_promedio_h, lag_n, lag_calma_h, "
-                            "lag_calma_n FROM TBL_FIRMAS WHERE firma_id = ? "
+                            "lag_calma_n FROM view_firmas WHERE firma_id = ? "
                             "AND lag_promedio_h IS NOT NULL",
                             (m["firma_id"],),
                         ).fetchone()
@@ -1746,7 +1755,7 @@ def _auditar_ciclo(geo, repo, runner, config=None) -> None:
                         # se lee lo de siempre y se trata como no medido.
                         lag_firma = conn.execute(
                             "SELECT lag_promedio_h, lag_n, NULL, NULL "
-                            "FROM TBL_FIRMAS WHERE firma_id = ? "
+                            "FROM view_firmas WHERE firma_id = ? "
                             "AND lag_promedio_h IS NOT NULL",
                             (m["firma_id"],),
                         ).fetchone()
@@ -1819,7 +1828,7 @@ def _auditar_ciclo(geo, repo, runner, config=None) -> None:
                         medida_sin_lag = False
                         try:
                             medida_sin_lag = bool(conn.execute(
-                                "SELECT 1 FROM TBL_FIRMAS WHERE firma_id = ? "
+                                "SELECT 1 FROM view_firmas WHERE firma_id = ? "
                                 "AND lag_medido_at IS NOT NULL "
                                 "AND lag_promedio_h IS NULL",
                                 (m["firma_id"],)).fetchone())
@@ -1839,7 +1848,7 @@ def _auditar_ciclo(geo, repo, runner, config=None) -> None:
                         else:
                             lag = conn.execute(
                                 "SELECT lag_promedio_h, lag_max_h FROM "
-                                "tbl_lag_anticipacion WHERE event_class = ?",
+                                "view_lag_anticipacion WHERE event_class = ?",
                                 (m["event_class"],),
                             ).fetchone()
                         if lag:

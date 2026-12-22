@@ -472,13 +472,13 @@ def extraer_features_ventana(
     # `densidad_protones` se añadió el 2026-10-02 y puede faltar en un esquema
     # viejo: se pide solo si existe, igual que el resto de las lecturas
     # defensivas de este módulo.
-    hay_densidad = _tiene_columna(conn, "tbl_clima_espacial_raw",
+    hay_densidad = _tiene_columna(conn, "view_clima_espacial",
                                   "densidad_protones")
     q_win = (
         "SELECT bz_promedio, bz_min, bz_derivada, viento_solar_avg, "
         "viento_solar_max, kp_promedio, kp_max, proton_flux_10mev"
         + (", densidad_protones " if hay_densidad else " ")
-        + "FROM tbl_clima_espacial_raw "
+        + "FROM view_clima_espacial "
         "WHERE timestamp_blk < ? AND timestamp_blk >= datetime(?, ?) "
         "ORDER BY timestamp_blk"
     )
@@ -541,7 +541,7 @@ def extraer_features_ventana(
     sis = conn.execute(
         "SELECT COALESCE(SUM(sismo_count),0), "
         "COALESCE(MAX(CASE WHEN sismo_max_mag >= ? THEN sismo_max_mag END),0) "
-        "FROM tbl_historico_sismico_raw "
+        "FROM mat_sismicidad_hora_nodo "
         "WHERE id_nodo = ? AND timestamp_blk < ? "
         "AND timestamp_blk >= datetime(?, ?)",
         (MAG_GRANDE, id_nodo, ts_evento, ts_evento, f"-{VENTANA_HORAS} hours"),
@@ -554,11 +554,11 @@ def extraer_features_ventana(
 
     # Lunar state at event time (tidal trigger context)
     luna = conn.execute(
-        "SELECT fase_lunar_pct, es_sicigia, lod_ms FROM tbl_astronomia_cinematica "
+        "SELECT fase_lunar_pct, es_sicigia, lod_ms FROM view_astronomia_cinematica "
         "WHERE timestamp_blk <= ? ORDER BY timestamp_blk DESC LIMIT 1",
         (ts_evento,),
-    ).fetchone() if _tiene_columna(conn, "tbl_astronomia_cinematica", "lod_ms") else conn.execute(
-        "SELECT fase_lunar_pct, es_sicigia, NULL FROM tbl_astronomia_cinematica "
+    ).fetchone() if _tiene_columna(conn, "view_astronomia_cinematica", "lod_ms") else conn.execute(
+        "SELECT fase_lunar_pct, es_sicigia, NULL FROM view_astronomia_cinematica "
         "WHERE timestamp_blk <= ? ORDER BY timestamp_blk DESC LIMIT 1",
         (ts_evento,),
     ).fetchone()
@@ -572,7 +572,7 @@ def extraer_features_ventana(
 
     # Financial psyche (2014+) — Delta's domain: volatility pattern + net move
     btc = conn.execute(
-        "SELECT volatilidad_24h, btc_precio_usd FROM tbl_psique_financiera "
+        "SELECT volatilidad_24h, btc_precio_usd FROM view_psique_financiera "
         "WHERE timestamp_blk < ? AND timestamp_blk >= datetime(?, ?) "
         "AND volatilidad_24h IS NOT NULL "
         "ORDER BY timestamp_blk",
@@ -586,7 +586,7 @@ def extraer_features_ventana(
         if len(precios) >= 2 and precios[0]:
             features["btc_ret_win"] = (precios[-1] - precios[0]) / precios[0] * 100
         btc72 = conn.execute(
-            "SELECT AVG(volatilidad_24h) FROM tbl_psique_financiera "
+            "SELECT AVG(volatilidad_24h) FROM view_psique_financiera "
             "WHERE timestamp_blk < ? AND timestamp_blk >= datetime(?, ?) "
             "AND volatilidad_24h IS NOT NULL",
             (ts_evento, ts_evento, f"-{SUBVENTANA_HORAS} hours"),
@@ -599,7 +599,7 @@ def extraer_features_ventana(
     # (fin de semana) no cuentan: se promedia solo lo medido.
     try:
         vix_win = conn.execute(
-            "SELECT AVG(vix) FROM tbl_psique_financiera "
+            "SELECT AVG(vix) FROM view_psique_financiera "
             "WHERE timestamp_blk < ? AND timestamp_blk >= datetime(?, ?) "
             "AND vix IS NOT NULL",
             (ts_evento, ts_evento, f"-{VENTANA_HORAS} hours"),
@@ -620,7 +620,7 @@ def extraer_features_ventana(
     # `entrenamiento.py` (UMBRAL_DIAS_PSIQUE_H11 = 7, mitad de ventana).
     dias_psique = conn.execute(
         "SELECT COUNT(DISTINCT DATE(timestamp_blk)) "
-        "FROM tbl_psique_financiera "
+        "FROM view_psique_financiera "
         "WHERE timestamp_blk < ? AND timestamp_blk >= datetime(?, ?)",
         (ts_evento, ts_evento, f"-{VENTANA_HORAS} hours"),
     ).fetchone()
@@ -662,7 +662,7 @@ def extraer_features_ventana(
 
     # Near sub-window (last 72h)
     near = conn.execute(
-        "SELECT AVG(bz_promedio), MAX(kp_max) FROM tbl_clima_espacial_raw "
+        "SELECT AVG(bz_promedio), MAX(kp_max) FROM view_clima_espacial "
         "WHERE timestamp_blk < ? AND timestamp_blk >= datetime(?, ?)",
         (ts_evento, ts_evento, f"-{SUBVENTANA_HORAS} hours"),
     ).fetchone()
@@ -671,7 +671,7 @@ def extraer_features_ventana(
     if near and near[1] is not None:
         features["kp_max_72h"] = float(near[1])
     sis72 = conn.execute(
-        "SELECT COALESCE(SUM(sismo_count),0) FROM tbl_historico_sismico_raw "
+        "SELECT COALESCE(SUM(sismo_count),0) FROM mat_sismicidad_hora_nodo "
         "WHERE id_nodo = ? AND timestamp_blk < ? "
         "AND timestamp_blk >= datetime(?, ?)",
         (id_nodo, ts_evento, ts_evento, f"-{SUBVENTANA_HORAS} hours"),
@@ -721,14 +721,11 @@ def extraer_features_ventana(
     features.update(_rasgos_xray(conn, ts_evento))
 
     try:
-        cols_trends = {
-            r[1] for r in conn.execute("PRAGMA table_info(tbl_trends_vivo)")
-        }
-        filtro_trends = "AND fuente='trends'" if "fuente" in cols_trends else ""
+        # Solo Google Trends (escala 0-100), de su propia tabla desde el
+        # 2026-12-22; Wikipedia vive en fact_atencion_wiki y no entra al rasgo.
         tr = conn.execute(
-            "SELECT solar_interest FROM tbl_trends_vivo "
-            "WHERE fecha < date(?) AND fecha >= date(?, ?) "
-            f"{filtro_trends}",
+            "SELECT solar_interest FROM fact_atencion_trends "
+            "WHERE fecha < date(?) AND fecha >= date(?, ?)",
             (ts_evento, ts_evento, f"-{VENTANA_HORAS // 24} days"),
         ).fetchall()
         vals = [r[0] for r in tr if r[0] is not None]
@@ -1196,9 +1193,9 @@ def resumen_nulo_lag(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
             " SUM(lag_promedio_h IS NOT NULL AND lag_calma_n > 0),"
             " SUM(lag_promedio_h IS NOT NULL AND lag_calma_n IS NULL),"
             " SUM(lag_medido_at IS NOT NULL AND lag_promedio_h IS NULL)"
-            f" FROM TBL_FIRMAS WHERE {donde}").fetchone()
+            f" FROM view_firmas WHERE {donde}").fetchone()
         fuera = conn.execute(
-            "SELECT SUM(lag_promedio_h IS NOT NULL) FROM TBL_FIRMAS "
+            "SELECT SUM(lag_promedio_h IS NOT NULL) FROM view_firmas "
             f"WHERE NOT ({donde})").fetchone()
     except sqlite3.Error as exc:
         logger.warning("no se pudo resumir el nulo del lag: %s", exc)
@@ -1266,7 +1263,7 @@ class FirmaMemoria:
             filas = self._conn.execute(
                 "SELECT firma_id, features_json, recurrencia, eventos_json"
                 + (", bandas_json" if self._con_bandas else "") +
-                " FROM TBL_FIRMAS WHERE bot_name = ? AND event_class = ? "
+                " FROM view_firmas WHERE bot_name = ? AND event_class = ? "
                 # El orden es explícito para que `argmax` rompa los empates
                 # igual siempre. `firma_id` es INTEGER PRIMARY KEY, así que es
                 # el mismo orden que devolvía el barrido sin ORDER BY.
@@ -1472,7 +1469,7 @@ class FirmaMemoria:
         con_b = self._con_bandas and _tiene_columna_bandas(self._conn)
         q = ("SELECT firma_id, bot_name, event_class, id_nodo, features_json, "
              "recurrencia, estado" + (", bandas_json" if con_b else ", NULL") +
-             " FROM TBL_FIRMAS WHERE estado = 'consolidada'"
+             " FROM view_firmas WHERE estado = 'consolidada'"
              + _filtro_exigible(self._conn))
         params: tuple = ()
         if bot_name:
@@ -1546,7 +1543,7 @@ class FirmaMemoria:
 
     def stats(self) -> Dict[str, int]:
         rows = self._conn.execute(
-            "SELECT estado, COUNT(*) FROM TBL_FIRMAS GROUP BY estado"
+            "SELECT estado, COUNT(*) FROM view_firmas GROUP BY estado"
         ).fetchall()
         out = {estado: n for estado, n in rows}
         out["total"] = sum(out.values())

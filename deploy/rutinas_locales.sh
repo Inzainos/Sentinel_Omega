@@ -55,8 +55,16 @@ if [ "$DOW" -eq 7 ] && [ "$H" -eq 12 ] && [ "$M" -ge 15 ] && [ "$M" -lt 30 ]; th
     $VENV deploy/reporte_periodico.py --semanal
 fi
 
-# Mensual — día 1 del mes, madrugada (cubre el mes recién terminado)
-if [ "$DIA" -eq 1 ] && [ "$H" -eq 0 ] && [ "$M" -lt 15 ]; then
+# Mensual — día 1 del mes, madrugada (cubre el mes recién terminado).
+# Con recuperación: la ventana era UNA de 15 min al mes, y si la máquina
+# estaba apagada a las 00:00 del día 1 el mensual se perdía hasta que
+# alguien lo corriera a mano (el de diciembre salió el 2026-12-08 04:06;
+# `Persistent=true` del timer recupera el disparo, pero aquí ya no era
+# 00:0x y la condición lo descartaba — auditoría 2026-12-22). Ahora corre
+# en la primera rutina del mes cuyo REPORTE_MENSUAL.md no sea de este mes.
+MENSUAL_MES=$(date -r estado/REPORTE_MENSUAL.md +%Y-%m 2>/dev/null || echo "nunca")
+if [ "$MENSUAL_MES" != "$(date +%Y-%m)" ]; then
+    [ "$DIA" -ne 1 ] || [ "$H" -ne 0 ] && log "mensual atrasado (último: $MENSUAL_MES) — recuperando"
     log "reporte_periodico.py --mensual"
     $VENV deploy/reporte_periodico.py --mensual
 fi

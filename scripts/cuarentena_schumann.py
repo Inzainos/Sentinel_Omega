@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from sentinel_omega.core.schumann_vivo import asegurar_diario, asegurar_eventos
+from sentinel_omega.infrastructure.database import schumann_diario as sd
 
 DB_DEFAULT = (
     Path(__file__).resolve().parents[1]
@@ -36,25 +37,36 @@ def _columnas(conn: sqlite3.Connection, tabla: str) -> set[str]:
 
 def _candidatos(conn: sqlite3.Connection) -> dict[str, int]:
     eventos_cols = _columnas(conn, "tbl_eventos_schumann")
-    diario_cols = _columnas(conn, "tbl_schumann_diario")
     filtro_eventos = (
         "AND cuarentena_motivo IS NULL"
         if "cuarentena_motivo" in eventos_cols else ""
     )
-    filtro_diario = (
-        "AND cuarentena_motivo IS NULL"
-        if "cuarentena_motivo" in diario_cols else ""
-    )
+    # Desde 2026-12-22 el diario está normalizado: la fila de ResonanceOne
+    # vive en su tabla y la cuarentena es una anotación aparte. Sin migrar
+    # (dry-run sobre una base vieja) se cuenta en la tabla vieja.
+    if _columnas(conn, sd.R1):
+        diario = conn.execute(
+            f"SELECT COUNT(*) FROM {sd.R1} r WHERE r.fecha='2025-11-08' "
+            "AND r.tomado_en >= '2026-11-07' AND NOT EXISTS (SELECT 1 FROM "
+            f"{sd.R1_CUARENTENA} c WHERE c.id_resonanceone = r.id)"
+        ).fetchone()[0]
+    else:
+        diario_cols = _columnas(conn, "tbl_schumann_diario")
+        filtro_diario = (
+            "AND cuarentena_motivo IS NULL"
+            if "cuarentena_motivo" in diario_cols else ""
+        )
+        diario = conn.execute(
+            "SELECT COUNT(*) FROM tbl_schumann_diario "
+            "WHERE fecha='2025-11-08' AND fuente LIKE 'resonanceone%' "
+            f"AND tomado_en >= '2026-11-07' {filtro_diario}"
+        ).fetchone()[0]
     return {
         "eventos": conn.execute(
             "SELECT COUNT(*) FROM tbl_eventos_schumann "
             f"WHERE n_lecturas=0 {filtro_eventos}"
         ).fetchone()[0],
-        "diario": conn.execute(
-            "SELECT COUNT(*) FROM tbl_schumann_diario "
-            "WHERE fecha='2025-11-08' AND fuente LIKE 'resonanceone%' "
-            f"AND tomado_en >= '2026-11-07' {filtro_diario}"
-        ).fetchone()[0],
+        "diario": diario,
     }
 
 
@@ -91,29 +103,17 @@ def cuarentenar(
             (MOTIVO_EVENTOS, instante),
         )
         salida["eventos_actualizados"] = cur.rowcount
-        cur = conn.execute(
-            "UPDATE tbl_schumann_diario "
-            "SET cuarentena_motivo=?, cuarentena_en=? "
-            "WHERE fecha='2025-11-08' AND fuente LIKE 'resonanceone%' "
-            "AND tomado_en >= '2026-11-07' AND cuarentena_motivo IS NULL",
+        # La cuarentena es una anotación de la medición de ResonanceOne
+        # (tabla hija); la medición no se toca.
+        salida["diario_actualizado"] = conn.execute(
+            f"INSERT OR IGNORE INTO {sd.R1_CUARENTENA} (id_resonanceone, motivo, en) "
+            f"SELECT id, ?, ? FROM {sd.R1} WHERE fecha='2025-11-08' "
+            "AND tomado_en >= '2026-11-07'",
             (MOTIVO_DIARIO, instante),
-        )
-        salida["diario_actualizado"] = cur.rowcount
-
-        # Las filas ResonanceOne antiguas conservan el valor calculado con
-        # 0.07. No se reetiquetan como índice crudo ni como WPC medido.
-        cur = conn.execute(
-            "UPDATE tbl_schumann_diario "
-            "SET escala='wpc_estimado_factor_0_07_no_calibrado' "
-            "WHERE fuente LIKE 'resonanceone%' AND sesgo_aplicado=0.07 "
-            "AND escala IS NULL"
-        )
-        salida["escalas_legacy_actualizadas"] += cur.rowcount
-        cur = conn.execute(
-            "UPDATE tbl_schumann_diario SET escala='wpc_tomsk_pct' "
-            "WHERE fuente='tomsk_wpc_corte_diario' AND escala IS NULL"
-        )
-        salida["escalas_legacy_actualizadas"] += cur.rowcount
+        ).rowcount
+        # Las escalas ya no se etiquetan aquí: Tomsk la toma de
+        # `dim_fuentes_api` y la de ResonanceOne la fija la migración (sesgo
+        # 0.07 = calibración vieja). Se conserva la clave del informe.
         conn.commit()
     except Exception:
         conn.rollback()

@@ -123,6 +123,10 @@ def db_falsa(tmp_path, monkeypatch):
     conn.execute(DDL_FETCH_LOG)
     conn.execute(DDL_VERSION)
     conn.execute("INSERT INTO TBL_SCHEMA_VERSION (version) VALUES (99)")
+    # Psique normalizada (2026-12-22): en vivo las tablas por API ya existen
+    # (las crea la migración del despliegue), así que el fixture también.
+    from sentinel_omega.infrastructure.database import finanzas
+    finanzas.asegurar(conn)
     conn.commit()
     conn.close()
     monkeypatch.setattr(dp, "__file__", str(falso_py))
@@ -169,18 +173,18 @@ def test_persist_delta_repo_escribe_y_difiere_el_commit(db_falsa):
         pipe._persist_delta(_resultado_delta())
         # visible por la conexión del repo (misma transacción)
         fila_repo = repo._conn.execute(
-            "SELECT btc_precio_usd, fear_greed FROM tbl_psique_financiera"
+            "SELECT btc_precio_usd, fear_greed FROM view_psique_financiera"
         ).fetchone()
         assert fila_repo == (99000.0, 20.0)
         # invisible desde fuera hasta el commit del ciclo
         fuera = _nueva_conexion(db_falsa)
-        assert fuera.execute("SELECT COUNT(*) FROM tbl_psique_financiera").fetchone()[0] == 0
+        assert fuera.execute("SELECT COUNT(*) FROM view_psique_financiera").fetchone()[0] == 0
         assert fuera.execute("SELECT COUNT(*) FROM tbl_delta_cross").fetchone()[0] == 0
         assert fuera.execute("SELECT COUNT(*) FROM tbl_delta_fetch_log").fetchone()[0] == 0
         fuera.close()
     # al salir del bloque, commit_all commitea: ya visible
     fuera = _nueva_conexion(db_falsa)
-    assert fuera.execute("SELECT COUNT(*) FROM tbl_psique_financiera").fetchone()[0] == 1
+    assert fuera.execute("SELECT COUNT(*) FROM view_psique_financiera").fetchone()[0] == 1
     assert fuera.execute("SELECT COUNT(*) FROM tbl_delta_cross").fetchone()[0] == 1
     # el log de fetch también se escribió (4 fuentes ok), sin commit propio
     assert fuera.execute("SELECT COUNT(*) FROM tbl_delta_fetch_log").fetchone()[0] == 4
@@ -202,7 +206,7 @@ def test_persist_delta_repo_no_cierra_la_conexion(db_falsa):
     pipe._persist_delta(_resultado_delta(fear_greed=28.0))
     repo.commit()
     fuera = _nueva_conexion(db_falsa)
-    filas = fuera.execute("SELECT fear_greed FROM tbl_psique_financiera").fetchall()
+    filas = fuera.execute("SELECT fear_greed FROM view_psique_financiera").fetchall()
     assert len(filas) == 1
     assert filas[0][0] == 28.0
     fuera.close()
@@ -224,10 +228,10 @@ def test_persist_delta_junk_skip_con_repo_tampoco_commitea(db_falsa):
     with SentinelRepository.defer_commit():
         pipe._persist_delta(res)
         fuera = _nueva_conexion(db_falsa)
-        assert fuera.execute("SELECT COUNT(*) FROM tbl_psique_financiera").fetchone()[0] == 0
+        assert fuera.execute("SELECT COUNT(*) FROM view_psique_financiera").fetchone()[0] == 0
         fuera.close()
     fuera = _nueva_conexion(db_falsa)
-    assert fuera.execute("SELECT COUNT(*) FROM tbl_psique_financiera").fetchone()[0] == 1
+    assert fuera.execute("SELECT COUNT(*) FROM view_psique_financiera").fetchone()[0] == 1
     assert fuera.execute("SELECT COUNT(*) FROM tbl_delta_cross").fetchone()[0] == 0
     fuera.close()
 
@@ -238,7 +242,7 @@ def test_persist_delta_sin_repo_sigue_con_lote_y_commitea(db_falsa):
     momento. (Es el mismo camino que ya cubren los tests F-DELTA.)"""
     GeodynamicPipeline()._persist_delta(_resultado_delta())
     fuera = _nueva_conexion(db_falsa)
-    assert fuera.execute("SELECT COUNT(*) FROM tbl_psique_financiera").fetchone()[0] == 1
+    assert fuera.execute("SELECT COUNT(*) FROM view_psique_financiera").fetchone()[0] == 1
     assert fuera.execute("SELECT COUNT(*) FROM tbl_delta_cross").fetchone()[0] == 1
     fuera.close()
 
@@ -254,6 +258,8 @@ def test_persist_delta_repo_otra_db_cae_a_lote(db_falsa, tmp_path):
     conn.execute(DDL_FETCH_LOG)
     conn.execute(DDL_VERSION)
     conn.execute("INSERT INTO TBL_SCHEMA_VERSION (version) VALUES (99)")
+    from sentinel_omega.infrastructure.database import finanzas
+    finanzas.asegurar(conn)   # tablas por API, como en vivo (2026-12-22)
     conn.commit()
     conn.close()
     pipe = GeodynamicPipeline()
@@ -261,11 +267,11 @@ def test_persist_delta_repo_otra_db_cae_a_lote(db_falsa, tmp_path):
     pipe._persist_delta(_resultado_delta())
     # la fila cayó en la DB derivada (lote, commit inmediato)
     fuera = _nueva_conexion(db_falsa)
-    assert fuera.execute("SELECT COUNT(*) FROM tbl_psique_financiera").fetchone()[0] == 1
+    assert fuera.execute("SELECT COUNT(*) FROM view_psique_financiera").fetchone()[0] == 1
     fuera.close()
     # y nada en la DB del repo
     fuera_otra = _nueva_conexion(str(otra))
-    assert fuera_otra.execute("SELECT COUNT(*) FROM tbl_psique_financiera").fetchone()[0] == 0
+    assert fuera_otra.execute("SELECT COUNT(*) FROM view_psique_financiera").fetchone()[0] == 0
     assert fuera_otra.execute("SELECT COUNT(*) FROM tbl_delta_cross").fetchone()[0] == 0
     fuera_otra.close()
 
@@ -289,6 +295,8 @@ def test_persist_delta_repo_esquema_incompleto_no_escribe(tmp_path, monkeypatch)
     conn.execute(DDL_DELTA_CROSS)
     conn.execute(DDL_VERSION)
     conn.execute("INSERT INTO TBL_SCHEMA_VERSION (version) VALUES (99)")
+    from sentinel_omega.infrastructure.database import finanzas
+    finanzas.asegurar(conn)   # tablas por API, como en vivo (2026-12-22)
     conn.commit()
     conn.close()
     monkeypatch.setattr(dp, "__file__", str(falso_py))
@@ -296,6 +304,6 @@ def test_persist_delta_repo_esquema_incompleto_no_escribe(tmp_path, monkeypatch)
     _repo_enlazado(pipe, str(db))
     pipe._persist_delta(_resultado_delta())  # no debe levantar
     fuera = _nueva_conexion(str(db))
-    assert fuera.execute("SELECT COUNT(*) FROM tbl_psique_financiera").fetchone()[0] == 0
+    assert fuera.execute("SELECT COUNT(*) FROM view_psique_financiera").fetchone()[0] == 0
     assert fuera.execute("SELECT COUNT(*) FROM tbl_delta_cross").fetchone()[0] == 0
     fuera.close()

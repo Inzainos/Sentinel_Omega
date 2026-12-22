@@ -53,28 +53,21 @@ def _ahora_mx() -> datetime:
 
 
 def _dias_resumen(conn, n_dias: int):
-    """Series diarias combinando tbl_resumen_diario (compactado) y TBL_CICLOS
-    (días aún no barridos) — lo compactado no se pierde, se resume."""
+    """Series diarias de la capa ETL (`v_out_resumen_dia`): lo compactado en
+    tbl_resumen_diario y, para los días aún no barridos, el mismo cálculo
+    sobre TBL_CICLOS. Hasta el 2026-12-22 este respaldo sumaba
+    `alerts_dispatched`, que guardaba un total corrido: 577,276 «alertas» en
+    8 días con 0 ciclos en ALERT. Ahora «alertas» es ciclos con señal ALERT en
+    los dos tramos, igual que el resumen."""
     desde = (_ahora_mx() - timedelta(days=n_dias)).strftime("%Y-%m-%d")
-    filas = {
-        d: {"dia": d, "n_ciclos": n, "fantasma_media": fm, "fantasma_max": fx,
-            "breaches": b, "alertas": a, "senal": s}
+    return [
+        {"dia": d, "n_ciclos": n, "fantasma_media": fm, "fantasma_max": fx,
+         "breaches": b, "alertas": a, "senal": s or ""}
         for d, n, fx, fm, b, a, s in conn.execute(
             "SELECT dia, n_ciclos, fantasma_max, fantasma_media, breaches, "
-            "alertas, senal_dominante FROM tbl_resumen_diario "
+            "alertas, senal_dominante FROM v_out_resumen_dia "
             "WHERE dia >= ? ORDER BY dia", (desde,))
-    }
-    for d, n, fm, fx, b, a in conn.execute(
-        "SELECT date(timestamp, 'unixepoch'), COUNT(*), AVG(fantasma), "
-        "MAX(fantasma), SUM(muro_breach), SUM(alerts_dispatched) "
-        "FROM TBL_CICLOS WHERE date(timestamp,'unixepoch') >= ? "
-        "GROUP BY 1 ORDER BY 1", (desde,)
-    ):
-        if d not in filas:
-            filas[d] = {"dia": d, "n_ciclos": n, "fantasma_media": fm,
-                        "fantasma_max": fx, "breaches": b or 0,
-                        "alertas": a or 0, "senal": ""}
-    return [filas[d] for d in sorted(filas)]
+    ]
 
 
 def _viva_en_rango(conn, desde_ts: float, hasta_ts: float):
@@ -191,14 +184,14 @@ def _seccion_cobertura_schumann(conn) -> list:
             "SELECT COUNT(*), "
             "SUM(CASE WHEN actividad IS NOT NULL THEN 1 ELSE 0 END), "
             "SUM(CASE WHEN actividad IS NULL THEN 1 ELSE 0 END) "
-            "FROM tbl_schumann_diario"
+            "FROM view_schumann_diario"
         ).fetchone()
         ult = conn.execute(
-            "SELECT fecha, actividad, fuente FROM tbl_schumann_diario "
+            "SELECT fecha, actividad, fuente FROM view_schumann_diario "
             "WHERE actividad IS NOT NULL ORDER BY fecha DESC LIMIT 1"
         ).fetchone()
         ult_corte = conn.execute(
-            "SELECT fecha, actividad, fuente FROM tbl_schumann_diario "
+            "SELECT fecha, actividad, fuente FROM view_schumann_diario "
             "ORDER BY fecha DESC LIMIT 1"
         ).fetchone()
         n_hz, n_prec = conn.execute(
@@ -207,14 +200,14 @@ def _seccion_cobertura_schumann(conn) -> list:
         ).fetchone()
     except Exception:
         return ["## 📻 Cobertura Schumann", "",
-                "Sin datos de cobertura (tabla `tbl_schumann_diario` no "
+                "Sin datos de cobertura (tabla `view_schumann_diario` no "
                 "disponible en esta DB).", ""]
     tot = tot or 0
     con_dato = con_dato or 0
     sin_dato = sin_dato or 0
     lineas = ["## 📻 Cobertura Schumann — días con dato vs NULL (D4)", ""]
     lineas.append(
-        f"Corte diario (`tbl_schumann_diario`): **{tot} días** registrados, "
+        f"Corte diario (`view_schumann_diario`): **{tot} días** registrados, "
         f"**{con_dato} con dato** / **{sin_dato} NULL**.")
     if ult:
         try:

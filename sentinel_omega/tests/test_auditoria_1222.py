@@ -48,11 +48,14 @@ def test_solo_zonas_sin_pasadas_dan_puntaje_none(tmp_path):
 
 def test_la_luna_se_extiende_cada_hora_sin_red(tmp_path, monkeypatch):
     import sentinel_omega.launcher as L
+    from sentinel_omega.infrastructure.database import astronomia
     ruta = tmp_path / "a.db"
     c = sqlite3.connect(ruta)
-    c.execute("CREATE TABLE tbl_astronomia_cinematica (timestamp_blk TEXT PRIMARY KEY, "
-              "lod_ms REAL, fase_lunar_pct REAL, distancia_lunar_km REAL, es_sicigia INTEGER)")
-    c.execute("INSERT INTO tbl_astronomia_cinematica VALUES ('2026-12-21 06:00', 1.0, 0.5, 384000, 0)")
+    astronomia.asegurar(c)
+    c.execute("INSERT INTO calc_luna_hora (timestamp_blk, fase_lunar_pct, "
+              "distancia_lunar_km, es_sicigia, metodo) "
+              "VALUES ('2026-12-21 06:00', 0.5, 384000, 0, 'pyephem_sicigia_1d')")
+    c.execute("INSERT INTO fact_iers_lod_diario (fecha, lod_ms) VALUES ('2026-12-21', 1.0)")
     c.commit()
     monkeypatch.setenv("SENTINEL_DB", str(ruta))
     monkeypatch.setitem(L._LUNA_HORA, "ultima", None)
@@ -60,12 +63,13 @@ def test_la_luna_se_extiende_cada_hora_sin_red(tmp_path, monkeypatch):
     L._extender_luna_por_hora(ahora=ahora)
     filas = c.execute("SELECT max(timestamp_blk), count(*), "
                       "sum(fase_lunar_pct IS NULL), sum(lod_ms IS NOT NULL) "
-                      "FROM tbl_astronomia_cinematica").fetchone()
-    assert filas == ("2026-12-22 06:00", 25, 0, 1)   # luna calculada; LOD solo el medido
-    c.execute("DELETE FROM tbl_astronomia_cinematica WHERE timestamp_blk > '2026-12-21 06:00'")
+                      "FROM view_astronomia_cinematica").fetchone()
+    # luna calculada; LOD solo el día medido (las 18 horas del 21)
+    assert filas == ("2026-12-22 06:00", 25, 0, 18)
+    c.execute("DELETE FROM calc_luna_hora WHERE timestamp_blk > '2026-12-21 06:00'")
     c.commit()
     L._extender_luna_por_hora(ahora=ahora)            # misma hora: no repite
-    assert c.execute("SELECT count(*) FROM tbl_astronomia_cinematica").fetchone()[0] == 1
+    assert c.execute("SELECT count(*) FROM calc_luna_hora").fetchone()[0] == 1
 
 
 # ── La vara viva es una sola y nunca va sola (auditoría 2026-12-22) ─────────
@@ -112,6 +116,11 @@ def test_los_reportes_usan_la_vara_comun_con_ganancia():
 def test_el_dash_lee_solo_la_fase_viva():
     from pathlib import Path
     app = Path("sentinel_omega/infrastructure/dashboard/dash/app.py").read_text()
-    for nombre in ("def layout_asertividad", "def layout_retro"):
-        cuerpo = app[app.index(nombre):app.index(nombre) + 1500]
-        assert "fase='viva'" in cuerpo and "COALESCE(en_vivo,1)=1" in cuerpo, nombre
+    # layout_retro filtra por su cuenta; layout_asertividad lee la capa ETL
+    # (2026-12-22), cuya vista lleva los dos filtros (test_etl_vara).
+    cuerpo = app[app.index("def layout_retro"):app.index("def layout_retro") + 1500]
+    assert "fase='viva'" in cuerpo and "COALESCE(en_vivo,1)=1" in cuerpo
+    cuerpo = app[app.index("def layout_asertividad"):app.index("def layout_asertividad") + 1500]
+    assert "FROM v_out_vara_viva" in cuerpo and "TBL_JUEZ_AUDITORIA" not in cuerpo
+    from sentinel_omega.infrastructure.etl import vara
+    assert "viva_real WHERE COALESCE(en_vivo, 1) = 1" in vara._sql()

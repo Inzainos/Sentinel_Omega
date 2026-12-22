@@ -62,17 +62,15 @@ class TestPatronOmegaH1:
 def _db_cobertura(tmp_path):
     db = str(tmp_path / "cob.db")
     conn = sqlite3.connect(db)
-    conn.execute(
-        "CREATE TABLE tbl_schumann_diario ("
-        "fecha TEXT, actividad REAL, fuente TEXT)")
+    # Diario normalizado (2026-12-22): medición de ResonanceOne en su tabla
+    # e intentos fallidos aparte; la vista da la cobertura día por día.
+    from sentinel_omega.infrastructure.database import schumann_diario as sd
+    sd.asegurar(conn)
     for i in range(10):
-        conn.execute(
-            "INSERT INTO tbl_schumann_diario VALUES (?, 2.17, 'resonanceone_live')",
-            (f"2026-11-{i + 1:02d}",))
+        sd.guardar_resonanceone(conn, f"2026-11-{i + 1:02d}", "live", 2.17,
+                                "resonanceone_index")
     for i in range(10, 20):
-        conn.execute(
-            "INSERT INTO tbl_schumann_diario VALUES (?, NULL, 'tomsk_fallido')",
-            (f"2026-11-{i + 1:02d}",))
+        sd.registrar_intento(conn, f"2026-11-{i + 1:02d}", "tomsk_fallido")
     conn.execute(
         "CREATE TABLE TBL_PRECURSORES_COSMICOS (schumann_hz REAL)")
     conn.execute("INSERT INTO TBL_PRECURSORES_COSMICOS VALUES (NULL)")

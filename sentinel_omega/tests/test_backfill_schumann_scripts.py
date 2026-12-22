@@ -76,7 +76,7 @@ def test_diario_actual_conserva_escala_y_procedencia():
         ) is True
     fila = conn.execute(
         "SELECT actividad, escala, fuente_timestamp, atraso_segundos, "
-        "sesgo_aplicado FROM tbl_schumann_diario WHERE fecha='2026-12-02'"
+        "sesgo_aplicado FROM view_schumann_diario WHERE fecha='2026-12-02'"
     ).fetchone()
     assert fila == (
         43.0, "resonanceone_index", "2026-12-02T00:00:00Z", 5400.0, None,

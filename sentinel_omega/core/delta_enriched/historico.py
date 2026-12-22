@@ -244,6 +244,13 @@ def backfill(db_path: str) -> Dict[str, Any]:
     log_fetch(conn, "yahoo/^VIX", bool(vix) and err is None, len(vix), err or "")
     stats["sources"]["vix"] = {"n": len(vix), "error": err}
 
+    # Normalizado (2026-12-22): FRED T10Y2Y (10A−2A) y Yahoo ^TNX−^IRX
+    # (10A−3M) son medidas DISTINTAS: cada una va a su tabla. Antes las dos
+    # caían en la misma columna yield_spread según cuál respondiera.
+    from sentinel_omega.infrastructure.database import finanzas
+    finanzas.asegurar(conn)
+    dias_btc = {r[0] for r in conn.execute("SELECT fecha FROM fact_fin_btc_diario")}
+    tnx = irx = None
     spread, err = fetch_t10y2y_fred()
     if err or not spread:
         tnx, e1 = fetch_yahoo_history("^TNX", "2014-01-01")
@@ -264,8 +271,22 @@ def backfill(db_path: str) -> Dict[str, Any]:
         log_fetch(conn, "fred/T10Y2Y", True, len(spread), "")
     stats["sources"]["yield_spread"] = {"n": len(spread), "error": err}
 
+    # Cada API a su tabla diaria, solo en los días del histórico de BTC (los
+    # mismos días que antes recibían el UPDATE; no se estira la serie).
+    for dia in sorted(dias_btc):
+        if dia in vix:
+            finanzas.guardar_diario(conn, "fact_fin_vix_diario", dia, cierre=vix[dia])
+        if dia in fgi:
+            finanzas.guardar_diario(conn, "fact_fin_fear_greed_diario", dia, valor=fgi[dia])
+        if tnx and irx and dia in tnx and dia in irx:
+            finanzas.guardar_diario(conn, "fact_fin_tasas_diario", dia,
+                                    tnx_10y=tnx[dia], irx_3m=irx[dia])
+        elif dia in spread and not (tnx and irx):
+            finanzas.guardar_diario(conn, "fact_fin_t10y2y_diario", dia, valor=spread[dia])
+    conn.commit()
+
     rows = conn.execute(
-        "SELECT timestamp_blk, btc_precio_usd, volatilidad_24h FROM tbl_psique_financiera"
+        "SELECT timestamp_blk, btc_precio_usd, volatilidad_24h FROM view_psique_financiera"
     ).fetchall()
 
     hist_n = 0
@@ -275,17 +296,6 @@ def backfill(db_path: str) -> Dict[str, Any]:
         vix_v = vix.get(day)
         fgi_v = fgi.get(day)
         spr_v = spread.get(day)
-        flags = {
-            "vix": vix_v is not None,
-            "fear_greed": fgi_v is not None,
-            "yield_spread": spr_v is not None,
-            "btc": precio is not None,
-        }
-        conn.execute(
-            "UPDATE tbl_psique_financiera SET vix=?, fear_greed=?, yield_spread=?, fetch_flags=? "
-            "WHERE timestamp_blk=?",
-            (vix_v, fgi_v, spr_v, json.dumps(flags), ts_blk),
-        )
         upd_n += 1
         score, regime, conf, complete = _composite_from_row(vix_v, fgi_v, spr_v, vol)
         # sentiment_coupling uses FGI when present; others stay NULL (no invention)
@@ -314,9 +324,11 @@ def backfill(db_path: str) -> Dict[str, Any]:
     n_nonzero = conn.execute(
         "SELECT COUNT(*) FROM tbl_delta_cross_historico WHERE composite_score > 0"
     ).fetchone()[0]
-    n_vix = conn.execute("SELECT COUNT(*) FROM tbl_psique_financiera WHERE vix IS NOT NULL").fetchone()[0]
-    n_fgi = conn.execute("SELECT COUNT(*) FROM tbl_psique_financiera WHERE fear_greed IS NOT NULL").fetchone()[0]
-    n_spr = conn.execute("SELECT COUNT(*) FROM tbl_psique_financiera WHERE yield_spread IS NOT NULL").fetchone()[0]
+    n_vix = conn.execute("SELECT COUNT(*) FROM view_psique_financiera WHERE vix IS NOT NULL").fetchone()[0]
+    n_fgi = conn.execute("SELECT COUNT(*) FROM view_psique_financiera WHERE fear_greed IS NOT NULL").fetchone()[0]
+    n_spr = conn.execute(
+        "SELECT COUNT(*) FROM view_psique_financiera "
+        "WHERE yield_spread IS NOT NULL OR spread_10y2y IS NOT NULL").fetchone()[0]
     stats["historico_total"] = n_hist
     stats["historico_nonzero_score"] = n_nonzero
     stats["psique_vix"] = n_vix

@@ -100,14 +100,14 @@ def _seccion_cobertura_schumann(conn, ahora) -> list:
             "SELECT COUNT(*), "
             "SUM(CASE WHEN actividad IS NOT NULL THEN 1 ELSE 0 END), "
             "SUM(CASE WHEN actividad IS NULL THEN 1 ELSE 0 END) "
-            "FROM tbl_schumann_diario"
+            "FROM view_schumann_diario"
         ).fetchone()
         ult = conn.execute(
-            "SELECT fecha, actividad, fuente FROM tbl_schumann_diario "
+            "SELECT fecha, actividad, fuente FROM view_schumann_diario "
             "WHERE actividad IS NOT NULL ORDER BY fecha DESC LIMIT 1"
         ).fetchone()
         ult_corte = conn.execute(
-            "SELECT fecha, actividad, fuente FROM tbl_schumann_diario "
+            "SELECT fecha, actividad, fuente FROM view_schumann_diario "
             "ORDER BY fecha DESC LIMIT 1"
         ).fetchone()
         n_hz, n_prec = conn.execute(
@@ -116,14 +116,14 @@ def _seccion_cobertura_schumann(conn, ahora) -> list:
         ).fetchone()
     except Exception:
         return ["## 📻 Cobertura Schumann", "",
-                "Sin datos de cobertura (tabla `tbl_schumann_diario` no "
+                "Sin datos de cobertura (tabla `view_schumann_diario` no "
                 "disponible en esta DB).", ""]
     tot = tot or 0
     con_dato = con_dato or 0
     sin_dato = sin_dato or 0
     out = ["## 📻 Cobertura Schumann — días con dato vs NULL (D4)", ""]
     out.append(
-        f"Corte diario (`tbl_schumann_diario`): **{tot} días** registrados, "
+        f"Corte diario (`view_schumann_diario`): **{tot} días** registrados, "
         f"**{con_dato} con dato** / **{sin_dato} NULL**.")
     if ult:
         try:
@@ -240,7 +240,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
         # el desglose se muestra para que nadie lea el número a ciegas.
         try:
             fila_bz = conn.execute(
-                "SELECT bz_promedio, viento_solar_avg FROM tbl_clima_espacial_raw "
+                "SELECT bz_promedio, viento_solar_avg FROM view_clima_espacial "
                 "ORDER BY timestamp_blk DESC LIMIT 1"
             ).fetchone()
         except sqlite3.OperationalError:
@@ -370,7 +370,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
                 # Check muro status from latest TBL_MURO_EVENTOS
         muro_row = conn.execute(
             "SELECT wall_geofisico, wall_atmosferico, wall_oceanico, wall_solar "
-            "FROM TBL_MURO_EVENTOS ORDER BY timestamp DESC LIMIT 1"
+            "FROM v_out_muro_ultimo"
         ).fetchone()
 
         if muro_row:
@@ -776,7 +776,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
                 if fid is not None:
                     try:
                         r = conn.execute(
-                            "SELECT lag_promedio_h, lag_n FROM TBL_FIRMAS "
+                            "SELECT lag_promedio_h, lag_n FROM view_firmas "
                             "WHERE id = ?",
                             (fid,),
                         ).fetchone()
@@ -789,7 +789,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
                 if lag_dias is None:
                     try:
                         r = conn.execute(
-                            "SELECT lag_promedio_h FROM tbl_lag_anticipacion "
+                            "SELECT lag_promedio_h FROM view_lag_anticipacion "
                             "WHERE event_class = ?",
                             (m.get("event_class"),),
                         ).fetchone()
@@ -856,7 +856,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     try:
         lags = conn.execute(
             "SELECT event_class, lag_promedio_h, lag_max_h, lag_min_h, "
-            "n_eventos FROM tbl_lag_anticipacion ORDER BY event_class"
+            "n_eventos FROM view_lag_anticipacion ORDER BY event_class"
         ).fetchall()
         if lags:
             # El nulo primero: sin él estas horas pueden ser la duración del
@@ -959,12 +959,12 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
 
     # ── Memoria y disciplina ──
     firmas = conn.execute(
-        "SELECT bot_name, COUNT(*), SUM(recurrencia) FROM TBL_FIRMAS "
+        "SELECT bot_name, COUNT(*), SUM(recurrencia) FROM view_firmas "
         "GROUP BY bot_name ORDER BY bot_name"
     ).fetchall()
     pesos = {
         r[0]: r[1]
-        for r in conn.execute("SELECT bot_name, peso FROM TBL_PESOS_BOTS").fetchall()
+        for r in conn.execute("SELECT bot_name, peso FROM view_pesos_bots").fetchall()
     }
     if firmas:
         lineas += [
@@ -1024,7 +1024,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
         hist = {
             r[0]: (r[1], r[2])
             for r in conn.execute(
-                "SELECT bot_name, aciertos, fallos FROM TBL_PESOS_BOTS"
+                "SELECT bot_name, aciertos, fallos FROM view_pesos_bots"
             ).fetchall()
         }
         # Viva (operación): SOLO filas fase='viva' — vara canónica viva_real
@@ -1097,7 +1097,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
         pesos_tbl = {
             r[0]: r[1]
             for r in conn.execute(
-                "SELECT bot_name, peso FROM TBL_PESOS_BOTS"
+                "SELECT bot_name, peso FROM view_pesos_bots"
             ).fetchall()
         }
         # ── El MARCADOR no es el VOTO, y «Credibilidad» era el marcador ──────
@@ -1136,7 +1136,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
                     " SUM(CASE WHEN estado='consolidada' THEN 1 ELSE 0 END), "
                     " SUM(CASE WHEN estado='consolidada' AND "
                     "          COALESCE(exigible,1)=1 THEN 1 ELSE 0 END) "
-                    "FROM TBL_FIRMAS GROUP BY bot_name"
+                    "FROM view_firmas GROUP BY bot_name"
                 ).fetchall():
                     exig_tbl[str(r[0]).lower()] = (int(r[1] or 0), int(r[2] or 0))
         except sqlite3.OperationalError:
@@ -1197,7 +1197,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
         if _hay_g:
             _campos += ", falsa_alarma, ganancia, castigos"
         sesgo = conn.execute(
-            f"SELECT {_campos} FROM tbl_sesgo_aprendizaje "
+            f"SELECT {_campos} FROM view_sesgo_aprendizaje "
             f"ORDER BY {'ganancia' if _hay_g else 'sesgo'} DESC"
         ).fetchall()
         if sesgo and _hay_g:
@@ -1352,7 +1352,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     try:
         top_firmas = conn.execute(
             "SELECT firma_id, bot_name, event_class, id_nodo, recurrencia, "
-            "estado, lag_promedio_h FROM TBL_FIRMAS "
+            "estado, lag_promedio_h FROM view_firmas "
             "WHERE estado IN ('consolidada','recurrente') "
             "ORDER BY recurrencia DESC LIMIT 10"
         ).fetchall()
@@ -1401,7 +1401,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     try:
         event_classes_all = [
             r[0] for r in conn.execute(
-                "SELECT DISTINCT event_class FROM TBL_FIRMAS ORDER BY event_class"
+                "SELECT DISTINCT event_class FROM view_firmas ORDER BY event_class"
             ).fetchall()
         ]
         if event_classes_all:
@@ -1428,7 +1428,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
             for ec in event_classes_all:
                 firmas_ec = conn.execute(
                     "SELECT bot_name, id_nodo, recurrencia, estado, lag_promedio_h "
-                    "FROM TBL_FIRMAS WHERE event_class = ? "
+                    "FROM view_firmas WHERE event_class = ? "
                     "ORDER BY recurrencia DESC LIMIT 5",
                     (ec,),
                 ).fetchall()
@@ -1597,7 +1597,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
             pass
 
         pesos_now = dict(conn.execute(
-            "SELECT bot_name, peso FROM TBL_PESOS_BOTS").fetchall())
+            "SELECT bot_name, peso FROM view_pesos_bots").fetchall())
         juez_now = dict(conn.execute(
             "SELECT resultado, COUNT(*) FROM viva_real "
             "GROUP BY resultado").fetchall())

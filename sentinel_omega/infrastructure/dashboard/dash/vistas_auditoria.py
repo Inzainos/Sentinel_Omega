@@ -13,7 +13,7 @@ Reglas del repo que gobiernan este archivo:
     congelada desde 2026-08-16 (`update_nodo_energy` no tiene llamadores) y
     `tbl_nodo_estado_dinamico` tiene 0 filas. La carga se estima con la
     energía sísmica LIBERADA (Gutenberg-Richter, log10 E = 1.5 M + 4.8) del
-    catálogo `tbl_historico_sismico_raw` (piso M4.5 homogéneo 1994→hoy), como
+    catálogo `mat_sismicidad_hora_nodo` (piso M4.5 homogéneo 1994→hoy), como
     percentil contra todas las ventanas de 30 días de la historia. La energía
     «todavía contenida» no se mide: se declara sin dato.
   * Las funciones de cálculo son puras (reciben DataFrames / rutas) para
@@ -334,7 +334,7 @@ def construir(query_df: Callable[..., pd.DataFrame], dir_estado: Path):
         ])
 
     def layout_carga():
-        raw = query_df("SELECT timestamp_blk, sismo_max_mag FROM tbl_historico_sismico_raw")
+        raw = query_df("SELECT timestamp_blk, sismo_max_mag FROM mat_sismicidad_hora_nodo")
         diaria = serie_energia_diaria(raw)
         c = carga_estimada(diaria)
         congelada = query_df("SELECT MAX(updated_at) u FROM TBL_NODOS_TOPOLOGIA")
@@ -384,8 +384,8 @@ def construir(query_df: Callable[..., pd.DataFrame], dir_estado: Path):
 
     def layout_traza():
         ev = query_df(
-            "SELECT event_id, timestamp, magnitude, region, lat, lon FROM TBL_HISTORICO_SISMICO "
-            "WHERE magnitude >= 5.5 AND (duplicado_de IS NULL OR duplicado_de = '') ORDER BY timestamp DESC LIMIT 200")
+            "SELECT event_id, timestamp, magnitude, region, lat, lon FROM v_out_sismos_vivos "
+            "WHERE magnitude >= 5.5 ORDER BY timestamp DESC LIMIT 200")
         if ev.empty:
             return html.Div([html.H2("🧭 TRAZABILIDAD POR EVENTO", className="accent"),
                              _card("Sin eventos M≥5.5 en TBL_HISTORICO_SISMICO.")])
@@ -425,8 +425,8 @@ def construir(query_df: Callable[..., pd.DataFrame], dir_estado: Path):
         @app.callback(dash.dependencies.Output("traza-contenido", "children"),
                       dash.dependencies.Input("traza-evento", "value"))
         def _mostrar_traza(event_id):
-            ev = query_df("SELECT timestamp, magnitude, region, lat, lon FROM TBL_HISTORICO_SISMICO "
-                          "WHERE event_id = ? AND (duplicado_de IS NULL OR duplicado_de = '')", (event_id,))
+            ev = query_df("SELECT timestamp, magnitude, region, lat, lon FROM v_out_sismos_vivos "
+                          "WHERE event_id = ?", (event_id,))
             if ev.empty:
                 return _card("Evento no encontrado.")
             ts = float(ev["timestamp"][0])

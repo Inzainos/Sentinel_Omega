@@ -50,10 +50,10 @@ if args.output:
 
 DB=args.db; SEP_H=args.sep_h; N=args.n; HOR=args.hor; EPOCA_D=args.epoca_d
 c=sqlite3.connect(f"file:{DB}?mode=ro",uri=True,timeout=30)
-ev=c.execute("SELECT timestamp_blk,id_nodo FROM tbl_historico_sismico_raw WHERE sismo_max_mag>=4.5 ORDER BY timestamp_blk").fetchall()
+ev=c.execute("SELECT timestamp_blk,id_nodo FROM mat_sismicidad_hora_nodo WHERE sismo_max_mag>=4.5 ORDER BY timestamp_blk").fetchall()
 pn={}
 for ts,nd in ev: pn.setdefault(int(nd),[]).append(str(ts))
-horas=[r[0] for r in c.execute("SELECT timestamp_blk FROM tbl_clima_espacial_raw ORDER BY timestamp_blk")]
+horas=[r[0] for r in c.execute("SELECT timestamp_blk FROM view_clima_espacial ORDER BY timestamp_blk")]
 hset=[dt.datetime.strptime(str(h)[:16],"%Y-%m-%d %H:%M") for h in horas]
 reales=sorted(pn); rng=random.Random(97)
 

@@ -37,7 +37,6 @@ from sentinel_omega.core.nodos import (
     sitio_nodo_desde_fila,
 )
 
-from sentinel_omega.core.sismicidad import filtro_validos
 from sentinel_omega.infrastructure.messaging import lenguaje_claro as claro
 
 logger = logging.getLogger(__name__)
@@ -178,8 +177,7 @@ def snapshot_2h(conn: sqlite3.Connection) -> Dict[str, Any]:
             cimatica_evidencia,
         )
         fila = conn.execute(
-            "SELECT telemetria_json FROM tbl_cimatica_patrones "
-            "ORDER BY ultima_vez DESC LIMIT 1"
+            "SELECT telemetria_json FROM v_out_cimatica_ciclo"
         ).fetchone()
         feats = json.loads(fila[0]) if fila and fila[0] else {}
         snap["cimatica_evidencia"] = (
@@ -597,7 +595,7 @@ def _muros_miniapp(conn: sqlite3.Connection) -> Dict[str, Any]:
     miembros = {"wall_geofisico": WALL_GEOFISICO, "wall_atmosferico": WALL_ATMOSFERICO,
                 "wall_oceanico": WALL_OCEANICO, "wall_solar": WALL_SOLAR}
     ult = conn.execute(
-        "SELECT * FROM TBL_MURO_EVENTOS ORDER BY id DESC LIMIT 1").fetchone()
+        "SELECT * FROM v_out_muro_ultimo").fetchone()
     if ult is None:
         return {"ts": None, "lista": None, "max_24h": None, "max_24h_ts": None}
 
@@ -657,39 +655,26 @@ def snapshot_miniapp(conn: sqlite3.Connection) -> Dict[str, Any]:
 
     # Auditoría del Juez (fase viva, sin duplicados) + ganancia
     aud = {"aciertos": 0, "fallos": 0, "falsos_positivos": 0}
-    _mapa = {"ACIERTO": "aciertos", "FALLO": "fallos",
-             "FALSO_POSITIVO": "falsos_positivos"}
     ganancia = asertividad = asertividad_muda = None
     juzgadas = con_evento = None
     juzgado_desde = None
     bots_juzgados = ventanas_padre = None
     try:
-        filas = conn.execute(
-            "SELECT resultado, COUNT(*) n FROM viva_real "
-            "WHERE COALESCE(en_vivo,1)=1 AND resultado != 'PENDIENTE' "
-            "GROUP BY resultado"
-        ).fetchall()
-        for r in filas:
-            clave = _mapa.get(str(r["resultado"]).upper())
-            if clave:
-                aud[clave] = int(r["n"])
-        from sentinel_omega.core.precursor.baseline import evaluar_veredictos
-        pares = conn.execute(
-            "SELECT verdad, resultado FROM viva_real "
-            "WHERE COALESCE(en_vivo,1)=1 AND resultado != 'PENDIENTE' "
-            "AND verdad != ''"
-        ).fetchall()
-        m = evaluar_veredictos([(p[0], p[1]) for p in pares])
-        if m is not None:
-            ganancia = m.ganancia
-            asertividad = m.asertividad
-            asertividad_muda = m.asertividad_muda
-            con_evento = m.con_evento
-            juzgadas = m.ventanas
-        juzgado_desde = conn.execute(
-            "SELECT MIN(timestamp) FROM viva_real "
-            "WHERE COALESCE(en_vivo,1)=1 AND resultado != 'PENDIENTE'"
-        ).fetchone()[0]
+        # Capa ETL (2026-12-22): la misma fila que el API, el Dash y el
+        # vigilante. Conteos, Molchan y «desde» salen del MISMO universo
+        # (antes los conteos y el «desde» no excluían las verdades vacías).
+        from sentinel_omega.infrastructure.etl.vara import vara as _vara
+        v = _vara(conn)
+        if v is not None:
+            aud["aciertos"] = int(v["aciertos"])
+            aud["fallos"] = int(v["fallos"])
+            aud["falsos_positivos"] = int(v["falsos_positivos"])
+            ganancia = v["ganancia"]
+            asertividad = v["asertividad"]
+            asertividad_muda = v["asertividad_muda"]
+            con_evento = v["con_evento"]
+            juzgadas = v["ventanas"]
+            juzgado_desde = v["desde"]
         # `juzgadas` suma los veredictos de TODOS los bots (auditoría
         # 2026-12-22: 264 = 33 ventanas × 8 bots). Se publica de qué está
         # hecho para que nadie lo lea como 264 predicciones del sistema.
@@ -769,9 +754,8 @@ def snapshot_miniapp(conn: sqlite3.Connection) -> Dict[str, Any]:
         snap["sismos_recientes"] = [
             {"ts": r[0], "mag": r[1], "lugar": r[2]}
             for r in conn.execute(
-                "SELECT timestamp, magnitude, region FROM TBL_HISTORICO_SISMICO "
-                f"WHERE magnitude >= 4.5 AND {filtro_validos(conn, tabla='TBL_HISTORICO_SISMICO')} "
-                "ORDER BY timestamp DESC LIMIT 5"
+                "SELECT timestamp, magnitude, region FROM v_out_sismos_vivos "
+                "WHERE magnitude >= 4.5 ORDER BY timestamp DESC LIMIT 5"
             ).fetchall()
         ]
     except sqlite3.Error:

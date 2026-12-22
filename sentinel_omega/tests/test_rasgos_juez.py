@@ -47,7 +47,7 @@ def base(tmp_path):
             bz_max REAL, viento_solar_avg REAL, viento_solar_max REAL,
             kp_max REAL, kp_promedio REAL, proton_flux_10mev REAL
         );
-        CREATE TABLE tbl_historico_sismico_raw (
+        CREATE TABLE mat_sismicidad_hora_nodo (
             timestamp_blk TEXT, id_nodo TEXT, sismo_count INTEGER, sismo_max_mag REAL
         );
         CREATE TABLE tbl_desgasificacion_raw (
@@ -71,6 +71,8 @@ def base(tmp_path):
             timestamp_blk TEXT, flux_max REAL, flux_avg REAL, banda TEXT
         );
         CREATE TABLE tbl_trends_vivo (fecha TEXT, solar_interest REAL);
+        CREATE TABLE fact_atencion_trends (id INTEGER PRIMARY KEY, fecha TEXT UNIQUE, solar_interest REAL);
+        CREATE TABLE fact_atencion_wiki (id INTEGER PRIMARY KEY, fecha TEXT UNIQUE, solar_interest REAL);
         CREATE TABLE tbl_cobertura_satelital_historico (
             timestamp_blk TEXT, zona TEXT, coverage_score REAL,
             thermal_anomalies INTEGER, clear_passes INTEGER, total_passes INTEGER,
@@ -83,23 +85,40 @@ def base(tmp_path):
 
 
 def _clima(conn, horas, bz=-5.0, kp=3.0):
+    # Historia simulada → fact_clima_legado (2026-12-22); se lee por la vista.
+    from sentinel_omega.infrastructure.database import clima_espacial as _ce
+    _ce.asegurar(conn)
     for h in horas:
         conn.execute(
-            "INSERT INTO tbl_clima_espacial_raw VALUES (?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO fact_clima_legado (timestamp_blk, bz_promedio, bz_derivada, "
+            "bz_min, bz_max, viento_solar_avg, viento_solar_max, kp_max, kp_promedio, "
+            "proton_flux_10mev) VALUES (?,?,?,?,?,?,?,?,?,?)",
             (h, bz, 0.1, bz - 2, bz + 2, 450.0, 520.0, kp + 1, kp, 1.5),
         )
     conn.commit()
 
 
+def _luna(conn, ts, lod, fase, dist, sic):
+    # Astronomía normalizada (2026-12-22): Luna por hora + LOD por día.
+    from sentinel_omega.infrastructure.database import astronomia as _as
+    _as.asegurar(conn)
+    conn.execute("INSERT INTO calc_luna_hora (timestamp_blk, fase_lunar_pct, "
+                 "distancia_lunar_km, es_sicigia, metodo) VALUES (?,?,?,?,?)",
+                 (ts, fase, dist, sic, _as.METODO_LUNA))
+    _as.guardar_lod(conn, {ts[:10]: lod})
+    conn.commit()
+
+
 def test_trends_no_mezcla_pageviews_wikipedia_con_escala_0_100(base):
-    base.execute("ALTER TABLE tbl_trends_vivo ADD COLUMN fuente TEXT")
+    # Cada API en su tabla (2026-12-22): Wikipedia del día más reciente
+    # no puede tapar a Trends.
     base.execute(
-        "INSERT INTO tbl_trends_vivo VALUES (?,?,?)",
-        ("2026-09-10", 417, "wiki"),
+        "INSERT INTO fact_atencion_wiki (fecha, solar_interest) VALUES (?,?)",
+        ("2026-09-10", 417),
     )
     base.execute(
-        "INSERT INTO tbl_trends_vivo VALUES (?,?,?)",
-        ("2026-09-09", 65, "trends"),
+        "INSERT INTO fact_atencion_trends (fecha, solar_interest) VALUES (?,?)",
+        ("2026-09-09", 65),
     )
     base.commit()
     rasgos, fuentes = rasgos_en(base, "2026-09-10 12:00")
@@ -158,14 +177,10 @@ def test_la_ventana_es_de_24_horas_medidas(base):
 
 
 def test_una_fuente_parada_no_se_hace_pasar_por_actual(base):
-    """`tbl_astronomia_cinematica` se paró el 2025-12-31. Sin tope de
+    """La astronomía (`tbl_astronomia_cinematica`, hoy la vista) se paró el 2025-12-31. Sin tope de
     antigüedad, su última fila entraría como si fuera de hoy --- el mismo error
     que el LOCF de Schumann, disfrazado de dato."""
-    base.execute(
-        "INSERT INTO tbl_astronomia_cinematica VALUES (?,?,?,?,?)",
-        ("2025-12-31 18:00", 1.2, 48.0, 380000.0, 0),
-    )
-    base.commit()
+    _luna(base, "2025-12-31 18:00", 1.2, 48.0, 380000.0, 0)
     rasgos, fuentes = rasgos_en(base, "2026-09-10 12:00")
     assert "lunar" not in fuentes
     assert "fase_lunar" not in rasgos
@@ -173,11 +188,7 @@ def test_una_fuente_parada_no_se_hace_pasar_por_actual(base):
 
 
 def test_una_fuente_reciente_si_entra(base):
-    base.execute(
-        "INSERT INTO tbl_astronomia_cinematica VALUES (?,?,?,?,?)",
-        ("2026-09-10 06:00", 1.2, 48.0, 380000.0, 1),
-    )
-    base.commit()
+    _luna(base, "2026-09-10 06:00", 1.2, 48.0, 380000.0, 1)
     rasgos, fuentes = rasgos_en(base, "2026-09-10 12:00")
     assert "lunar" in fuentes
     assert rasgos["fase_lunar"] == pytest.approx(0.48)  # el % pasa a 0-1
@@ -189,7 +200,7 @@ def test_solo_salen_rasgos_validados(base):
     fuente lo tenga. `sismo_count_win` vale 500 constante en vivo."""
     _clima(base, ["2026-09-10 10:00"])
     base.execute(
-        "INSERT INTO tbl_historico_sismico_raw VALUES (?,?,?,?)",
+        "INSERT INTO mat_sismicidad_hora_nodo VALUES (?,?,?,?)",
         ("2026-09-10 10:00", "nodo1", 42, 5.5),
     )
     base.commit()

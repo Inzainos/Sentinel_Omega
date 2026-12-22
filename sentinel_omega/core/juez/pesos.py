@@ -42,7 +42,7 @@ def cargar_pesos(
     inventa un mérito que no se ha podido medir.
     """
     try:
-        rows = conn.execute("SELECT bot_name, peso FROM TBL_PESOS_BOTS").fetchall()
+        rows = conn.execute("SELECT bot_name, peso FROM view_pesos_bots").fetchall()
         pesos = {bot: peso for bot, peso in rows}
     except sqlite3.OperationalError as e:
         if not falta_esquema(e):
@@ -94,7 +94,7 @@ def bots_sin_evidencia(
     try:
         almacenados = {
             r[0].lower()
-            for r in conn.execute("SELECT bot_name FROM TBL_PESOS_BOTS").fetchall()
+            for r in conn.execute("SELECT bot_name FROM view_pesos_bots").fetchall()
             if r[0]
         }
     except sqlite3.OperationalError as e:
@@ -117,7 +117,7 @@ def _ajustar(
     techo: float = PESO_MAX,
 ) -> float:
     row = conn.execute(
-        "SELECT peso FROM TBL_PESOS_BOTS WHERE bot_name = ?", (bot,)
+        "SELECT peso FROM view_pesos_bots WHERE bot_name = ?", (bot,)
     ).fetchone()
     peso_actual = row[0] if row else PESO_DEFAULT
     nuevo = max(PESO_MIN, min(PESO_MAX, peso_actual * factor))
@@ -497,6 +497,8 @@ def guardar_competencia(
         return 0
     momento = float(ts if ts is not None else time.time())
     conn.execute(SQL_TABLA_COMPETENCIA)
+    from sentinel_omega.infrastructure.database import por_modelo as _pm
+    _pm.asegurar(conn)   # vistas por modelo (2026-12-22)
     filas = [
         (momento, bot, clase, d["vistos"], d["total"], d["tasa"])
         for bot, clases in perfil.items()
@@ -523,7 +525,7 @@ def tendencia_competencia(
     """
     try:
         filas = conn.execute(
-            "SELECT bot_name, clase, ts, tasa FROM tbl_competencia_historico "
+            "SELECT bot_name, clase, ts, tasa FROM view_competencia "
             "ORDER BY bot_name, clase, ts"
         ).fetchall()
     except sqlite3.OperationalError as e:

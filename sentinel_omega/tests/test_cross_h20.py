@@ -167,7 +167,7 @@ def test_compute_cross_repro_vivo():
 
 
 # ---------------------------------------------------------------------------
-# D1 — Schumann multi-día desde tbl_schumann_diario
+# D1 — Schumann multi-día desde view_schumann_diario (antes tbl_schumann_diario)
 # ---------------------------------------------------------------------------
 
 ACTIVIDADES_14D = [  # tbl_schumann_diario real, 2026-11-13..26
@@ -178,16 +178,20 @@ ACTIVIDADES_14D = [  # tbl_schumann_diario real, 2026-11-13..26
 
 
 def _db_diario(tmp_path, filas):
+    """Diario normalizado (2026-12-22): medición de Tomsk en su tabla; un día
+    sin dato es un intento, no una fila de medición. `hz` ya no se guarda:
+    Tomsk no mide frecuencia y el 7.83 era el nominal de ResonanceOne."""
+    from sentinel_omega.infrastructure.database import schumann_diario as sd
     db = tmp_path / "sch.db"
     con = sqlite3.connect(str(db))
-    con.execute("CREATE TABLE tbl_schumann_diario "
-                "(fecha TEXT PRIMARY KEY, actividad REAL, frecuencia_hz REAL, "
-                "fuente TEXT)")
+    sd.asegurar(con)
     base = datetime(2026, 11, 13, tzinfo=timezone.utc)
-    for i, (act, hz) in enumerate(filas):
+    for i, (act, _hz) in enumerate(filas):
         fecha = (base + timedelta(days=i)).strftime("%Y-%m-%d")
-        con.execute("INSERT INTO tbl_schumann_diario VALUES (?,?,?,?)",
-                    (fecha, act, hz, "tomsk_wpc_corte_diario"))
+        if act is None:
+            sd.registrar_intento(con, fecha, "tomsk_fallido")
+        else:
+            sd.guardar_tomsk(con, fecha, "corte_diario", act)
     con.commit()
     con.close()
     return db
@@ -210,11 +214,11 @@ def test_schumann_from_diario_14_dias(tmp_path, monkeypatch):
     assert s.amplitude[0] == 0.05
     assert s.amplitude[12] == pytest.approx(0.0973)
     assert s.amplitude[-1] == pytest.approx(0.0633)
-    # Frecuencia: solo 2026-11-13 trae Hz real (7.83); el resto NaN (sin
-    # fabricar 7.83) y la desviación propaga el NaN.
-    assert s.freq_hz[0] == 7.83 and np.isnan(s.freq_hz[1])
-    assert s.freq_deviation[0] == pytest.approx(0.0)
-    assert np.isnan(s.freq_deviation[1])
+    # Frecuencia: NaN en todos los días. El «7.83 real» del 2026-11-13 era
+    # el nominal de ResonanceOne (P1 2026-11-13); el diario normalizado no
+    # lo guarda (2026-12-22) y la desviación propaga el NaN.
+    assert np.isnan(s.freq_hz).all()
+    assert np.isnan(s.freq_deviation).all()
 
 
 def test_schumann_from_diario_sin_columna_hz(tmp_path, monkeypatch):
@@ -223,11 +227,11 @@ def test_schumann_from_diario_sin_columna_hz(tmp_path, monkeypatch):
         def now(cls, tz=None):
             return datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc)
     monkeypatch.setattr(fetchers, "datetime", _Fecha)
+    from sentinel_omega.infrastructure.database import schumann_diario as sd
     db = tmp_path / "sch.db"
     con = sqlite3.connect(str(db))
-    con.execute("CREATE TABLE tbl_schumann_diario "
-                "(fecha TEXT PRIMARY KEY, actividad REAL, fuente TEXT)")
-    con.execute("INSERT INTO tbl_schumann_diario VALUES ('2026-11-26', 6.33, 'x')")
+    sd.asegurar(con)
+    sd.guardar_tomsk(con, "2026-11-26", "corte_diario", 6.33)
     con.commit()
     con.close()
     s = fetchers._schumann_from_diario(14, db_path=db)
@@ -244,9 +248,10 @@ def test_schumann_from_diario_actividad_null(tmp_path, monkeypatch):
     monkeypatch.setattr(fetchers, "datetime", _Fecha)
     db = _db_diario(tmp_path, [(None, None), (6.33, None)])
     s = fetchers._schumann_from_diario(14, db_path=db)
-    assert s is not None and len(s.dates) == 2
-    assert np.isnan(s.amplitude[0])  # tomsk_fallido: sin dato, no 0.0
-    assert s.amplitude[1] == pytest.approx(0.0633)
+    # El día fallido no es una medición de Tomsk: no entra a la serie (como
+    # en producción, donde el filtro de escala ya lo excluía) y nunca como 0.0.
+    assert s is not None and s.dates == ["2026-11-14"]
+    assert s.amplitude[0] == pytest.approx(0.0633)
 
 
 def test_merge_schumann_hoy():

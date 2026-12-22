@@ -200,7 +200,7 @@ def estado_resonancia(execute) -> Optional[Dict]:
         # (acceso posicional: la conexión no garantiza sqlite3.Row)
         fila = execute(
             "SELECT MAX(substr(timestamp_blk,1,10)), MAX(kp_max) "
-            "FROM tbl_clima_espacial_raw "
+            "FROM view_clima_espacial "
             "WHERE timestamp_blk >= date('now','-29 days') "
             "AND timestamp_blk <  date('now','-26 days') "
             "AND kp_max >= 5.0"
@@ -208,7 +208,7 @@ def estado_resonancia(execute) -> Optional[Dict]:
         # Última tormenta en general (contexto para el reasoning)
         fila_ult = execute(
             "SELECT MAX(substr(timestamp_blk,1,10)) "
-            "FROM tbl_clima_espacial_raw WHERE kp_max >= 5.0"
+            "FROM view_clima_espacial WHERE kp_max >= 5.0"
         ).fetchone()
     except Exception as e:
         logger.warning(f"resonancia_rotacion: consulta falló ({e}); sin estado")
@@ -418,7 +418,7 @@ class GeodynamicLayerRunner:
     def _persist_xray_trends(self, atencion_data: Dict) -> None:
         """Persiste rayos X GOES e interés de búsqueda (2026-10-18: jupiter
         retirado; los datos SIGUEN — alimentan la memoria de alfa2 (xray_*)
-        y delta (trends_mean) vía tbl_xray_vivo / tbl_trends_vivo).
+        y delta (trends_mean) vía tbl_xray_vivo / fact_atencion_trends).
 
         Hasta ahora `fetch_space_weather_attention()` bajaba `xray_df` y `trends_df` cada
         ciclo, se los pasaba al agente y los tiraba: no había escritor ni
@@ -437,25 +437,6 @@ class GeodynamicLayerRunner:
                 " timestamp_blk TEXT PRIMARY KEY,"
                 " flux_max REAL, flux_avg REAL, banda TEXT)"
             )
-            repo._execute(
-                "CREATE TABLE IF NOT EXISTS tbl_trends_vivo ("
-                " fecha TEXT PRIMARY KEY, solar_interest REAL)"
-            )
-            # Forward-only (2026-10-19): la fuente se marca para que la
-            # columna no mezcle escalas en silencio — Trends es 0-100,
-            # Wikipedia pageviews crudos (cientos+). try/except porque la
-            # tabla ya existe en producción y ADD COLUMN falla si repite.
-            try:
-                repo._execute(
-                    "ALTER TABLE tbl_trends_vivo ADD COLUMN fuente TEXT"
-                )
-            except Exception:  # noqa: BLE001 — columna ya presente
-                pass
-            # Los días históricos (pre-2026-10-19) son todos de Trends.
-            repo._execute(
-                "UPDATE tbl_trends_vivo SET fuente='trends' "
-                "WHERE fuente IS NULL"
-            )
 
             # Forward-only (2026-12-14): minutos que respaldan cada hora.
             # Con INSERT OR IGNORE la hora EN CURSO se guardaba con los
@@ -468,7 +449,6 @@ class GeodynamicLayerRunner:
                 repo._execute("ALTER TABLE tbl_xray_vivo ADD COLUMN n_min INTEGER")
             except Exception:  # noqa: BLE001 — columna ya presente
                 pass
-            fuente = atencion_data.get("trends_fuente") or "trends"
             xray = atencion_data.get("xray_df")
             if xray is not None and len(xray) and "time_tag" in xray.columns:
                 x = xray.copy()
@@ -491,18 +471,16 @@ class GeodynamicLayerRunner:
                      if pd.notna(r["max"]) and pd.notna(r["mean"])],
                 )
 
-            trends = atencion_data.get("trends_df")
-            if (trends is not None and len(trends)
-                    and {"date", "solar_interest"}.issubset(trends.columns)):
-                repo._executemany(
-                    "INSERT OR IGNORE INTO tbl_trends_vivo "
-                    "(fecha, solar_interest, fuente) VALUES (?,?,?)",
-                    [(pd.Timestamp(r["date"]).strftime("%Y-%m-%d"),
-                      float(r["solar_interest"]),
-                      fuente)
-                     for _, r in trends.iterrows()
-                     if pd.notna(r["solar_interest"])],
-                )
+            # Cada fuente a SU tabla, con id y una fila por día; la vista
+            # `view_atencion_diaria` las junta por fecha (2026-12-22, decisión
+            # del Capitán). `tbl_trends_vivo` ya no recibe filas: con `fecha`
+            # como PRIMARY KEY la fila de Wikipedia tapaba la de Trends.
+            from sentinel_omega.infrastructure.database import atencion
+            atencion.asegurar_atencion(repo._conn)
+            for fuente, clave in (("trends", "trends_df"), ("wiki", "wiki_df")):
+                filas = atencion.filas_de(atencion_data.get(clave))
+                if filas:
+                    repo._executemany(atencion.sql_guardar(fuente), filas)
             # Sin esto, con GOES/Trends vacíos solo corrían `_execute`
             # (CREATE/ALTER/UPDATE) y la transacción de escritura quedaba
             # ABIERTA: otra conexión esperaba el candado ESPERA_CANDADO_S
@@ -513,7 +491,7 @@ class GeodynamicLayerRunner:
             logger.warning("No se pudo persistir la telemetría GOES/Trends: %s", e)
 
     def _persist_clima(self, alfa1_data: Dict) -> None:
-        """Persiste la telemetría horaria en tbl_clima_espacial_raw.
+        """Persiste la telemetría horaria, una tabla por API (2026-12-22).
 
         Antes solo la llenaban el backcast y un gapfill manual, así que la
         tabla llevaba parada desde 2026-09-11 aunque el ciclo bajara estos
@@ -526,44 +504,28 @@ class GeodynamicLayerRunner:
         filas = alfa1_data.get("clima_horas") if isinstance(alfa1_data, dict) else None
         if not filas:
             return
-        _HUECOS = ("SELECT COUNT(*) FROM tbl_clima_espacial_raw WHERE "
+        # Normalizado (2026-12-22, opción A del Capitán): cada API a su tabla
+        # (NOAA RTSW mag y viento, GFZ Kp por bloque, GOES protones; la
+        # derivada de Bz a su tabla de cálculo). El UPSERT sigue RELLENANDO
+        # sin pisar (regla del 2026-10-01: Kp de horas viejas que llega en el
+        # ciclo siguiente). `tbl_clima_espacial_raw` ya no recibe filas; la
+        # historia vive en `fact_clima_legado` y se lee por
+        # `view_clima_espacial`.
+        _HUECOS = ("SELECT COUNT(*) FROM view_clima_espacial WHERE "
                    "kp_promedio IS NULL OR kp_max IS NULL "
                    "OR proton_flux_10mev IS NULL")
         try:
+            from sentinel_omega.infrastructure.database import clima_espacial
             repo = self._get_repo()
-            antes = repo._execute(
-                "SELECT COUNT(*) FROM tbl_clima_espacial_raw"
-            ).fetchone()[0]
-            huecos_antes = repo._execute(_HUECOS).fetchone()[0]
-            # UPSERT que RELLENA HUECOS, no `INSERT OR IGNORE` (2026-10-01).
-            #
-            # El Kp de NOAA cubre ~6 h (endpoint de 1 min) mientras el omni
-            # window llega mucho más atrás, así que las horas viejas del lote se
-            # escribían con `kp_promedio`/`kp_max` en NULL --- correcto, cero
-            # sintético --- y el OR IGNORE las dejaba así PARA SIEMPRE: el ciclo
-            # siguiente traía el Kp de esas horas y se descartaba por tener ya
-            # la clave. Medido ese día: 23 horas con Bz real y Kp nulo, el 6,6 %
-            # del periodo vivo, y 170 de 347 horas sin flujo de protones.
-            #
-            # `COALESCE(col, excluded.col)` solo escribe donde había NULL: un
-            # valor ya medido nunca se pisa, y un NULL que llega después nunca
-            # borra un dato bueno. Así la tabla se cura de cualquier fallo
-            # transitorio de fuente, no solo del Kp.
-            cols = ("bz_promedio", "bz_derivada", "bz_min", "bz_max",
-                    "viento_solar_avg", "viento_solar_max", "kp_max",
-                    "kp_promedio", "proton_flux_10mev", "densidad_protones")
-            repo._executemany(
-                "INSERT INTO tbl_clima_espacial_raw "
-                "(timestamp_blk, " + ", ".join(cols) + ") "
-                "VALUES (" + ",".join("?" * (len(cols) + 1)) + ") "
-                "ON CONFLICT(timestamp_blk) DO UPDATE SET "
-                + ", ".join(f"{c} = COALESCE({c}, excluded.{c})" for c in cols),
-                filas,
-            )
-            despues = repo._execute(
-                "SELECT COUNT(*) FROM tbl_clima_espacial_raw"
-            ).fetchone()[0]
-            huecos_despues = repo._execute(_HUECOS).fetchone()[0]
+            conn = repo._conn
+            clima_espacial.asegurar(conn)
+            antes = conn.execute("SELECT COUNT(*) FROM view_clima_espacial").fetchone()[0]
+            huecos_antes = conn.execute(_HUECOS).fetchone()[0]
+            escritas = clima_espacial.guardar_por_api(
+                conn, clima_espacial.dividir_filas(filas))
+            repo._commit()
+            despues = conn.execute("SELECT COUNT(*) FROM view_clima_espacial").fetchone()[0]
+            huecos_despues = conn.execute(_HUECOS).fetchone()[0]
             nuevas = despues - antes
             # Las reparaciones se cuentan aparte: sin esto, un ciclo que no trae
             # horas nuevas pero rellena diez huecos no dejaba rastro, y el
@@ -572,8 +534,8 @@ class GeodynamicLayerRunner:
             if nuevas or reparadas:
                 logger.info(
                     "Clima espacial → DB: +%d horas nuevas, %d huecos "
-                    "rellenados, de %d filas del lote",
-                    nuevas, reparadas, len(filas),
+                    "rellenados, de %d filas del lote (%s)",
+                    nuevas, reparadas, len(filas), escritas,
                 )
         except Exception as exc:  # noqa: BLE001 — fail-soft por diseño
             logger.warning("Persistencia de clima falló (no bloqueante): %s", exc)

@@ -116,6 +116,8 @@ def test_el_merito_no_se_calcula_sin_evidencia():
     filas = [(i * 300.0, CALMA, "ACIERTO") for i in range(90)] + [
         (90 * 300.0 + i * 300.0, EVENTO, "FALLO") for i in range(10)]
     conn.executemany("INSERT INTO TBL_JUEZ_AUDITORIA VALUES (?, 'b', ?, ?, 'viva')", filas)
+    from sentinel_omega.infrastructure.database import por_modelo as _pm
+    _pm.asegurar(conn)   # vistas por modelo (2026-12-22)
     conn.commit()
     assert merito_relativo(conn, "b") is None
     assert cargar_pesos(conn, por_merito=True)["b"] == 0.9     # intacto

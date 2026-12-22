@@ -2,7 +2,7 @@
 """
 Backfill script for missing Schumann daily records.
 
-Identifies gaps in tbl_schumann_diario and fills them using:
+Identifies gaps in view_schumann_diario and fills them using:
 - ResonanceOne API for current/recent days
 - Historical data where available
 - Marks gaps that cannot be filled automatically
@@ -33,9 +33,9 @@ logger = logging.getLogger(__name__)
 
 
 def get_existing_dates(conn, start_date, end_date):
-    """Get existing dates in tbl_schumann_diario within range."""
+    """Get existing dates in view_schumann_diario within range."""
     rows = conn.execute(
-        "SELECT fecha FROM tbl_schumann_diario WHERE fecha BETWEEN ? AND ?",
+        "SELECT fecha FROM view_schumann_diario WHERE fecha BETWEEN ? AND ?",
         (start_date, end_date)
     ).fetchall()
     return {r[0] for r in rows}
@@ -97,16 +97,15 @@ def backfill_from_resonanceone(conn, date_str, dry_run=False, ahora=None):
     fuente_timestamp, fuente_epoch = normalizar_fuente_timestamp(
         meta.get("fuente_timestamp") or meta.get("last_schumann_at")
     )
-    atraso = None if fuente_epoch is None else referencia - fuente_epoch
-    conn.execute(
-        "INSERT OR REPLACE INTO tbl_schumann_diario "
-        "(fecha, actividad, actividad_raw, frecuencia_hz, fuente, calidad, "
-        "confianza, sesgo_aplicado, escala, fuente_timestamp, atraso_segundos) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-        (date_str, act, meta.get("schumann_index_raw"), freq, fuente,
-         meta.get("calidad"), meta.get("confidence_score"),
-         meta.get("calibration_factor"), escala, fuente_timestamp, atraso),
-    )
+    # Cada API a su tabla (2026-12-22): ResonanceOne no se mezcla con Tomsk.
+    from sentinel_omega.infrastructure.database import schumann_diario
+    schumann_diario.guardar_resonanceone(
+        conn, date_str, str(fuente).replace("resonanceone_", ""), act, escala,
+        actividad_raw=meta.get("schumann_index_raw"),
+        calidad=meta.get("calidad"), confianza=meta.get("confidence_score"),
+        sesgo_aplicado=meta.get("calibration_factor"),
+        fuente_timestamp=fuente_timestamp,
+        tomado_en=time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(referencia)))
     conn.commit()
     logger.info(f"Backfill {date_str}: actividad={act:.2f} ({meta.get('escala')}), fuente={fuente}, calidad={meta.get('calidad')}")
     return True
@@ -119,10 +118,9 @@ def mark_gap(conn, date_str, dry_run=False):
         return True
     
     asegurar_diario(conn)
-    conn.execute(
-        "INSERT OR REPLACE INTO tbl_schumann_diario (fecha, actividad, fuente) VALUES (?,?,?)",
-        (date_str, None, "sin_dato_historico"),
-    )
+    # Un hueco no es una medición: va a la bitácora de intentos.
+    from sentinel_omega.infrastructure.database import schumann_diario
+    schumann_diario.registrar_intento(conn, date_str, "sin_dato_historico")
     conn.commit()
     logger.info(f"Gap marcado: {date_str} = sin_dato_historico")
     return True

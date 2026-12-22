@@ -1,5 +1,360 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-22 — Decisiones del inventario (Capitán): el Juez entero y protegido
+
+Las decisiones, con su evidencia, están en `_trabajo/investigaciones/INVENTARIO-TABLAS-2026-12-22/DECISIONES.md`.
+
+- **`TBL_JUEZ_AUDITORIA` se queda entera, con vistas por bot y triggers.**
+  - Vistas por bot: `view_juez_auditoria_<bot>`, por el índice `idx_juez_bot_id`.
+  - Nuevo `infrastructure/database/juez_guardas.py`, dentro de la migración v12. Hasta
+    hoy ningún trigger protegía la fase viva (medido); ahora la base prohíbe dos cosas:
+    borrar una fila viva y volver a resolver una fila viva ya resuelta.
+  - Revisado en el código: los borrados del rebuild, del entrenamiento en paralelo y del
+    backtest filtran por fases de entrenamiento. Los tres UPDATE legítimos siguen
+    permitidos: resolver una PENDIENTE, sumar `$.ciclos` y pasar viva → `pre_*`.
+  - Pruebas: `test_juez_guardas.py` (5), con 6 mutaciones y las 6 caen. La suite completa da
+    2,218 pruebas y solo fallan las 2 de alfa2: ninguna prueba del Juez choca con los triggers.
+    `test_por_modelo::test_el_juez_no_se_parte` se rehízo para la decisión.
+- **`TBL_PRECURSORES_COSMICOS` se queda como foto del ciclo.** No se puede rehacer: en 30
+  días difiere del promedio horario en el 73 % de los ciclos para Bz, el 88 % para el
+  viento y el 52 % para Kp.
+- **InSAR sigue acumulando cada semana** y se vuelve a medir con n ≥ 100.
+- **Clima espacial, opción B:** fase aparte, después del despliegue.
+- **Corrección:** el inventario decía que nadie leía GLM y era falso. GLM alimenta
+  BLUE_JET y SPRITE_ROJO del escáner: 322 + 128 detecciones desde el 2026-12-20.
+- **Enjambre:** `signature_engine` lee de ella solo `schumann_hz`, que es NULL siempre. Por
+  eso 0 de 76,082 firmas tienen `schumann_mean`, aunque beta1, omega y loki lo declaran.
+  Queda documentado y no se toca.
+
+## [Unreleased] - 2026-12-22 — Inventario, fase 5: vestigios marcados, dimensiones de etiqueta y huérfanos del Dash
+
+- **Vestigios marcados, nada borrado.** `_trabajo/investigaciones/INVENTARIO-TABLAS-2026-12-22/VESTIGIOS.md`
+  clasifica 30 tablas: vestigio, sustituida, bitácora, se conserva o decisión del Capitán.
+  Incluye los dos duplicados verificados y las 31 tablas de respaldo (1,127,239 filas), que
+  NO tienen GO para borrarse.
+  - `tbl_desgasificacion_raw` es `tbl_eventos_volcanicos_fuente` sin lat/lon: 2,982 filas
+    y 0 diferencias.
+  - `tbl_enjambre_telemetria` es la actividad Schumann global copiada al nodo 0.
+- **Dash, huérfanos (roto).** El panel comparaba contra `tbl_eventos_catalogo`, que está
+  vacía, y daba por huérfanos los 500 sismos más recientes. Ahora compara
+  `v_out_sismos_vivos` contra el catálogo real (`SQL_HUERFANOS`). En producción hay 1
+  huérfano: el M5.4 de Islandia de hoy a las 17:43, que aún no se promueve.
+- **Dimensiones de etiqueta (3NF).** Nuevo módulo `infrastructure/database/etiquetas.py`:
+  - `dim_bot`: familia y activo.
+  - `dim_clase_evento`: dominio, unidad, umbrales, prioridad, rango, exigible y texto.
+  - `view_etiquetas_sin_dim`: lista cada etiqueta escrita que falta en su dimensión.
+
+  Las clases se DERIVAN de los clasificadores, no se copian. Por eso esos clasificadores
+  pasaron sin cambios a `core/clases_evento.py`: importar `entrenamiento` arranca el
+  pipeline. `entrenamiento` los sigue exponiendo con los mismos nombres. Los escritores no
+  cambian; la vista es la comprobación. Va dentro de la migración v12.
+  - Medido en producción con tablas TEMP: 9 bots, 14 clases y 0 etiquetas fuera de su
+    dimensión; la vista tarda 0.36 s.
+- **Pruebas.**
+  - `test_etiquetas.py` (6): 6 mutaciones, las 6 caen.
+  - `test_roto_1222.py` + huérfanos: la mutación cae.
+- **Suite con v12:** 2,206 pruebas; con esta fase, 2,213. En las dos solo fallan las 2 de alfa2. De las 8 saltadas, 7 piden
+  la base real y se corren en producción después de migrar. `test_umbral_calibrado` ya lee
+  `mat_sismicidad_hora_nodo`, así que en producción solo pasa con la base migrada. La
+  octava, `test_dash_vistas_auditoria`, pasa en `.venv_unified` (12 de 12 con
+  `test_dash_vistas_por_bot`).
+
+## [Unreleased] - 2026-12-22 — Esquema v12: la normalización migra sola y atómica (GO del Capitán)
+
+- `SCHEMA_VERSION` 11 → 12: el primer `init_database` sobre la base viva (el launcher lo
+  llama al arrancar) corre la ruta completa y con ella `_asegurar_normalizadas` (tablas por
+  API, sismicidad materializada, lags, vistas por modelo, capa ETL). Antes de esto había que
+  migrar a mano o los lectores se quedaban sin vistas (varios devuelven vacío sin avisar).
+- Tres riesgos encontrados y cerrados antes de subirla:
+  - **La versión se escribía ANTES de las migraciones** (dentro del init expandido). Si una
+    fallaba, la base quedaba en v12 sin migrar y el atajo por versión no lo reintentaba nunca.
+    Ahora la escribe `_registrar_version` al final, en la misma transacción.
+  - **Migración a medias:** todo `_asegurar_normalizadas` corre en `BEGIN IMMEDIATE` (ningún
+    `asegurar` hace commit ni usa executescript). Si algo falla se deshace todo —no quedan
+    tablas nuevas vacías que el siguiente intento saltaría— y se reintenta en el arranque
+    siguiente.
+  - **`idx_juez_ts` e `idx_juez_bot` volvían:** se quitaron de la base viva por duplicados
+    (`deploy/quitar_indices_duplicados.py`) pero seguían en el esquema, y la ruta completa los
+    habría reconstruido sobre ~40 M filas. Se reemplazan por los que los cubren
+    (`idx_juez_ts_bot`, `idx_juez_bot_id`), que la base viva ya tiene (en una base nueva no los
+    creaba nadie: `idx_juez_ts_bot` venía de una migración manual).
+- Revisado sobre la base viva: ninguna tabla ni índice del esquema falta salvo esos dos, y la
+  migración 1NF de `eventos_json` tiene 0 pendientes (no dispara su VACUUM).
+- Verificado sobre una COPIA COMPLETA de producción (7.06 GB): migra sola en **3.0 s**, queda
+  en v12, índices del Juez intactos, 90 vistas y 0 rotas, cada vista igual a su tabla vieja
+  (clima 288,871; astronomía 288,896; sismicidad 412,390; lags; 76,082 firmas); la segunda
+  apertura toma el atajo (0.01 s). La copia se borró.
+- Pruebas: `test_migracion_v12.py` (4); 5 mutaciones: 4 caen y «sin BEGIN IMMEDIATE» es
+  equivalente hoy (la primera sentencia es un INSERT y abre la transacción implícita); se
+  conserva para no depender de ese orden y tomar el candado desde el inicio.
+
+## [Unreleased] - 2026-12-22 — La SPA de React muestra la vara canónica (decisión del Capitán)
+
+- Las cuatro pestañas que dibujaban asertividad (Principal, Padre+Juez, Síntesis, Loki)
+  leían `asertividad_viva_individual/_global` de `/api/bots`: aciertos/(aciertos+fallos) de
+  los CONTADORES de `TBL_PESOS_BOTS`, sin falsas alarmas. Con los veredictos vivos reales:
+  **global 99.8 % contra 66.6 %** de la vara (bot mudo 78.4 %, ganancia 0.84); **Delta 99.8 %
+  contra 21.6 %**. `/api/bots` añade `vara_asertividad_global`, `_muda_global` y
+  `vara_ventanas_global`; las pestañas leen `vara_*` y ponen al lado el bot mudo y la ganancia
+  (columnas nuevas en las tablas de Padre+Juez y Síntesis). Los campos viejos siguen en el
+  API para quien los lea.
+- Compilado en el worktree (`npm ci --legacy-peer-deps`: el `npm ci` normal choca por
+  `eslint-plugin-react` contra eslint 10, solo del linter; `package.json` y el lockfile no
+  cambian) y verificado de punta a punta: API del worktree sobre una copia con los veredictos
+  vivos reales + `dist/` nuevo en Chromium headless (CDP): Principal 66.6 % / mudo 78 % /
+  0.84x; Padre 59.5 % · mudo 78.4 % · 0.51×; Loki 78.4 % · ganancia indefinida.
+- Hallazgo: **la SPA de producción no llegaba al API.** `spa_server.py` (5173) solo servía
+  estáticos y la SPA pide `/api/...` relativo (`VITE_API_BASE` está comentado en `.env`):
+  `/api/health` en 5173 devolvía el `index.html` (200, text/html) y la SPA no mostraba ningún
+  dato. Con GO del Capitán: `spa_server.py` reenvía `/api/*` (GET y POST) a 127.0.0.1:8787,
+  destino fijo, e incorpora la **Decisión 10** (bitácora 2026-09-26, `2a35bc5`: los puertos
+  del tablero solo en loopback; era el cambio sin commit de otra persona, una línea). El
+  reenvío no abre puertos ni cambia lo expuesto: los dos lados siguen en 127.0.0.1. Sin API
+  responde 502 en 3 s (en WSL un puerto local cerrado no se rechaza: se cuelga); POST de más
+  de 1 MiB, 413; el anti-traversal E-G2 queda igual. Ahora es `ThreadingHTTPServer` (la SPA
+  pide varios endpoints a la vez). Verificado de punta a punta en puertos de prueba
+  (8899/5198): `/api/health` devuelve JSON y la SPA pinta 66.6 % / Padre 59.5 %.
+  `test_spa_server.py` (7); 3 mutaciones, las 3 caen.
+- `dist/` está ignorado por git: al desplegar hay que compilar en producción (o copiar este).
+- Pruebas: `test_spa_vara.py` (2): el API trae la vara por bot y global igual a `vara_viva`,
+  y ninguna pestaña lee los campos del marcador; 2 mutaciones, las 2 caen.
+
+## [Unreleased] - 2026-12-22 — Capa ETL de salidas: un número publicado, una definición
+
+- Nuevo paquete `infrastructure/etl/` con vistas `v_out_*` (SQL puro, para que el Dash —que
+  corre sin el paquete— las lea igual que el API, la MiniApp, Telegram y los reportes):
+  `v_out_vara_viva` (+ `_7d`, `_30d`), `v_out_sismos_vivos`, `v_out_sismos_catalogo`,
+  `v_out_muro_ultimo`, `v_out_resumen_dia` y `v_out_cimatica_ciclo`. Se crean al final del
+  arranque y solo si son válidas.
+- Divergencias medidas en producción y cerradas:
+  - **Vara:** la pestaña ASERTIVIDAD del Dash daba ACIERTO/(ACIERTO+FALLO), sin falsas
+    alarmas: **Delta 100 % contra 21.6 %**; beta2 y padre 75.9 % contra 59.5 %. La pestaña
+    «Por bot» ponía la asertividad de 7 días junto a la ganancia de todo el periodo.
+    `/api/consenso` publicaba `asertividad_viva` desde los contadores de `TBL_PESOS_BOTS`. El
+    vigilante y los conteos del API y la MiniApp no excluían las verdades vacías (latente: 0
+    hoy). La vista reproduce `evaluar_veredictos` campo por campo (117 campos, 0 diferencias;
+    prueba aleatoria con verdades vacías, duplicados, pendientes y entrenamiento).
+  - **Resumen por día:** «alertas» tenía dos definiciones; el respaldo del reporte periódico
+    sumaba `alerts_dispatched`, que guardaba un total corrido: **577,276 «alertas» en 8 días
+    con 0 ciclos en ALERT**. La vista usa ciclos con señal ALERT en los dos tramos.
+  - **Cimática del ciclo:** el API y la evidencia de la MiniApp tomaban el último patrón sin
+    mirar el ámbito y devolvían uno de NODO (empate de segundo). El Dash filtraba bien pero
+    con un plan de 4.4 s (76 s en frío); la vista usa el índice de `ultima_vez`: 0.1 ms.
+  - **Lag por bot en el Dash:** promediaba todas las consolidadas, persistencia incluida
+    (omega SISMO_M4 177 h contra 80 h): ahora `view_lag_anticipacion_bot`.
+  - **Sismos y muro:** sin diferencia hoy (mismo resultado con los dos filtros y los dos
+    órdenes), pero ya leen una sola definición.
+- `en_vivo` no estaba en el esquema base (revisado el esquema decodificado): en una base nueva
+  toda la vara fallaba. `etl.vara.asegurar` la añade si falta (en producción ya existe).
+- `/api/bots` conserva `asertividad_viva_individual/_global` (de TBL_PESOS_BOTS, sin falsas
+  alarmas: decisión documentada para la SPA) y AÑADE `vara_asertividad`, `vara_ganancia`… por
+  bot. Pasar la SPA a la vara es decisión del Capitán (requiere recompilarla).
+- Se quitó la tarjeta «ROC AUC — placeholder» del Dash (no mostraba nada medido).
+- Pruebas: `test_etl_vara.py` (6), `test_etl_salidas.py` (7); 11 mutaciones, todas caen (dos
+  sobrevivían y se añadieron los casos). Corregida una afirmación mía: `viva_real` SÍ la crea
+  `init_database` (el esquema está comprimido y la búsqueda de texto no lo veía).
+- Suite completa en copia congelada: 2,193 pruebas, solo fallan las 2 de alfa2 que piden la
+  base real.
+
+## [Unreleased] - 2026-12-22 — Tablas por modelo, vistas primero (camino B)
+
+- Siete tablas guardaban a todos los bots juntos (`TBL_FIRMAS`, `tbl_firma_eventos`,
+  `TBL_PESOS_BOTS`, `tbl_sesgo_aprendizaje`, `tbl_peso_sombra`, `tbl_competencia_historico`,
+  `tbl_bandas_lugar_lectura`). Camino B: una vista de todos (`view_firmas`, …) y una por bot
+  (`view_firmas_padre`, …; los 8 activos más jupiter, retirado) — 70 en total, módulo
+  `infrastructure/database/por_modelo.py`. 94 lecturas en 26 archivos pasan a las vistas;
+  los escritores, `entrenar_paralelo` y el parche de `schema.py` siguen en la tabla base.
+  Cuando se separe cada bot en su tabla física, la vista de todos pasa a ser la unión y los
+  lectores no se vuelven a tocar.
+- Verificado sobre producción (solo lectura, vistas TEMP): en las 7 tablas la vista de
+  todos y la suma de las vistas por bot dan lo mismo que la base (76,082 firmas, 488,825
+  eventos…); ningún bot fuera de la lista (`bots_sin_vista`). El plan de consulta usa el
+  mismo índice (`idx_firmas_bot_estado`).
+- `TBL_JUEZ_AUDITORIA` NO se parte: es la tabla del Juez. Queda pendiente la decisión del
+  Capitán; mientras tanto, entera.
+- Hallazgo: `ALTER TABLE … RENAME` y `… DROP COLUMN` revisan TODAS las vistas, y una sola
+  vista rota tumba la migración de cualquier tabla. En una base nueva
+  `view_lag_anticipacion_bot` nacía rota (sin `TBL_FIRMAS.lag_medido_at`) y rompió el
+  `DROP COLUMN` de un test. Ahora `vistas_seguras.crear_si_valida` solo deja una vista si
+  es válida (y quita las rotas de antes); `lags.asegurar` añade las columnas de lag que
+  falten; los cuatro creadores de tablas al vuelo vuelven a asegurar las vistas.
+- Riesgo de despliegue: sin la migración, los lectores que tragan errores devolverían
+  VACÍO en silencio (visto en 11 fixtures). La migración completa (`_asegurar_normalizadas`)
+  debe correr ANTES de reiniciar los servicios. No se subió `SCHEMA_VERSION` (decisión del
+  Capitán).
+- Pruebas: `test_por_modelo.py` (7); 8 mutaciones, las 8 caen; fixtures de 11 archivos
+  aseguran las vistas y 2 pruebas de texto fuente se actualizan.
+
+## [Unreleased] - 2026-12-22 — Cálculos a vistas: lag de anticipación y sismicidad materializada
+
+- Lag de anticipación. Medido sobre producción: el promedio y `n_eventos` de las 11 clases
+  de `tbl_lag_anticipacion` salen exactos de `TBL_FIRMAS`; el máximo y el mínimo no (son de
+  sondeos sueltos que nunca se guardaban). Ahora `calcular_lags_anticipacion` guarda cada
+  sondeo (`calc_lag_sondeo`, de evento y de calma, bajo su `calc_lag_corrida`) y las vistas
+  `view_lag_anticipacion` (por clase, forma de siempre) y `view_lag_anticipacion_bot`
+  calculan promedio, máximo, mínimo y n. Sin corrida guardada la vista por clase da la tabla
+  vieja tal cual (verificado: idéntica en las 11 clases) y la por bot da promedio y n desde
+  `TBL_FIRMAS` con los extremos NULL. Con 99,089 sondeos simulados sobre las firmas reales,
+  el promedio y el n coinciden y la vista tarda 76 ms. Los 13 lectores pasan a la vista; el
+  rebuild vacía las dos tablas nuevas.
+- Hallazgo: la sección O4 del reporte («Ventana de anticipación — Solo Omega») leía una
+  tabla que nunca existió (`tbl_lag_anticipacion_omega`) y caía al promedio de TODOS los
+  bots (~170 h) bajo ese título. Omega, con sus 295 firmas específicas, mide 90.4 h. Ahora
+  lee `view_lag_anticipacion_bot` y dice «rango sin medir» mientras no haya sondeos.
+- Sismicidad: `tbl_historico_sismico_raw` era el conteo por hora y nodo del catálogo con
+  nombre de crudo. Medido: se reproduce exacto desde `tbl_eventos_sismicos_fuente`
+  (412,375 bloques, 0 valores distintos; solo sobraban 10 bloques en cero). Pasa a
+  `mat_sismicidad_hora_nodo`, que escribe SOLO el ETL de `core/sismicidad.py` y se llena
+  sola desde el catálogo la primera vez (2.1 s sobre la copia real; consulta por ventana
+  0.15 ms con índice). Un bloque que se queda sin sismos se borra. El backcast ya no suma a
+  mano: da de alta en el catálogo (`usgs_catalogo.fila_de_csv` + `upsert_fila`) y refresca
+  el bloque; antes contaba doble si el año se repetía y contaba explosiones. 24 archivos de
+  código y 14 de pruebas pasan a la tabla nueva; la vieja no se borra.
+- Pruebas: `test_lags_normalizado.py` (5), `test_sismicidad_materializada.py` (7);
+  mutaciones: lag 8/8 caen, sismicidad 7/7 (una sobrevivía —el NaN en textos del CSV— y se
+  añadió el caso).
+
+## [Unreleased] - 2026-12-22 — Normalización: astronomía (LOD por día + Luna por hora) y altas que no tragan errores
+
+- Medido: `tbl_astronomia_cinematica` (288,887 horas desde 1994) juntaba una MEDICIÓN del
+  IERS (`lod_ms`, un valor por día repetido en las 24 horas: 12,042 días, ninguno con dos
+  valores) con un CÁLCULO de efemérides (fase, distancia y sicigia; la sicigia no sale de
+  la fase, usa la hora exacta de la luna nueva o llena ±1 día).
+- Normalizado: `fact_iers_lod_diario` (una fila por día), `calc_luna_hora` (por hora, con
+  `metodo`) y `view_astronomia_cinematica` con la forma de siempre (LOD unido por fecha).
+  Verificado sobre una copia real: 0 diferencias en las 288,891 horas; la consulta tarda lo
+  mismo que la tabla. La tabla vieja no se borra y deja de recibir filas.
+- El backcast ya no siembra filas vacías (solo `timestamp_blk`) para que otro script las
+  llenara. `db_backfill_astronomia.py` calcula la Luna para las horas del clima que no la
+  tengan (con la misma función que el extensor vivo) y `db_backfill_lod.py` guarda el LOD por
+  día; los dos aceptan `--db` y no reescriben lo ya guardado.
+- Hallazgo y barrido: `INSERT OR IGNORE` no solo ignora el repetido, también se traga las
+  violaciones de CHECK y NOT NULL — una sicigia inválida desaparecía sin aviso. Los 12 altas
+  de los módulos normalizados (atención, Schumann, finanzas, clima, astronomía y la dimensión
+  de fuentes) pasan a `ON CONFLICT DO NOTHING`: el repetido se ignora y el dato inválido
+  truena. Las cinco migraciones se volvieron a correr sobre la copia real sin un solo error.
+- Pruebas: `tests/test_astronomia_normalizado.py` (7) y 2 nuevas en
+  `test_astronomia_extension.py`; 8 mutaciones, las 8 caen. Ajustados los fixtures de
+  `test_auditoria_1222`, `test_entrenar_paralelo` y `test_rasgos_juez`.
+- Test frágil arreglado: `test_reconciliar_usgs` buscaba la subcadena «7.0» (el sismo
+  retirado) en todo el texto de la salida, y hoy el epoch de `ts` (1797837257.0) la contenía.
+  Ahora compara id y magnitud; validado por mutación (sin `filtro_validos` cae).
+- Suite completa en copia congelada: 2,161 pruebas, solo fallan las 2 de alfa2 que piden la
+  base real.
+
+## [Unreleased] - 2026-12-22 — Normalización: clima espacial con legado honesto y una tabla por API viva
+
+- Medido: `tbl_clima_espacial_raw` (288,862 horas desde 1994) la escribían 7 escritores
+  (backcast OMNI2, ciclo vivo NOAA/GFZ/GOES, relleno GFZ, gapfill NOAA 2026, densidad
+  OMNI2, reparación OMNI2 y la derivada de Bz) rellenándose huecos con COALESCE, sin
+  columna de procedencia. Solo GFZ dejó auditoría (46 valores); en jul-sep de 2026 hay 744
+  horas con Kp y 645 con Bz. La procedencia por valor no se puede reconstruir.
+- Decisión del Capitán (opción A): la historia pasa intacta a `fact_clima_legado` (las 288,862
+  horas idénticas en la vista, verificado sobre una copia) y lo vivo va por API:
+  `fact_noaa_rtsw_mag_hora`, `fact_noaa_rtsw_viento_hora`, `fact_gfz_kp_bloque` (Kp una vez
+  por bloque de 3 h; antes se repetía en 3 horas y en dos columnas), `fact_goes_protones_hora`,
+  más `fact_omni2_hora` para el backcast/reparación y `calc_clima_bz_derivada`.
+  `view_clima_espacial` con la forma de siempre, en dos ramas UNION ALL: la consulta por
+  ventana usa índices (0.47 ms contra 0.23 ms de la tabla; la de Loki sobre todo el
+  histórico 0.18 s contra 0.05 s).
+- Hallazgos: `backfill_bz_derivada.py` fabricaba una derivada 0 tras cada hueco
+  (`fillna(0.0)`); queda retirado (explica y sale) y la derivada viva tiene su tabla de
+  cálculo. Si una hora trae Kp con máximo ≠ media, no es un bloque GFZ: se registra y no se
+  guarda un Kp ambiguo.
+- Lectores (24 archivos) pasan a la vista; la etiqueta `'tbl_clima_espacial_raw'` de las
+  tormentas en `tbl_eventos_no_sismicos` NO cambia (es dato). Pruebas:
+  `tests/test_clima_normalizado.py` (5), validadas por mutación; ajustados los fixtures de
+  16 archivos de prueba (la historia simulada va al legado).
+- Pendiente (opción B, fase aparte): rehacer la historia desde OMNI2 y el Kp definitivo de
+  GFZ, cada uno a su tabla, comparando contra el legado antes de cambiar nada.
+
+## [Unreleased] - 2026-12-22 — Normalización 3NF: psique financiera por API (fase 1 del inventario)
+
+- `tbl_psique_financiera` (4,886 filas) juntaba seis datos de cinco fuentes por fila, 4,125
+  filas diarias (2014-09-17 → 2026-01-01) con 761 horarias vivas, en dos formatos de fecha.
+  Hallazgos: `volatilidad_24h` es un cálculo (exacto desde los cierres en 4,124 de 4,125
+  días); `yield_spread` vivo es Yahoo ^TNX−^IRX (10A−3M) y el relleno de `historico.py`
+  lo llenaba con FRED T10Y2Y (10A−2A), otra medida en la misma columna (el relleno nunca
+  corrió: hoy no hay mezcla en los datos); `db_backfill_vix`, si se corría hoy, habría sobrescrito con el cierre
+  diario TODAS las filas del día, también las vivas; 8 horas sin ningún dato vivían como fila.
+- Queda en tablas por API, histórico y vivo (`fact_fin_*`), cálculos que no salen de lo
+  guardado (`calc_fin_*`) y `view_psique_financiera` con la forma y las cadenas de fecha de
+  siempre. Las tasas de Yahoo se guardan crudas desde hoy (`bolsa.fetch_tasas_yahoo`); FRED
+  va a su tabla y a su columna (`spread_10y2y`).
+- Verificado sobre una copia de la historia real: las 4,878 filas con dato son idénticas en
+  la vista (volatilidad a < 1e-9) y los días con dato no cambian (4,164).
+- Escritores pasados: `_persist_delta`, backcast (Yahoo y CoinGecko), `historico.backfill`,
+  `db_backfill_vix`. Lectores: firma, rasgos del Juez, mantenimiento, API del tablero,
+  e2e_sandbox. `init_database` crea las tablas normalizadas en bases NUEVAS (no en el atajo
+  por versión: no se agregan escrituras a cada conexión de lectura).
+- Pruebas: `tests/test_finanzas_normalizado.py` (5), validadas por mutación (una mutante
+  equivalente: el orden de COALESCE de la volatilidad, porque cálculo guardado y derivado
+  nunca coinciden en un día); ajustadas 7 pruebas que armaban la tabla vieja.
+
+## [Unreleased] - 2026-12-22 — Normalización 3NF: corte diario de Schumann (fase 1 del inventario)
+
+- Directriz del Capitán: «toda la base de datos tuvo que estar normalizada». El diseño
+  documentado (Drive `docu/01_ARQUITECTURA_SISTEMA` v6.0 y `SCHEMA_CEREBRO_OMEGA`) es
+  relacional 3NF: `dim_*`, `fact_*` por fuente y `view_*` para lo calculado. Lo nuevo sigue
+  esos nombres; las tablas de atención de hoy pasan a `fact_atencion_trends` /
+  `fact_atencion_wiki` / `view_atencion_diaria`.
+- `tbl_schumann_diario` (59 filas) mezclaba Tomsk y ResonanceOne en una columna (escalas no
+  comparables), guardaba 10 intentos fallidos como filas de medición, repetía en 43 filas
+  constantes del método (calidad/confianza/sesgo/escala), guardaba el atraso (derivable) y
+  4 filas con el 7.83 nominal de ResonanceOne. Queda en: `dim_fuentes_api`,
+  `fact_schumann_tomsk` (+`_archivo`, `_cuarentena`), `fact_schumann_resonanceone`
+  (+`_archivo`, `_cuarentena`), `fact_schumann_intentos`, `dim_schumann_tomsk_metodo` y
+  `view_schumann_diario`. La tabla vieja no se borra; su historia se copia una vez.
+- Verificado sobre una copia de la historia real: la vista reproduce las 59 filas en todas
+  las columnas. Solo difieren, a propósito, las 4 frecuencias nominales (ya no se copian) y
+  el atraso de la fila de archivo (calculado: −0.75 s).
+- Error propio corregido antes de cerrar: la primera versión rellenaba calidad/confianza/
+  sesgo del corte en las 6 filas anteriores al 2026-11-14, que se guardaron sin esos datos.
+  Ahora el método tiene fecha de inicio y esas filas quedan NULL.
+- Escritores y lectores pasados: `schumann_vivo` (corte y `actividad_del_dia`), fetchers de
+  Delta, los tres reportes, la API del tablero y los scripts de archivo, relleno, cuarentena
+  y backtests. Pruebas: `tests/test_schumann_normalizado.py` (6), validadas por mutación;
+  ajustadas 8 pruebas que armaban la tabla vieja, sin cambiar lo que verifican salvo una:
+  `test_cross_h20` ya no espera el 7.83 como «Hz real».
+
+## [Unreleased] - 2026-12-22 — Lo roto sin cambiar decisiones, Trends por API y documentación
+
+- **Molchan por bot del tablero (Dash)**: leía `tbl_veredictos_molchan`, una carga única
+  congelada el 2026-11-06. Ahora sale de los veredictos vivos (`viva_real`, `en_vivo`), la
+  misma vara que `/api/bots`, la MiniApp y los reportes; comparado bot por bot contra
+  `baseline.vara_viva`: idéntico.
+- **Centroides del tono cimático**: se construyeron una vez el 2026-10-21 y ningún rebuild
+  los rehacía. `entrenar_cimatica` los reconstruye al final (~12 s).
+- **Alertas por ciclo en `TBL_CICLOS`**: guardaba el acumulado del proceso (76, 71, 66…) y
+  `reporte_periodico` lo sumaba por día. Ahora cada ciclo guarda solo las suyas
+  (`SystemStatus.alerts_cycle`). Las filas viejas no se reescriben.
+- **Reporte mensual**: su ventana era de 15 min al mes; el de diciembre salió el 12-08.
+  Ahora corre en la primera rutina del mes si `REPORTE_MENSUAL.md` no es de ese mes.
+- **Atención pública, una tabla por API** (decisión del Capitán): `fact_atencion_trends` y
+  `fact_atencion_wiki` (id + una fila por día) y la vista `view_atencion_diaria` que las une por
+  fecha. Las dos fuentes se piden cada ciclo de caché. En `tbl_trends_vivo` (fecha PRIMARY
+  KEY) la fila de Wikipedia tapaba la de Trends, y Wikipedia era primaria desde el 11-13:
+  `trends_mean` de Delta llevaba sin dato desde el 2026-11-13. La tabla vieja no se borra;
+  su historia (143 trends + 37 wiki) se copia al crear las nuevas (probado sobre una copia
+  de la historia real). Firma, respaldo del launcher, rasgos del Juez, tablero y auditoría
+  de frescura leen ya las tablas nuevas. El respaldo del launcher usa además la misma
+  ventana que la firma (media de 14 días); antes tomaba la última fila aunque tuviera semanas.
+- **No estaba roto**: el SO₂ volcánico lo baja el mantenimiento cada día, pero NASA no ha
+  publicado versión nueva desde `MSVOLSO2L4_20261113` (datos hasta el 11-06).
+  `tbl_salud_sistema.asertividad_viva` es una columna vestigial sin lectores (el dato va en `viva`).
+- **Muro de lags por nodo** (complemento de la entrada de abajo): 4,588 filas del Padre,
+  409 ventanas cerradas; M5.5+ ganancia 1.115, IC [0.663, 1.319]; todas las clases 1.065,
+  IC [1.003, 1.184]. Dice dónde, no cuándo. Su diseño no está en ningún documento de Drive;
+  nació el 2026-07-02 (`b934752`) y el ancla con memoria es del 2026-09-15.
+- **Documentación**: pisos M2.5 / M5.5 / M6 (el aviso por clase siempre fue M6; CLAUDE.md
+  decía M5.5), conteos de firmas y eventos, Delta (su ONNX está apagado, su regla vota WATCH
+  71/71), rutinas en timer local (GitHub Actions deshabilitado desde el 11-12), token
+  compartido con el experto (no con el Concilio), `tbl_correo_salida` vestigio, tablero
+  principal Dash 8128, `onnx_senal` solo cuando un modelo opina, `get_vara_juez` sin
+  llamador, ventana del Juez fija de 72 h.
+- Pruebas: `tests/test_roto_1222.py` (11), validadas por mutación: cada arreglo revertido
+  tumba su prueba.
+
 ## [Unreleased] - 2026-12-22 — Muro de lags: auditoría retroactiva, sin habilidad
 
 - 110 anuncios distintos de «ventana de atención» en `estado/historial/` (del 2026-09-28

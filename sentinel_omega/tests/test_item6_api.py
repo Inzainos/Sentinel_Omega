@@ -60,6 +60,8 @@ def api_mod(tmp_path_factory):
         "INSERT INTO TBL_PESOS_BOTS VALUES ('delta', 1.0172, 90, 20,"
         " 1700000000.0)"
     )
+    from sentinel_omega.infrastructure.database import por_modelo as _pm
+    _pm.asegurar(conn)   # vistas por modelo (2026-12-22)
     conn.commit()
     conn.close()
     previo_db = os.environ.get("SENTINEL_DB")

@@ -252,17 +252,22 @@ export function SintesisTab() {
             { clave: "bot_name", etiqueta: "Bot" },
             { clave: "peso_voto", etiqueta: "Voto", num: true, render: (r) => <Cifra valor={r.peso_voto} digits={3} /> },
             {
-              clave: "asertividad_viva_individual",
+              clave: "vara_asertividad",
               etiqueta: "Asert. viva",
               num: true,
               render: (r) => (
-                <Cifra
-                  valor={r.asertividad_viva_individual != null ? Number(r.asertividad_viva_individual) * 100 : null}
-                  digits={1}
-                  unidad="%"
-                />
+                <Cifra valor={r.vara_asertividad != null ? Number(r.vara_asertividad) * 100 : null} digits={1} unidad="%" />
               ),
             },
+            {
+              clave: "vara_asertividad_muda",
+              etiqueta: "Bot mudo",
+              num: true,
+              render: (r) => (
+                <Cifra valor={r.vara_asertividad_muda != null ? Number(r.vara_asertividad_muda) * 100 : null} digits={1} unidad="%" />
+              ),
+            },
+            { clave: "vara_ganancia", etiqueta: "Ganancia", num: true, render: (r) => <Cifra valor={r.vara_ganancia} digits={2} /> },
             {
               clave: "firmas_exigibles",
               etiqueta: "Exigibles",

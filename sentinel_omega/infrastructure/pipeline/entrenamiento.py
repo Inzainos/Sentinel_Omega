@@ -451,7 +451,7 @@ BOT_DESDE: Dict[str, str] = {
 }
 
 # Bots que solo entrenan desde datos EN VIVO (no tienen backcast en la DB).
-# El loop de Fase 1 los salta si la fuente es tbl_historico_sismico_raw
+# El loop de Fase 1 los salta si la fuente es mat_sismicidad_hora_nodo
 # sin filas de tbl_cobertura_satelital en el mismo periodo.
 # Antes {"alfa2", "jupiter", "loki"}: los tres quedaban sin memoria ni peso,
 # invisibles para el consenso ponderado. La exclusión era el síntoma, no la
@@ -463,60 +463,14 @@ BOT_DESDE: Dict[str, str] = {
 BOTS_LIVE_ONLY: set = set()
 
 
-def _event_class(mag: float) -> str:
-    if mag >= 7.0:
-        return "SISMO_M7"
-    if mag >= 6.0:
-        return "SISMO_M6"
-    if mag >= 5.5:
-        return "SISMO_M5"      # 5.5–5.99: piso de prediccion (Molchan gain > 1)
-    if mag >= 5.0:
-        return "SISMO_M5_low"  # 5.0–5.49: se aprende y se castiga; no es prediccion
-    if mag >= 4.5:
-        return "SISMO_M4"      # 4.5–4.99: idem (MIN_MAGNITUD_APRENDER)
-    if mag >= 4.0:
-        return "SISMO_M4_obs"  # 4.0–4.49: observado, no exigible
-    if mag >= 3.0:
-        return "SISMO_M3_obs"  # 3.0–3.99: observado, no exigible
-    return "SISMO_M2_obs"      # 2.0–2.99: observado, no exigible
-
-
-# Orden de lo que la cimática PRIORIZA (el Capitán, 2026-12-17): del mínimo de
-# los bots (M4.5, MIN_MAGNITUD_APRENDER) hacia arriba. Lo de abajo (`*_obs`) se
-# conoce y se identifica, pero no cuenta como víspera de lo que importa.
-_RANGO_SISMO = ("SISMO_M4", "SISMO_M5_low", "SISMO_M5", "SISMO_M6", "SISMO_M7")
-
-
-def es_prioridad(clase: Optional[str]) -> bool:
-    """¿Es una clase del mínimo de los bots para arriba (o no sísmica)?"""
-    return bool(clase) and not str(clase).endswith("_obs")
-
-
-def rango_clase(clase: Optional[str]) -> int:
-    """0 sin clase; 1 debajo del mínimo; 2+ prioridad, más alto si es mayor."""
-    if not clase:
-        return 0
-    if not es_prioridad(clase):
-        return 1
-    return 2 + (_RANGO_SISMO.index(clase) if clase in _RANGO_SISMO else 0)
-
-
-def _event_class_volcanico(vei: float) -> str:
-    """Volcanic event class by VEI (Volcanic Explosivity Index)."""
-    if vei >= 5.0:
-        return "ERUPCION_VEI5"
-    if vei >= 4.0:
-        return "ERUPCION_VEI4"
-    return "ERUPCION_VEI3"
-
-
-def _event_class_solar(kp_max: float) -> str:
-    """Solar storm event class by Kp index (NOAA G-scale proxy)."""
-    if kp_max >= 9.0:
-        return "TORMENTA_Kp9"   # G5 extreme
-    if kp_max >= 7.0:
-        return "TORMENTA_Kp7"   # G3 strong
-    return "TORMENTA_Kp6"       # G2 moderate
+from sentinel_omega.core.clases_evento import (  # noqa: E402,F401 (definición única)
+    _RANGO_SISMO,
+    _event_class,
+    _event_class_solar,
+    _event_class_volcanico,
+    es_prioridad,
+    rango_clase,
+)
 
 
 def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
@@ -529,10 +483,10 @@ def derivar_eventos_no_sismicos(conn: sqlite3.Connection) -> int:
     """Derive non-seismic event catalog from existing backcast tables.
 
     Volcanic: rows in tbl_desgasificacion_raw with vei >= 3.
-    Solar storms: onset rows in tbl_clima_espacial_raw where kp_max >= 6.
+    Solar storms: onset rows in view_clima_espacial where kp_max >= 6.
     An onset is the first row in a consecutive block above the threshold;
     i.e., the previous row in the ordered dataset was NOT a storm. This
-    relies on the hourly resolution of tbl_clima_espacial_raw — rows are
+    relies on the hourly resolution of view_clima_espacial — rows are
     consecutive 1-hour samples. If the data has gaps, the onset detection
     may still fire at the start of each gap-separated burst, which is
     acceptable (each burst is a distinct storm event).
@@ -572,7 +526,7 @@ def derivar_eventos_no_sismicos(conn: sqlite3.Connection) -> int:
     # ── Solar storm onset events (global → node 0) ───────────────────
     try:
         solar_rows = conn.execute(
-            "SELECT timestamp_blk, kp_max FROM tbl_clima_espacial_raw "
+            "SELECT timestamp_blk, kp_max FROM view_clima_espacial "
             "WHERE kp_max IS NOT NULL ORDER BY timestamp_blk"
         ).fetchall()
         prev_storm = False
@@ -587,7 +541,7 @@ def derivar_eventos_no_sismicos(conn: sqlite3.Connection) -> int:
                 conn.execute(
                     "INSERT OR IGNORE INTO tbl_eventos_no_sismicos "
                     "(timestamp_blk, id_nodo, event_class, fuente, intensidad) "
-                    "VALUES (?, 0, ?, 'tbl_clima_espacial_raw', ?)",
+                    "VALUES (?, 0, ?, 'tbl_clima_espacial_raw', ?)",  # etiqueta de procedencia: no cambia
                     (ts, clase, float(kp)),
                 )
                 n_solar += 1
@@ -595,7 +549,7 @@ def derivar_eventos_no_sismicos(conn: sqlite3.Connection) -> int:
             prev_storm = is_storm
         logger.info(f"  Tormentas solares derivadas (onset): {n_solar}")
     except sqlite3.OperationalError:
-        logger.info("  tbl_clima_espacial_raw sin datos Kp — saltando tormentas solares")
+        logger.info("  view_clima_espacial sin datos Kp — saltando tormentas solares")
 
     conn.commit()
     logger.info(f"Eventos no sísmicos derivados total: {total}")
@@ -639,7 +593,7 @@ def entrenar_reconocimiento(
 
     query = (
         "SELECT timestamp_blk, id_nodo, sismo_max_mag "
-        "FROM tbl_historico_sismico_raw "
+        "FROM mat_sismicidad_hora_nodo "
         "WHERE sismo_max_mag >= ? "
     )
     params: tuple = (MIN_MAGNITUD_OBSERVAR,)
@@ -807,7 +761,7 @@ def backtest_disciplinario(db_path: str, bots: Optional[List[str]] = None) -> Di
         # Eventos desde la tabla hija normalizada (1NF).
         eventos = [
             r[0] for r in conn.execute(
-                "SELECT evento_ref FROM tbl_firma_eventos "
+                "SELECT evento_ref FROM view_firma_eventos "
                 "WHERE firma_id = ? ORDER BY orden",
                 (firma["firma_id"],),
             )
@@ -961,8 +915,8 @@ def ultimo_bloque_aprendido(db_path: str) -> Optional[str]:
         fila = conn.execute(
             # Solo eventos de firmas que EXISTEN: al restaurar o purgar la memoria
             # quedan hijos huérfanos, y su fecha haría saltar eventos no aprendidos.
-            "SELECT MAX(e.ts_evento) FROM tbl_firma_eventos e "
-            "JOIN TBL_FIRMAS f USING(firma_id)").fetchone()
+            "SELECT MAX(e.ts_evento) FROM view_firma_eventos e "
+            "JOIN view_firmas f USING(firma_id)").fetchone()
         return fila[0] if fila else None
     except sqlite3.OperationalError as e:
         # None significa «desde el principio»: con la base bloqueada, el
@@ -1004,8 +958,8 @@ def ultimo_bloque_no_sismico_aprendido(db_path: str) -> Optional[str]:
     conn = conexion_de_lote(db_path)
     try:
         fila = conn.execute(
-            "SELECT MAX(e.ts_evento) FROM tbl_firma_eventos e "
-            "JOIN TBL_FIRMAS f USING(firma_id) WHERE " + CLASES_NO_SISMICAS_SQL
+            "SELECT MAX(e.ts_evento) FROM view_firma_eventos e "
+            "JOIN view_firmas f USING(firma_id) WHERE " + CLASES_NO_SISMICAS_SQL
         ).fetchone()
         return fila[0] if fila else None
     except sqlite3.OperationalError as e:
@@ -1408,8 +1362,9 @@ def calcular_lags_anticipacion(db_path: str) -> Dict:
     Para cada firma consolidada se reprueba cada uno de sus eventos con la
     ventana desplazada atrás en el tiempo. Si la firma ya emparejaba 7 días
     antes del evento, el sistema tuvo ~7 días de aviso. Se persiste por firma en
-    `TBL_FIRMAS.lag_promedio_h` / `lag_n` y agregado por clase en
-    `tbl_lag_anticipacion`.
+    `TBL_FIRMAS.lag_promedio_h` / `lag_n`, y cada sondeo en `calc_lag_sondeo`
+    (desde el 2026-12-22); el agregado por clase y por bot lo calculan las
+    vistas `view_lag_anticipacion` y `view_lag_anticipacion_bot`.
 
     El objetivo, que es lo que lo hace útil en vivo: si una firma viva es
     idéntica a una que ya se vio en el pasado, **trae su propio tiempo de vida**
@@ -1428,7 +1383,7 @@ def calcular_lags_anticipacion(db_path: str) -> Dict:
         el filtro no habría servido: padre tiene el 73 % de las firmas y se
         habría llevado el presupuesto entero.
 
-    Nota sobre `tbl_lag_anticipacion`: su agregado por clase ahora mezcla los
+    Nota sobre el agregado por clase (`view_lag_anticipacion`): mezcla los
     nueve bots, no solo padre, así que responde «cuánto avisa esta clase de
     evento» en vez de «cuánto avisa el padre». Es lo que el digest de Telegram
     imprime como `SISMO_M4: ~152h`.
@@ -1438,13 +1393,14 @@ def calcular_lags_anticipacion(db_path: str) -> Dict:
     from datetime import datetime as _dt, timedelta as _td
     from sentinel_omega.core.firmas.signature_engine import similitud
 
+    from sentinel_omega.infrastructure.database import lags as _lags
+
     conn = conexion_de_lote(db_path)
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS tbl_lag_anticipacion ("
-        "event_class TEXT PRIMARY KEY, lag_promedio_h REAL, lag_max_h REAL, "
-        "lag_min_h REAL, n_eventos INTEGER, "
-        "updated_at TEXT DEFAULT (datetime('now')))"
-    )
+    # Normalizado (2026-12-22): cada sondeo se guarda en `calc_lag_sondeo`
+    # bajo su corrida; el agregado por clase (y por bot) lo calcula
+    # `view_lag_anticipacion`. `tbl_lag_anticipacion` ya no recibe filas.
+    corrida_id = _lags.abrir_corrida(conn)
+    sondeos: List[tuple] = []
 
     memoria = FirmaMemoria(conn)
     consolidadas = list(memoria.consolidadas())
@@ -1500,12 +1456,12 @@ def calcular_lags_anticipacion(db_path: str) -> Dict:
     # sea un artefacto de cobertura.
     eventos_por_nodo: Dict[int, List[str]] = {}
     for _ts, _nd in conn.execute(
-            "SELECT timestamp_blk, id_nodo FROM tbl_historico_sismico_raw "
+            "SELECT timestamp_blk, id_nodo FROM mat_sismicidad_hora_nodo "
             "WHERE sismo_max_mag >= ? ORDER BY timestamp_blk",
             (MIN_MAGNITUD_APRENDER,)):
         eventos_por_nodo.setdefault(int(_nd), []).append(str(_ts))
     horas_clima = [r[0] for r in conn.execute(
-        "SELECT timestamp_blk FROM tbl_clima_espacial_raw ORDER BY timestamp_blk")]
+        "SELECT timestamp_blk FROM view_clima_espacial ORDER BY timestamp_blk")]
     _rng_calma = _random.Random(LAG_SEMILLA_CALMA)
 
     def _t0_calma(id_nodo: int) -> Optional["_dt"]:
@@ -1542,7 +1498,7 @@ def calcular_lags_anticipacion(db_path: str) -> Dict:
         # Muestra de 3 eventos desde la tabla hija (no cargamos el array entero).
         eventos = [
             r[0] for r in conn.execute(
-                "SELECT evento_ref FROM tbl_firma_eventos "
+                "SELECT evento_ref FROM view_firma_eventos "
                 "WHERE firma_id = ? ORDER BY orden LIMIT 3",
                 (firma["firma_id"],),
             )
@@ -1570,6 +1526,7 @@ def calcular_lags_anticipacion(db_path: str) -> Dict:
             lag_detectado = _lag_detectado(conn, firma["features"], t0, id_nodo, firma)
             if lag_detectado is not None:
                 lags_firma.append(lag_detectado)
+                sondeos.append((firma["firma_id"], "evento", id_nodo, lag_detectado))
 
         # El NULO: la misma firma sondeada en ventanas de calma de sus propios
         # nodos. Si no empareja en ninguna, el lag del evento es tiempo de
@@ -1583,6 +1540,7 @@ def calcular_lags_anticipacion(db_path: str) -> Dict:
             l_cal = _lag_detectado(conn, firma["features"], t_cal, id_nodo, firma)
             if l_cal is not None:
                 lags_calma.append(l_cal)
+                sondeos.append((firma["firma_id"], "calma", id_nodo, l_cal))
 
         # El agregado por clase solo admite firmas ESPECÍFICAS: si entraran las
         # que también emparejan en calma, el promedio de clase ---que es el
@@ -1618,14 +1576,10 @@ def calcular_lags_anticipacion(db_path: str) -> Dict:
                  len(lags_calma), firma["firma_id"]))
 
     resultado = {}
+    _lags.guardar_sondeos(conn, corrida_id, sondeos)
+    _lags.cerrar_corrida(conn, corrida_id, sum(evaluados.values()), len(sondeos))
     for clase, lags in lags_por_clase.items():
         prom = sum(lags) / len(lags)
-        conn.execute(
-            "INSERT OR REPLACE INTO tbl_lag_anticipacion "
-            "(event_class, lag_promedio_h, lag_max_h, lag_min_h, n_eventos, "
-            " updated_at) VALUES (?, ?, ?, ?, ?, datetime('now'))",
-            (clase, prom, max(lags), min(lags), len(lags)),
-        )
         resultado[clase] = {
             "lag_promedio_dias": round(prom / 24, 1),
             "lag_max_dias": round(max(lags) / 24, 1),
@@ -1683,7 +1637,7 @@ def analizar_factores_lag(db_path: str) -> Dict:
     )
 
     rows = conn.execute(
-        "SELECT features_json, lag_promedio_h FROM TBL_FIRMAS "
+        "SELECT features_json, lag_promedio_h FROM view_firmas "
         "WHERE bot_name = 'padre' AND estado = 'consolidada' "
         "AND lag_promedio_h IS NOT NULL ORDER BY lag_promedio_h"
     ).fetchall()
@@ -1722,7 +1676,7 @@ def analizar_factores_lag(db_path: str) -> Dict:
 
     lag_stats = conn.execute(
         "SELECT MIN(lag_promedio_h), AVG(lag_promedio_h), MAX(lag_promedio_h), "
-        "COUNT(*) FROM TBL_FIRMAS WHERE bot_name='padre' "
+        "COUNT(*) FROM view_firmas WHERE bot_name='padre' "
         "AND lag_promedio_h IS NOT NULL"
     ).fetchone()
     conn.close()
@@ -1753,7 +1707,7 @@ def entrenar_reconocimiento_no_sismico(
     """Fase 1b — learn signatures from non-seismic natural events.
 
     Trains on volcanic eruptions (VEI≥3, from tbl_desgasificacion_raw) and
-    solar storm onsets (Kp≥6, from tbl_clima_espacial_raw). Both are derived
+    solar storm onsets (Kp≥6, from view_clima_espacial). Both are derived
     from existing backcast tables via derivar_eventos_no_sismicos() and stored
     in tbl_eventos_no_sismicos before the training loop runs.
 
@@ -1883,7 +1837,7 @@ def calcular_correlaciones_evento(db_path: str) -> Dict:
     )
 
     rows = conn.execute(
-        "SELECT event_class, features_json FROM TBL_FIRMAS"
+        "SELECT event_class, features_json FROM view_firmas"
     ).fetchall()
 
     # Aggregate per (event_class, feature) and globally
@@ -2089,7 +2043,7 @@ def disciplina_trasfondo(db_path: str, anio: Optional[int] = None,
     # Bloque reciente = último año con contexto en el backcast.
     if anio is None:
         maxblk = conn.execute(
-            "SELECT MAX(timestamp_blk) FROM tbl_clima_espacial_raw"
+            "SELECT MAX(timestamp_blk) FROM view_clima_espacial"
         ).fetchone()[0]
         anio = int(maxblk[:4]) if maxblk else datetime.utcnow().year - 1
 

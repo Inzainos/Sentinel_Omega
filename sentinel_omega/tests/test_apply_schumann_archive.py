@@ -39,10 +39,11 @@ def _registro():
 def _db():
     conn = sqlite3.connect(":memory:")
     asegurar_diario(conn)
-    conn.execute(
-        "INSERT INTO tbl_schumann_diario (fecha,actividad,fuente) "
-        "VALUES ('2026-10-28',NULL,'sin_dato_historico')"
-    )
+    # Normalizado (2026-12-22): el hueco es un intento registrado, no una fila
+    # de medición con NULL.
+    from sentinel_omega.infrastructure.database import schumann_diario as sd
+    sd.registrar_intento(conn, "2026-10-28", "sin_dato_historico")
+    conn.commit()
     return conn
 
 
@@ -52,7 +53,7 @@ def test_dry_run_no_cambia_el_hueco():
     assert salida["dry_run"] is True
     assert salida["escrituras_bd"] == 0
     assert conn.execute(
-        "SELECT actividad FROM tbl_schumann_diario WHERE fecha='2026-10-28'"
+        "SELECT actividad FROM view_schumann_diario WHERE fecha='2026-10-28'"
     ).fetchone()[0] is None
     conn.close()
 
@@ -67,7 +68,7 @@ def test_apply_rellena_solo_el_hueco_con_toda_la_procedencia():
     fila = conn.execute(
         "SELECT actividad,actividad_raw,frecuencia_hz,fuente,escala,calidad,"
         "fuente_timestamp,archivo_url,archivo_sha256,evidencia_sha256 "
-        "FROM tbl_schumann_diario WHERE fecha='2026-10-28'"
+        "FROM view_schumann_diario WHERE fecha='2026-10-28'"
     ).fetchone()
     assert fila == (
         2.08, 2.08, None, "archive", "wpc_tomsk_pct", "archive_image_wpc",

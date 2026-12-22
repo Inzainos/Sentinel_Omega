@@ -18,6 +18,8 @@ def _base(series, sismos, fase="viva"):
               " prediccion TEXT, ventana_h INTEGER, fase TEXT, en_vivo INTEGER, detalles_json TEXT)")
     c.execute("CREATE TABLE TBL_PESOS_BOTS (bot_name TEXT PRIMARY KEY, peso REAL)")
     c.execute("CREATE TABLE tbl_eventos_sismicos_fuente (usgs_id TEXT, time_utc TEXT, mag REAL, id_nodo INTEGER)")
+    from sentinel_omega.infrastructure.database import por_modelo as _pm
+    _pm.asegurar(c)   # vistas por modelo (2026-12-22)
     det = json.dumps({"nodos": [{"id": 7}], "ciclos": 1})
     for bot, preds in series.items():
         c.execute("INSERT INTO TBL_PESOS_BOTS VALUES (?, 1.0)", (bot,))

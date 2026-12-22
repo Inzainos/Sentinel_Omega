@@ -70,7 +70,6 @@ def _db_valida(path: Path, banda="0.1-0.8nm"):
             magnitude REAL, depth_km REAL, source TEXT, created_at TEXT);
         CREATE TABLE tbl_locf_cache (source_key TEXT, updated_at REAL,
             payload_json TEXT);
-        CREATE TABLE tbl_psique_financiera (timestamp_blk TEXT, fetch_flags TEXT);
         CREATE TABLE TBL_JUEZ_AUDITORIA (id INTEGER PRIMARY KEY,
             bot_name TEXT, fase TEXT, en_vivo INTEGER);
         """
@@ -88,10 +87,13 @@ def _db_valida(path: Path, banda="0.1-0.8nm"):
         "INSERT INTO tbl_locf_cache VALUES ('beta2', ?, ?)",
         (ahora, json.dumps({"pressure_gradient": {"mean_pressure": 1012.0}})),
     )
-    conn.execute(
-        "INSERT INTO tbl_psique_financiera VALUES (?, ?)",
-        (hora, json.dumps({"btc": True})),
-    )
+    # Psique normalizada (2026-12-22): el BTC medido va a su tabla; la vista
+    # arma fetch_flags con lo que cada API tiene.
+    from sentinel_omega.infrastructure.database import finanzas
+    finanzas.asegurar(conn)
+    from sentinel_omega.infrastructure.database import clima_espacial
+    clima_espacial.asegurar(conn)   # la hora de clima → legado + vista
+    finanzas.guardar_vivo(conn, hora, btc_precio_usd=90000.0)
     for bot in ("alfa1", "alfa2", "beta1", "beta2", "delta", "omega", "loki", "padre"):
         conn.execute(
             "INSERT INTO TBL_JUEZ_AUDITORIA (bot_name, fase, en_vivo) VALUES (?, 'viva', 1)",

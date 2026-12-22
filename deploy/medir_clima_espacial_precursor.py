@@ -28,7 +28,7 @@ SEMILLA = 53
 QUINCENA_D = 15
 N_BINS = 24
 
-TABLA_CLIMA = "tbl_clima_espacial_raw"
+TABLA_CLIMA = "view_clima_espacial"
 TABLA_SISMOS = "tbl_eventos_sismicos_fuente"
 
 

@@ -115,6 +115,40 @@ def fila_de_feature(feature):
     }
 
 
+def fila_de_csv(fila):
+    """Una fila del catálogo desde una fila del CSV de FDSN (el del backcast),
+    o None si falta id, coordenada, magnitud o tiempo. Lo que el CSV no trae
+    (tsunami, alert, mmi, cdi, felt, sig) queda NULL: no se inventa."""
+    def _de(clave):
+        valor = fila.get(clave) if hasattr(fila, "get") else None
+        if valor is None or (isinstance(valor, float) and math.isnan(valor)):
+            return None
+        return valor
+
+    usgs_id = _texto(_de("id"))
+    lat, lon, mag = _numero(_de("latitude")), _numero(_de("longitude")), _numero(_de("mag"))
+    cuando = _de("time")
+    if not usgs_id or lat is None or lon is None or mag is None or cuando is None:
+        return None
+    if isinstance(cuando, str):
+        cuando = datetime.fromisoformat(cuando.replace("Z", "+00:00"))
+    if getattr(cuando, "tzinfo", None) is not None:
+        cuando = cuando.astimezone(timezone.utc).replace(tzinfo=None)
+    depth_km = _numero(_de("depth"))
+    return {
+        "usgs_id": usgs_id,
+        "time_utc": cuando.strftime("%Y-%m-%d %H:%M:%S.%f"),
+        "lat": lat, "lon": lon, "mag": mag, "depth_km": depth_km,
+        "mag_type": _texto(_de("magType")),
+        "event_type": _texto(_de("type")),
+        "place": _texto(_de("place")),
+        "status": _texto(_de("status")),
+        "tsunami": None, "alert": None, "mmi": None, "cdi": None,
+        "felt": None, "sig": None,
+        "segmento": segmento_de(depth_km),
+    }
+
+
 def _iso(momento):
     if momento.tzinfo is None:
         momento = momento.replace(tzinfo=timezone.utc)

@@ -57,11 +57,17 @@ export function PadreJuezTab() {
           <Metrica
             etiqueta="Asertividad viva (Padre)"
             valor={
-              filaPadre?.asertividad_viva_individual != null
-                ? `${(Number(filaPadre.asertividad_viva_individual) * 100).toFixed(1)}%`
+              filaPadre?.vara_asertividad != null
+                ? `${(Number(filaPadre.vara_asertividad) * 100).toFixed(1)}%`
                 : "—"
             }
-            contexto={filaPadre?.n != null ? `n=${Number(filaPadre.n).toLocaleString("es-MX")}` : undefined}
+            contexto={
+              filaPadre?.vara_ventanas != null
+                ? `${Number(filaPadre.vara_ventanas).toLocaleString("es-MX")} ventanas · bot mudo ${
+                    filaPadre.vara_asertividad_muda != null ? `${(Number(filaPadre.vara_asertividad_muda) * 100).toFixed(1)}%` : "sin dato"
+                  } · ganancia ${filaPadre.vara_ganancia != null ? `${Number(filaPadre.vara_ganancia).toFixed(2)}×` : "indefinida"}`
+                : undefined
+            }
           />
           <Metrica
             etiqueta="Firmas del Padre"
@@ -96,21 +102,22 @@ export function PadreJuezTab() {
             { clave: "peso", etiqueta: "Marcador", num: true, render: (r) => <Cifra valor={r.peso} digits={3} /> },
             { clave: "peso_voto", etiqueta: "Voto", num: true, render: (r) => <Cifra valor={r.peso_voto} digits={3} /> },
             {
-              clave: "asertividad_viva_individual",
+              clave: "vara_asertividad",
               etiqueta: "Asert. viva",
               num: true,
               render: (r) => (
-                <Cifra
-                  valor={
-                    r.asertividad_viva_individual != null
-                      ? Number(r.asertividad_viva_individual) * 100
-                      : null
-                  }
-                  digits={1}
-                  unidad="%"
-                />
+                <Cifra valor={r.vara_asertividad != null ? Number(r.vara_asertividad) * 100 : null} digits={1} unidad="%" />
               ),
             },
+            {
+              clave: "vara_asertividad_muda",
+              etiqueta: "Bot mudo",
+              num: true,
+              render: (r) => (
+                <Cifra valor={r.vara_asertividad_muda != null ? Number(r.vara_asertividad_muda) * 100 : null} digits={1} unidad="%" />
+              ),
+            },
+            { clave: "vara_ganancia", etiqueta: "Ganancia", num: true, render: (r) => <Cifra valor={r.vara_ganancia} digits={2} /> },
             { clave: "aciertos", etiqueta: "Aciertos", num: true, render: (r) => Number(r.aciertos ?? 0).toLocaleString("es-MX") },
             { clave: "fallos", etiqueta: "Fallos", num: true, render: (r) => Number(r.fallos ?? 0).toLocaleString("es-MX") },
             { clave: "updated_at", etiqueta: "Actualizado", render: (r) => String(r.updated_at ?? "—").slice(0, 16) },

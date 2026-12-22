@@ -175,7 +175,7 @@ def main():
     print(f"Schumann: {rango[2]:,} intervalos, {rango[0][:10]} -> {rango[1][:10]}")
 
     ev = c.execute(
-        "SELECT timestamp_blk, id_nodo FROM tbl_historico_sismico_raw "
+        "SELECT timestamp_blk, id_nodo FROM mat_sismicidad_hora_nodo "
         "WHERE sismo_max_mag >= 4.5 AND timestamp_blk >= ? AND timestamp_blk <= ? "
         "ORDER BY timestamp_blk", (rango[0][:16], rango[1][:16])).fetchall()
     print(f"eventos M4.5+ dentro del periodo: {len(ev):,}")
@@ -187,7 +187,7 @@ def main():
     for ts, nd in ev:
         por_nodo.setdefault(int(nd), []).append(str(ts))
     horas = [r[0] for r in c.execute(
-        "SELECT timestamp_blk FROM tbl_clima_espacial_raw WHERE "
+        "SELECT timestamp_blk FROM view_clima_espacial WHERE "
         "timestamp_blk >= ? AND timestamp_blk <= ? ORDER BY timestamp_blk",
         (rango[0][:16], rango[1][:16]))]
     reales = sorted(por_nodo)

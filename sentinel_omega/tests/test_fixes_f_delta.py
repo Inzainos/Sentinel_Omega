@@ -4,7 +4,7 @@ Orden de Elán vía Coordinador (2026-11-13 ~20:57): Programación va primero
 con la cola de fixes del diagnóstico del Vigía
 (`DIAGNOSTICO_DEFECTO_DELTA_2026-11-13.md`).
 
-F-DELTA-1: `_persist_delta` escribe `tbl_psique_financiera` — una fila por
+F-DELTA-1: `_persist_delta` escribe la psique (normalizada el 2026-12-22: tablas por API, leída por `view_psique_financiera`) — una fila por
     bloque-hora UTC (mismo `ts` que `tbl_delta_cross`), solo valores
     medidos, NULL donde la fuente falló este ciclo. La fila psique es
     independiente del junk-skip de delta_cross.
@@ -62,6 +62,9 @@ def _resultado_delta(**cambios):
         "fear_greed": 20.0,
         "vix": 18.5,
         "yield_spread": 0.96,
+        # Tasas crudas de Yahoo (2026-12-22): se guardan ellas, no la resta.
+        "tnx_10y": 4.46,
+        "irx_3m": 3.50,
         "btc_dominance": 0.60,
         "btc_precio_usd": 99000.0,
         "btc_vol_24h": 3.03,
@@ -113,7 +116,7 @@ def test_persist_delta_escribe_psique_con_valores_medidos(db_falsa):
     filas = conn.execute(
         "SELECT timestamp_blk, btc_precio_usd, volatilidad_24h, vix,"
         " fear_greed, yield_spread, btc_dominance, fetch_flags"
-        " FROM tbl_psique_financiera"
+        " FROM view_psique_financiera"
     ).fetchall()
     assert len(filas) == 1
     ts, precio, vol, vix, fgi, spread, dom, flags = filas[0]
@@ -122,7 +125,7 @@ def test_persist_delta_escribe_psique_con_valores_medidos(db_falsa):
     assert vol == 3.03
     assert vix == 18.5
     assert fgi == 20.0
-    assert spread == 0.96
+    assert spread == pytest.approx(0.96)   # la vista calcula ^TNX − ^IRX
     assert dom == 0.60
     assert json.loads(flags) == {
         "btc": True, "btc_dominance": True, "fear_greed": True,
@@ -144,15 +147,15 @@ def test_persist_delta_psique_null_donde_falta_la_fuente(db_falsa):
     res = _resultado_delta(
         sources_ok=["fgi"],
         fetch_failures=["vix", "yield_spread", "btc_dominance"],
-        vix=None, yield_spread=None, btc_dominance=None,
-        btc_precio_usd=None, btc_vol_24h=None,
+        vix=None, yield_spread=None, tnx_10y=None, irx_3m=None,
+        btc_dominance=None, btc_precio_usd=None, btc_vol_24h=None,
     )
     GeodynamicPipeline()._persist_delta(res)
     conn = sqlite3.connect(db_falsa)
     fila = conn.execute(
         "SELECT btc_precio_usd, volatilidad_24h, vix, fear_greed,"
         " yield_spread, btc_dominance, fetch_flags"
-        " FROM tbl_psique_financiera"
+        " FROM view_psique_financiera"
     ).fetchone()
     assert fila is not None
     assert fila[0] is None and fila[1] is None and fila[2] is None
@@ -170,13 +173,13 @@ def test_persist_delta_sin_nada_medido_no_escribe_fila(db_falsa):
         sources_ok=[],
         fetch_failures=["fgi", "vix", "yield_spread", "btc_dominance"],
         fear_greed=None, vix=None, yield_spread=None, btc_dominance=None,
-        btc_precio_usd=None, btc_vol_24h=None,
+        tnx_10y=None, irx_3m=None, btc_precio_usd=None, btc_vol_24h=None,
         delta_data_completeness=0.0,
         cross_coupling=None, geo_coupling=None, schumann_coupling=None,
     )
     GeodynamicPipeline()._persist_delta(res)
     conn = sqlite3.connect(db_falsa)
-    assert conn.execute("SELECT COUNT(*) FROM tbl_psique_financiera").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM view_psique_financiera").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM tbl_delta_cross").fetchone()[0] == 0
     conn.close()
 
@@ -192,7 +195,7 @@ def test_persist_delta_psique_aunque_delta_cross_sea_basura(db_falsa):
     conn = sqlite3.connect(db_falsa)
     assert conn.execute("SELECT COUNT(*) FROM tbl_delta_cross").fetchone()[0] == 0
     fila = conn.execute(
-        "SELECT fear_greed, vix FROM tbl_psique_financiera"
+        "SELECT fear_greed, vix FROM view_psique_financiera"
     ).fetchone()
     assert fila == (20.0, 18.5)
     conn.close()
@@ -204,9 +207,9 @@ def test_persist_delta_segundo_ciclo_misma_hora_reemplaza(db_falsa):
     pipe._persist_delta(_resultado_delta(fear_greed=28.0))
     conn = sqlite3.connect(db_falsa)
     filas = conn.execute(
-        "SELECT fear_greed FROM tbl_psique_financiera"
+        "SELECT fear_greed FROM view_psique_financiera"
     ).fetchall()
-    assert len(filas) == 1  # INSERT OR REPLACE: una fila por bloque-hora
+    assert len(filas) == 1  # una fila por bloque-hora: la hora se reescribe
     assert filas[0][0] == 28.0
     conn.close()
 
@@ -227,7 +230,7 @@ def test_fetch_delta_data_anade_precio_y_vol24h(monkeypatch):
         dp, "fetch_yahoo_quote",
         lambda *a, **k: pd.DataFrame({"close": [100.0, 110.0, 99.0]}),
     )
-    monkeypatch.setattr(dp, "fetch_yield_spread", lambda: None)
+    monkeypatch.setattr(dp, "fetch_tasas_yahoo", lambda: None)
     monkeypatch.setattr(dp, "fetch_sector_etfs", lambda *a, **k: {})
     monkeypatch.setattr(
         "sentinel_omega.core.delta_enriched.fetchers.fetch_all",

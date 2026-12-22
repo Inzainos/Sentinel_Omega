@@ -26,7 +26,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
-from sentinel_omega.core.sismicidad import filtro_validos
 from sentinel_omega.infrastructure.messaging import lenguaje_claro as claro
 
 logger = logging.getLogger(__name__)
@@ -228,10 +227,8 @@ def sismos_llegados(conn: sqlite3.Connection, desde: float, hasta: float,
     tarde y por hora de origen se perderían). Sin repetir el de otra red."""
     filas = conn.execute(
         "SELECT event_id, timestamp, lat, lon, depth_km, magnitude, region "
-        "FROM TBL_HISTORICO_SISMICO WHERE magnitude >= ? AND timestamp >= ? "
-        "AND created_at > ? AND created_at <= ? "
-        f"AND {filtro_validos(conn, tabla='TBL_HISTORICO_SISMICO')} "
-        "ORDER BY magnitude DESC",
+        "FROM v_out_sismos_vivos WHERE magnitude >= ? AND timestamp >= ? "
+        "AND created_at > ? AND created_at <= ? ORDER BY magnitude DESC",
         (mag, desde - 86400.0, _utc(desde), _utc(hasta))).fetchall()
     out: List[Dict[str, Any]] = []
     for f in filas:

@@ -150,9 +150,11 @@ def guardar_sombra(conn: sqlite3.Connection, ts: Optional[float] = None) -> int:
     if not medidos:
         logger.warning("Castigo en sombra: no hay veredictos vivos que medir")
         return 0
-    vivos = dict(conn.execute("SELECT LOWER(bot_name), peso FROM TBL_PESOS_BOTS"))
+    vivos = dict(conn.execute("SELECT LOWER(bot_name), peso FROM view_pesos_bots"))
     ahora = float(ts if ts is not None else time.time())
     conn.execute(SQL_TABLA)
+    from sentinel_omega.infrastructure.database import por_modelo as _pm
+    _pm.asegurar(conn)   # vistas por modelo (2026-12-22)
     conn.executemany(
         "INSERT OR REPLACE INTO tbl_peso_sombra VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         [(ahora, b, m["peso"], vivos.get(b), m["rondas"], m["alarma"], m["eventos"],

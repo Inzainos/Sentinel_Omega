@@ -230,6 +230,8 @@ def test_is_unprecedented_db_cimatica_and_firmas():
         "firma_id INTEGER PRIMARY KEY, bot_name TEXT, event_class TEXT, "
         "estado TEXT, recurrencia INTEGER)"
     )
+    from sentinel_omega.infrastructure.database import por_modelo as _pm
+    _pm.asegurar(conn)   # vistas por modelo (2026-12-22)
     conn.execute("INSERT INTO tbl_cimatica_patrones VALUES (1, 'aaa', 1)")
     conn.execute("INSERT INTO tbl_cimatica_patrones VALUES (2, 'bbb', 9)")
     conn.execute("INSERT INTO TBL_FIRMAS VALUES (10, 'alfa1', 'SISMO_M5', 'nueva', 1)")

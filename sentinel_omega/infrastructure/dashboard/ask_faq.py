@@ -62,7 +62,7 @@ GLOSSARY: List[Tuple[Tuple[str, ...], str]] = [
      "esas curvas. Omega guarda memoria de correlaciones (luna, Schumann, mercado)."),
     (("lag", "anticipacion"),
      "Los lags dicen, en horas, cuanto ANTES se vio un patron respecto de un evento "
-     "etiquetado. Salen de tbl_lag_anticipacion y tbl_factores_lag. Son estadistica "
+     "etiquetado. Salen de view_lag_anticipacion y tbl_factores_lag. Son estadistica "
      "historica, no un reloj de cuenta regresiva."),
     (("correlacion", "fuerza", "patron"),
      "tbl_correlaciones_padre y _omega cuentan cuantas veces un patron de senales "

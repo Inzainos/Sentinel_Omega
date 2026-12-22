@@ -151,7 +151,7 @@ def huella_firmas(db: Path, bots: list[str]) -> dict:
     n = 0
     por_bot: dict[str, int] = {}
     cur = con.execute(
-        f"SELECT {orden} FROM TBL_FIRMAS WHERE bot_name IN ({marcas}) "
+        f"SELECT {orden} FROM view_firmas WHERE bot_name IN ({marcas}) "
         f"ORDER BY {orden}", bots)
     idx_bot = cols.index("bot_name")
     for fila in cur:

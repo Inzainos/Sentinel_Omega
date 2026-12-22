@@ -4,7 +4,7 @@ Medido el 2026-09-25 revisando la tubería entera:
 
     TBL_HISTORICO_SISMICO        (vivo, USGS)                último: hoy
     tbl_eventos_sismicos_fuente  (fuente de topología)       último: 15-sep
-    tbl_historico_sismico_raw    (bloques hora × nodo)       último:  3-sep
+    tbl_historico_sismico_raw   (bloques hora × nodo)       último:  3-sep
     tbl_firma_eventos            (de donde salen las firmas) último:  3-sep
 
 Los sismos seguían llegando y ninguno posterior al 3 de septiembre entraba en la
@@ -67,7 +67,7 @@ def test_y_su_bloque_por_hora_queda_refrescado(db):
     _vivo(conn, "b", TS + 60, mag=6.1)      # misma hora, mismo nodo
     promover_eventos_vivos(ruta)
     fila = conn.execute(
-        "SELECT timestamp_blk, sismo_count, sismo_max_mag FROM tbl_historico_sismico_raw"
+        "SELECT timestamp_blk, sismo_count, sismo_max_mag FROM mat_sismicidad_hora_nodo"
     ).fetchone()
     assert fila[1] == 2 and fila[2] == pytest.approx(6.1)
     assert fila[0].endswith(":00"), "los bloques son por hora"
@@ -85,12 +85,15 @@ def test_nunca_borra_el_historico(db):
     # La reconstrucción de la cascada hace DELETE de toda la tabla. Esto es
     # incremental: 22 días de bloques viejos no se pueden perder por añadir uno.
     ruta, conn = db
-    conn.execute("INSERT INTO tbl_historico_sismico_raw VALUES ('2026-09-03 21:00', 7, 3, 4.9)")
+    from sentinel_omega.core import sismicidad
+    sismicidad.asegurar_tabla(conn)
+    conn.execute("INSERT INTO mat_sismicidad_hora_nodo (timestamp_blk, id_nodo, sismo_count, "
+                 "chicos_count, sismo_max_mag) VALUES ('2026-09-03 21:00', 7, 3, 0, 4.9)")
     conn.commit()
     _vivo(conn, "a", TS)
     promover_eventos_vivos(ruta)
     viejo = conn.execute(
-        "SELECT sismo_count FROM tbl_historico_sismico_raw WHERE timestamp_blk='2026-09-03 21:00'"
+        "SELECT sismo_count FROM mat_sismicidad_hora_nodo WHERE timestamp_blk='2026-09-03 21:00'"
     ).fetchone()
     assert viejo is not None and viejo[0] == 3
 
@@ -136,4 +139,6 @@ def test_en_seco_informa_los_bloques_que_refrescaria(db):
     stats = promover_eventos_vivos(ruta, dry_run=True)
     assert stats["eventos_nuevos"] == 2
     assert stats["bloques_refrescados"] == 2
-    assert conn.execute("SELECT COUNT(*) FROM tbl_historico_sismico_raw").fetchone()[0] == 0
+    # En seco no se escribe nada: ni la materializada se crea (2026-12-22).
+    assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='mat_sismicidad_hora_nodo'"
+                        ).fetchone() is None

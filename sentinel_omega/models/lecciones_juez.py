@@ -32,7 +32,7 @@ def _ventanas_vivas(conn: sqlite3.Connection, bots):
     from sentinel_omega.models import train_onnx_from_db as T
 
     por_nodo = T._eventos_por_nodo(conn, T.piso_de_etiqueta())
-    fin = conn.execute("SELECT MAX(timestamp_blk) FROM tbl_historico_sismico_raw").fetchone()[0]
+    fin = conn.execute("SELECT MAX(timestamp_blk) FROM mat_sismicidad_hora_nodo").fetchone()[0]
     if not fin:
         return
     # Una ronda cuyo plazo no ha vencido todavía no tiene desenlace.

@@ -81,6 +81,8 @@ def _seg(x: dt.datetime) -> float:
 def asegurar_tablas(conn: sqlite3.Connection) -> None:
     for s in DDL:
         conn.execute(s)
+    from sentinel_omega.infrastructure.database import por_modelo as _pm
+    _pm.asegurar(conn)   # vistas por modelo (2026-12-22)
 
 
 def claves() -> List[str]:
@@ -103,7 +105,7 @@ class Sismicidad:
     def __init__(self, conn: sqlite3.Connection, desde: Optional[str] = None) -> None:
         por = collections.defaultdict(list)
         for s, n, m in conn.execute(
-                "SELECT timestamp_blk, id_nodo, sismo_max_mag FROM tbl_historico_sismico_raw "
+                "SELECT timestamp_blk, id_nodo, sismo_max_mag FROM mat_sismicidad_hora_nodo "
                 "WHERE sismo_max_mag >= ? AND timestamp_blk >= ? ORDER BY timestamp_blk, id_nodo",
                 (MAG_MIN, desde or "")):
             por[int(n)].append((_seg(_t(s)), float(m)))
@@ -309,9 +311,9 @@ def leer_ahora(conn, cuando: Optional[dt.datetime] = None) -> List[Dict]:
     cuando = (cuando or dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)).replace(
         minute=0, second=0, microsecond=0)
     asegurar_tablas(conn)
-    ya = conn.execute("SELECT bot, id_nodo, puntaje, umbral FROM tbl_bandas_lugar_lectura "
+    ya = conn.execute("SELECT bot, id_nodo, puntaje, umbral FROM view_bandas_lugar_lectura "
                       "WHERE ts_hora = ? AND avisa = 1", (cuando.strftime(_F),)).fetchall()
-    if ya or conn.execute("SELECT 1 FROM tbl_bandas_lugar_lectura WHERE ts_hora = ? LIMIT 1",
+    if ya or conn.execute("SELECT 1 FROM view_bandas_lugar_lectura WHERE ts_hora = ? LIMIT 1",
                           (cuando.strftime(_F),)).fetchone():
         return _ordenar(ya)
     _, bandas, voces = memoria

@@ -287,7 +287,7 @@ def construir_biblioteca(
 
     eventos = conn.execute(
         "SELECT timestamp_blk, id_nodo, sismo_max_mag "
-        "FROM tbl_historico_sismico_raw WHERE sismo_max_mag >= ? "
+        "FROM mat_sismicidad_hora_nodo WHERE sismo_max_mag >= ? "
         "ORDER BY timestamp_blk",
         (MIN_MAGNITUD_OBSERVAR,),
     ).fetchall()
@@ -420,7 +420,7 @@ def _scan_biblioteca(conn: sqlite3.Connection, clave_figura: str) -> List[Dict[s
     # fila que sale primero. Las 20 mejores del mínimo de los bots para
     # arriba y la mejor de abajo: sin esto, 20 vísperas de sismos chicos
     # tapaban a las que importan.
-    from sentinel_omega.infrastructure.pipeline.entrenamiento import es_prioridad
+    from sentinel_omega.core.clases_evento import es_prioridad
     prio_heap: List[Tuple[float, int, int, Dict[str, Any]]] = []
     chico_heap: List[Tuple[float, int, int, Dict[str, Any]]] = []
     # Acceso POSICIONAL: el SELECT lo controla este módulo, y la conexión
@@ -490,7 +490,7 @@ def cimatica_evidencia(
         return {"presente": True, "match_exacto": False, "mejor_sim": 0.0,
                 "top": [], "calibracion": CALIBRACION_EVIDENCIA,
                 "resumen": "sin clave de telemetría"}
-    from sentinel_omega.infrastructure.pipeline.entrenamiento import es_prioridad
+    from sentinel_omega.core.clases_evento import es_prioridad
     todos = _scan_biblioteca(conn, clave)
     # Lo de abajo del mínimo de los bots se identifica, pero no es la víspera
     # que se reporta (el Capitán, 2026-12-17).

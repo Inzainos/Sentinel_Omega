@@ -208,7 +208,7 @@ def _bloque_sesgo_bot(conn, bot_name: str, lines: list) -> dict:
         campos += ", n_calma, falsa_alarma, ganancia"
     sesgo = _safe_query(
         conn,
-        f"SELECT {campos} FROM tbl_sesgo_aprendizaje WHERE bot = ?",
+        f"SELECT {campos} FROM view_sesgo_aprendizaje WHERE bot = ?",
         (bot_name,)
     )
     if not sesgo:
@@ -280,8 +280,8 @@ def reporte_general(db_path: str) -> Dict:
     table_counts = {}
     for tbl in [
         "TBL_FIRMAS", "TBL_CICLOS", "TBL_DETECCIONES", "TBL_JUEZ_AUDITORIA",
-        "TBL_PESOS_BOTS", "tbl_historico_sismico_raw", "tbl_correlaciones_padre",
-        "tbl_correlaciones_omega", "tbl_lag_anticipacion", "tbl_sesgo_aprendizaje",
+        "TBL_PESOS_BOTS", "mat_sismicidad_hora_nodo", "tbl_correlaciones_padre",
+        "tbl_correlaciones_omega", "view_lag_anticipacion", "tbl_sesgo_aprendizaje",
     ]:
         row = _safe_query(conn, f"SELECT COUNT(*) FROM {tbl}")
         table_counts[tbl] = row[0][0] if row else "N/A"
@@ -295,7 +295,7 @@ def reporte_general(db_path: str) -> Dict:
     firma_rows = _safe_query(
         conn,
         "SELECT bot_name, estado, COUNT(*) as n "
-        "FROM TBL_FIRMAS GROUP BY bot_name, estado ORDER BY bot_name, estado"
+        "FROM view_firmas GROUP BY bot_name, estado ORDER BY bot_name, estado"
     )
     # ── La lista fija se quedo sin `loki` (hallado 2026-10-08) ──────────────
     #
@@ -351,7 +351,7 @@ def reporte_general(db_path: str) -> Dict:
     if "exigible" in _columnas(conn, "TBL_FIRMAS"):
         fila = _safe_query(
             conn,
-            "SELECT COUNT(*) FROM TBL_FIRMAS WHERE estado='consolidada' "
+            "SELECT COUNT(*) FROM view_firmas WHERE estado='consolidada' "
             "AND COALESCE(exigible,1)=1")
         n_exig = int(fila[0][0]) if fila else None
     if n_exig is None:
@@ -370,7 +370,7 @@ def reporte_general(db_path: str) -> Dict:
 
     # ── 3. Pesos Disciplinarios ──────────────────────────────────────────────
     lines.append(_section("3. Pesos — el MARCADOR y el VOTO"))
-    pesos_rows = _safe_query(conn, "SELECT bot_name, peso FROM TBL_PESOS_BOTS ORDER BY peso DESC")
+    pesos_rows = _safe_query(conn, "SELECT bot_name, peso FROM view_pesos_bots ORDER BY peso DESC")
     if not pesos_rows:
         lines.append("  Sin pesos en TBL_PESOS_BOTS aún.")
     else:
@@ -459,7 +459,7 @@ def reporte_general(db_path: str) -> Dict:
     if _hay_g:
         _campos += ", falsa_alarma, ganancia"
     sesgo_rows = _safe_query(
-        conn, f"SELECT {_campos} FROM tbl_sesgo_aprendizaje "
+        conn, f"SELECT {_campos} FROM view_sesgo_aprendizaje "
               f"ORDER BY {'ganancia' if _hay_g else 'sesgo'} DESC"
     )
     if not sesgo_rows:
@@ -516,7 +516,7 @@ def reporte_general(db_path: str) -> Dict:
     lines.append(_section("6. Lags de Anticipación por Clase de Evento"))
     lag_rows = _safe_query(
         conn, "SELECT event_class, lag_promedio_h, lag_max_h, lag_min_h, n_eventos "
-              "FROM tbl_lag_anticipacion ORDER BY lag_promedio_h DESC"
+              "FROM view_lag_anticipacion ORDER BY lag_promedio_h DESC"
     )
     if not lag_rows:
         lines.append("  Sin lags calculados.")
@@ -590,7 +590,7 @@ def reporte_general(db_path: str) -> Dict:
 
     # ── 9. Resumen Ejecutivo ──────────────────────────────────────────────────
     lines.append(_section("9. Resumen Ejecutivo"))
-    n_ev = (_safe_query(conn, "SELECT COUNT(*) FROM tbl_historico_sismico_raw WHERE sismo_max_mag >= 4.5") or [(0,)])[0][0]
+    n_ev = (_safe_query(conn, "SELECT COUNT(*) FROM mat_sismicidad_hora_nodo WHERE sismo_max_mag >= 4.5") or [(0,)])[0][0]
     lines.append(f"  ▸ Eventos M4.5+ en catálogo:   {n_ev}")
     lines.append(f"  ▸ Total firmas registradas:    {n_total}")
     lines.append(f"  ▸ Firmas consolidadas:         {n_cons}  ({n_cons/max(1,n_total)*100:.1f}%)")
@@ -667,7 +667,7 @@ def reporte_padre(db_path: str) -> Dict:
     lines.append(_section("P1. Firmas del Padre — Inventario"))
     padre_firmas = _safe_query(
         conn,
-        "SELECT event_class, estado, COUNT(*) as n FROM TBL_FIRMAS "
+        "SELECT event_class, estado, COUNT(*) as n FROM view_firmas "
         "WHERE bot_name = 'padre' GROUP BY event_class, estado ORDER BY event_class, estado"
     )
     pivot2: Dict[str, Dict] = {}
@@ -726,7 +726,7 @@ def reporte_padre(db_path: str) -> Dict:
     top_firmas = _safe_query(
         conn,
         "SELECT firma_id, event_class, recurrencia, lag_promedio_h, primera_vista, ultima_vista "
-        "FROM TBL_FIRMAS WHERE bot_name='padre' AND estado='consolidada' "
+        "FROM view_firmas WHERE bot_name='padre' AND estado='consolidada' "
         "ORDER BY recurrencia DESC LIMIT 15"
     )
     if not top_firmas:
@@ -744,7 +744,7 @@ def reporte_padre(db_path: str) -> Dict:
     lines.append(_section("P4. Ventana de Anticipación — Tiempo de Aviso"))
     lag_rows = _safe_query(
         conn, "SELECT event_class, lag_promedio_h, lag_max_h, lag_min_h, n_eventos "
-              "FROM tbl_lag_anticipacion ORDER BY lag_promedio_h DESC"
+              "FROM view_lag_anticipacion ORDER BY lag_promedio_h DESC"
     )
     if not lag_rows:
         lines.append("  Sin lags calculados.")
@@ -824,7 +824,7 @@ def reporte_padre(db_path: str) -> Dict:
     lines.append(_section("P9. Reincidencia y Credibilidad del Padre"))
     n_reincid = (_safe_query(conn, "SELECT COUNT(*) FROM TBL_JUEZ_AUDITORIA "
                                    "WHERE bot_name='padre' AND resultado='FALLO'") or [(0,)])[0][0]
-    pesos_padre = _safe_query(conn, "SELECT peso FROM TBL_PESOS_BOTS WHERE bot_name='padre'")
+    pesos_padre = _safe_query(conn, "SELECT peso FROM view_pesos_bots WHERE bot_name='padre'")
     peso_padre = pesos_padre[0]["peso"] if pesos_padre else None
     lines.append(f"  Fallos históricos acumulados:  {n_reincid}")
     if peso_padre is not None:
@@ -875,7 +875,7 @@ def reporte_omega(db_path: str) -> Dict:
     lines.append(_section("O1. Firmas de Omega — Inventario"))
     omega_firmas = _safe_query(
         conn,
-        "SELECT event_class, estado, COUNT(*) as n FROM TBL_FIRMAS "
+        "SELECT event_class, estado, COUNT(*) as n FROM view_firmas "
         "WHERE bot_name = 'omega' GROUP BY event_class, estado ORDER BY event_class, estado"
     )
     pivot_o: Dict[str, Dict] = {}
@@ -901,7 +901,7 @@ def reporte_omega(db_path: str) -> Dict:
     top_o = _safe_query(
         conn,
         "SELECT firma_id, event_class, recurrencia, lag_promedio_h, primera_vista, ultima_vista "
-        "FROM TBL_FIRMAS WHERE bot_name='omega' AND estado='consolidada' "
+        "FROM view_firmas WHERE bot_name='omega' AND estado='consolidada' "
         "ORDER BY recurrencia DESC LIMIT 15"
     )
     if not top_o:
@@ -957,22 +957,17 @@ def reporte_omega(db_path: str) -> Dict:
 
     # ── O4. Ventana de Anticipación de Omega ─────────────────────────────────
     lines.append(_section("O4. Ventana de Anticipación — Solo Omega"))
+    # Solo los sondeos de omega (2026-12-22). Antes leía una tabla que nunca
+    # existió (`tbl_lag_anticipacion_omega`) y caía al promedio de TODOS los
+    # bots bajo el título «Solo Omega»: ~170 h donde omega mide 90 h.
     lag_o = _safe_query(
         conn,
         "SELECT event_class, lag_promedio_h, lag_max_h, lag_min_h, n_eventos "
-        "FROM tbl_lag_anticipacion_omega ORDER BY lag_promedio_h DESC"
+        "FROM view_lag_anticipacion_bot WHERE bot_name = 'omega' "
+        "ORDER BY lag_promedio_h DESC"
     )
     if not lag_o:
-        # Fallback: tabla general si no hay tabla omega separada
-        lag_o = _safe_query(
-            conn,
-            "SELECT event_class, AVG(lag_promedio_h) as lag_promedio_h, "
-            "MAX(lag_max_h) as lag_max_h, MIN(lag_min_h) as lag_min_h, "
-            "SUM(n_eventos) as n_eventos FROM tbl_lag_anticipacion GROUP BY event_class "
-            "ORDER BY lag_promedio_h DESC"
-        )
-    if not lag_o:
-        lines.append("  Sin lags de Omega calculados.")
+        lines.append("  Sin lags de Omega medidos.")
     else:
         lines.append("  ¿Con cuántos días avisa Omega por sí solo?\n"
                      "  Si el lag es comparable al del Padre → Omega es autosuficiente.\n")
@@ -980,9 +975,14 @@ def reporte_omega(db_path: str) -> Dict:
         for r in lag_o:
             prom_d = r["lag_promedio_h"] / 24
             bar = _bar(r["lag_promedio_h"], max_lag, 25)
+            # Extremos NULL = no medidos (los sondeos se guardan desde el
+            # 2026-12-22): se dice, no se pinta un rango inventado.
+            rango = (f"[{r['lag_min_h']/24:.1f}–{r['lag_max_h']/24:.1f}d]"
+                     if r["lag_min_h"] is not None and r["lag_max_h"] is not None
+                     else "[rango sin medir]")
             lines.append(
                 f"  {r['event_class']:<18} {bar}  "
-                f"{prom_d:.1f}d  [{r['lag_min_h']/24:.1f}–{r['lag_max_h']/24:.1f}d]  N={r['n_eventos']}"
+                f"{prom_d:.1f}d  {rango}  N={r['n_eventos']}"
             )
     data["lags_omega"] = [dict(r) for r in lag_o]
 
@@ -1007,7 +1007,7 @@ def reporte_omega(db_path: str) -> Dict:
     lines.append(_section("O7. Credibilidad y Peso de Omega"))
     n_fallos = (_safe_query(conn, "SELECT COUNT(*) FROM TBL_JUEZ_AUDITORIA "
                                   "WHERE bot_name='omega' AND resultado='FALLO'") or [(0,)])[0][0]
-    pesos_o = _safe_query(conn, "SELECT peso FROM TBL_PESOS_BOTS WHERE bot_name='omega'")
+    pesos_o = _safe_query(conn, "SELECT peso FROM view_pesos_bots WHERE bot_name='omega'")
     peso_o = pesos_o[0]["peso"] if pesos_o else None
     lines.append(f"  Fallos históricos acumulados:  {n_fallos}")
     if peso_o is not None:

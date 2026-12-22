@@ -60,6 +60,8 @@ def _db_con_muro(tmp_path, paredes, ciclo_ids, nombre="vivo.db"):
     conn.execute("CREATE TABLE TBL_CICLOS (id INTEGER, timestamp REAL)")
     for i in ciclo_ids:
         conn.execute("INSERT INTO TBL_CICLOS VALUES (?, ?)", (i, 1796499600.0))
+    from sentinel_omega.infrastructure.etl import muro   # capa ETL (2026-12-22)
+    muro.asegurar(conn)
     conn.commit()
     conn.close()
     return db

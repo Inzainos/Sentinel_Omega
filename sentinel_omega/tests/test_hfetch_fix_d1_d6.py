@@ -258,7 +258,7 @@ def test_d4_log_muestra_none_no_cero(monkeypatch, caplog):
     monkeypatch.setattr(dp, "fetch_binance_klines", lambda *a, **k: None)
     monkeypatch.setattr(dp, "fetch_vix", lambda: None)
     monkeypatch.setattr(dp, "fetch_yahoo_quote", lambda *a, **k: None)
-    monkeypatch.setattr(dp, "fetch_yield_spread", lambda: None)
+    monkeypatch.setattr(dp, "fetch_tasas_yahoo", lambda: None)
     monkeypatch.setattr(dp, "fetch_sector_etfs", lambda *a, **k: {})
     fake_enriched = SimpleNamespace(
         data_completeness=None, composite_score=None, regime_label=None,
@@ -373,9 +373,11 @@ def test_d6_bloque_anual_escribe_null_sin_volatilidad(tmp_path):
     vacio = pd.DataFrame()
     bc.ejecutar_bloque_anual(conn, 2014, vacio, vacio, vacio, df_btc)
     conn.commit()
+    # Normalizado (2026-12-22): el precio de CoinGecko va a su tabla y la
+    # vista lo da con la volatilidad NULL (CoinGecko no la trae).
     filas = conn.execute(
         "SELECT timestamp_blk, btc_precio_usd, volatilidad_24h"
-        " FROM tbl_psique_financiera ORDER BY timestamp_blk"
+        " FROM view_psique_financiera ORDER BY timestamp_blk"
     ).fetchall()
     assert len(filas) == 2
     assert filas[0][1] == pytest.approx(100.0)
@@ -504,7 +506,7 @@ def test_locf_replay_devuelve_lo_medido_sin_persistir(monkeypatch):
     monkeypatch.setattr(dp, "fetch_binance_klines", lambda *a, **k: None)
     monkeypatch.setattr(dp, "fetch_vix", lambda: None)
     monkeypatch.setattr(dp, "fetch_yahoo_quote", lambda *a, **k: None)
-    monkeypatch.setattr(dp, "fetch_yield_spread", lambda: None)
+    monkeypatch.setattr(dp, "fetch_tasas_yahoo", lambda: None)
     monkeypatch.setattr(dp, "fetch_sector_etfs", lambda *a, **k: {})
     pipe = GeodynamicPipeline()
     sembrado = _resultado_delta()

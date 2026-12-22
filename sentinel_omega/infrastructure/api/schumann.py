@@ -408,7 +408,7 @@ def fetch_schumann_resonance(
             # escribía 288 filas/día, necesitaba el anti-spam). El CORTE
             # DIARIO (2026-10-26) lo apaga a propósito: «hoy también fue
             # 2,68 %» es el DATO del día, no ruido — sin esto, los días de
-            # Schumann estable dejarían huecos en tbl_schumann_diario.
+            # Schumann estable dejarían huecos en el corte diario (view_schumann_diario).
             motivo = (
                 "imagen nueva pero el valor repite la última lectura viva "
                 f"({pct} %)"

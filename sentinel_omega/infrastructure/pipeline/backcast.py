@@ -154,6 +154,23 @@ def asegurar_columnas(conn: sqlite3.Connection) -> None:
 def _init_backcast_tables(conn: sqlite3.Connection):
     conn.executescript(BACKCAST_SCHEMA)
     asegurar_columnas(conn)
+    # Psique, clima y astronomía normalizados (2026-12-22): tablas por API +
+    # vistas con la forma de las tablas viejas. Copian la historia la primera vez.
+    from sentinel_omega.infrastructure.database import (
+        astronomia, clima_espacial, finanzas,
+    )
+    finanzas.asegurar(conn)
+    clima_espacial.asegurar(conn)
+    astronomia.asegurar(conn)
+    conn.commit()
+    # Sismos (2026-12-22): el catálogo es el hecho y la materializada por hora
+    # y nodo sale de él (ETL). El DDL del catálogo hace commit por su cuenta.
+    from sentinel_omega.core import sismicidad
+    from sentinel_omega.infrastructure.pipeline import usgs_catalogo
+    from sentinel_omega.infrastructure.pipeline.topologia_cascada import crear_tablas_fuente
+    crear_tablas_fuente(conn, dry_run=False)
+    usgs_catalogo.asegurar_columnas(conn)
+    sismicidad.asegurar_columnas(conn)
     conn.commit()
 
 
@@ -250,7 +267,7 @@ def verificar_ejecucion_previa(conn: sqlite3.Connection) -> bool:
     """Check if historical data already loaded (>250k 1H blocks = complete)."""
     try:
         cursor = conn.execute(
-            "SELECT COUNT(*) FROM tbl_clima_espacial_raw"
+            "SELECT COUNT(*) FROM view_clima_espacial"
         )
         conteo = cursor.fetchone()[0]
         if conteo >= MIN_ROWS_COMPLETE:
@@ -645,16 +662,28 @@ def run_backfill_secundario(db_path: Optional[str] = None):
 
     so2 = ingerir_desgasificacion(conn, extraer_desgasificacion_volcanica())
 
+    # Normalizado (2026-12-22): el cierre diario va a fact_fin_btc_diario;
+    # la volatilidad la calcula view_psique_financiera con los cierres. Solo
+    # se guarda (calc_fin_btc_volatilidad) la que no se puede reproducir:
+    # la del primer día, cuyo cierre previo no está en la tabla.
+    from sentinel_omega.infrastructure.database import finanzas
+    finanzas.asegurar(conn)
     df_btc = extraer_btc_yahoo()
     n_btc = 0
     for _, row in df_btc.iterrows():
-        blk = row["fecha"].strftime("%Y-%m-%d %H:%M")
-        conn.execute(
-            "INSERT OR IGNORE INTO tbl_psique_financiera "
-            "(timestamp_blk, btc_precio_usd, volatilidad_24h) VALUES (?, ?, ?)",
-            (blk, float(row["precio"]), float(row["volatilidad_24h"])),
-        )
-        n_btc += 1
+        fecha = row["fecha"].strftime("%Y-%m-%d")
+        if finanzas.guardar_diario(conn, "fact_fin_btc_diario", fecha,
+                                   cierre_usd=float(row["precio"])):
+            n_btc += 1
+        previo = conn.execute(
+            "SELECT 1 FROM fact_fin_btc_diario WHERE fecha < ? LIMIT 1", (fecha,)
+        ).fetchone()
+        if previo is None and row["volatilidad_24h"] == row["volatilidad_24h"]:
+            conn.execute(
+                f"INSERT OR IGNORE INTO {finanzas.CALC_VOL} "
+                "(timestamp_blk, volatilidad_24h, metodo) VALUES (?, ?, ?)",
+                (f"{fecha} 00:00", float(row["volatilidad_24h"]),
+                 "yahoo_cierre_diario_backcast"))
     conn.commit()
     logger.info(f"Backfill BTC: {n_btc} días insertados")
     conn.close()
@@ -722,88 +751,67 @@ def ejecutar_bloque_anual(
             master_df[col] = None
 
     cursor = conn.cursor()
+    from sentinel_omega.infrastructure.database import finanzas as _finanzas
+    _finanzas.asegurar(conn)   # tablas por API de la psique (2026-12-22)
+    from sentinel_omega.infrastructure.database import clima_espacial as _clima
+    _clima.asegurar(conn)      # clima espacial por API (2026-12-22)
+    if conn.in_transaction:      # la siembra de la dimensión abre una
+        conn.commit()            # transacción implícita; BEGIN la exige cerrada
     cursor.execute("BEGIN TRANSACTION")
 
     try:
         for _, row in master_df.iterrows():
-            cursor.execute(
-                # UPSERT que RELLENA, no `INSERT OR IGNORE`: el mismo arreglo
-                # que `layer_runners._persist_clima` (2026-10-01). Sin esto, un
-                # re-backcast sobre filas existentes --- que es justo lo que
-                # hace falta para poblar `densidad_protones` en 32 años de
-                # historia ya cargada --- se descartaría entero por tener la
-                # clave. `COALESCE` no pisa ningún valor ya medido.
-                """INSERT INTO tbl_clima_espacial_raw
-                   (timestamp_blk, bz_promedio, bz_derivada, bz_min, bz_max,
-                    viento_solar_avg, viento_solar_max, kp_max, kp_promedio,
-                    proton_flux_10mev, densidad_protones)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?)
-                   ON CONFLICT(timestamp_blk) DO UPDATE SET
-                     bz_promedio      = COALESCE(bz_promedio, excluded.bz_promedio),
-                     bz_derivada      = COALESCE(bz_derivada, excluded.bz_derivada),
-                     bz_min           = COALESCE(bz_min, excluded.bz_min),
-                     bz_max           = COALESCE(bz_max, excluded.bz_max),
-                     viento_solar_avg = COALESCE(viento_solar_avg, excluded.viento_solar_avg),
-                     viento_solar_max = COALESCE(viento_solar_max, excluded.viento_solar_max),
-                     kp_max           = COALESCE(kp_max, excluded.kp_max),
-                     kp_promedio      = COALESCE(kp_promedio, excluded.kp_promedio),
-                     proton_flux_10mev = COALESCE(proton_flux_10mev, excluded.proton_flux_10mev),
-                     densidad_protones = COALESCE(densidad_protones, excluded.densidad_protones)""",
-                (
-                    row["timestamp_blk"],
-                    _safe_float(row.get("bz_promedio")),
-                    _safe_float(row.get("bz_derivada")),
-                    _safe_float(row.get("bz_min")),
-                    _safe_float(row.get("bz_max")),
-                    _safe_float(row.get("viento_solar_avg")),
-                    _safe_float(row.get("viento_solar_max")),
-                    _safe_float(row.get("kp_max")),
-                    _safe_float(row.get("kp_promedio")),
-                    _safe_float(row.get("proton_flux_10mev")),
-                    _safe_float(row.get("densidad_protones")),
-                ),
-            )
+            # Normalizado (2026-12-22): OMNI2 va a SU tabla (fact_omni2_hora),
+            # con el mismo UPSERT que RELLENA sin pisar (arreglo 2026-10-01).
+            # La derivada de Bz es un cálculo: a calc_clima_bz_derivada.
+            _clima.guardar_omni2(conn, [(
+                row["timestamp_blk"],
+                *(_safe_float(row.get(c)) for c in _clima._SIN_DERIVADA),
+            )])
+            _d = _safe_float(row.get("bz_derivada"))
+            if _d is not None:
+                cursor.execute(
+                    f"INSERT OR IGNORE INTO {_clima.DERIVADA} "
+                    "(timestamp_blk, bz_derivada, metodo) VALUES (?, ?, "
+                    "'diferencia_hora_previa_omni2')", (row["timestamp_blk"], _d))
 
         # OJO: aquí solo se siembra el timestamp. Las columnas astronómicas
         # (fase_lunar_pct, es_sicigia, distancia_lunar_km) las rellena
         # `scripts/db_backfill_astronomia.py` — CÓRRELO DESPUÉS DE UN BACKCAST
         # o quedarán muertas y omega entrenará con fase lunar en cero (bug
         # detectado el 2026-09-20). `lod_ms` es medición del IERS: no derivable.
-        cursor.execute(
-            """INSERT OR IGNORE INTO tbl_astronomia_cinematica
-               (timestamp_blk) VALUES (?)""",
-            (master_df["timestamp_blk"].iloc[0],),
-        )
-        for _, row in master_df.iterrows():
-            cursor.execute(
-                """INSERT OR IGNORE INTO tbl_astronomia_cinematica
-                   (timestamp_blk) VALUES (?)""",
-                (row["timestamp_blk"],),
-            )
+        # Normalizado (2026-12-22): ya NO se siembran filas vacías de
+        # astronomía. La Luna se calcula por hora (calc_luna_hora) con
+        # `scripts/db_backfill_astronomia.py` sobre las horas del clima, y el
+        # LOD va por día (fact_iers_lod_diario) con `scripts/db_backfill_lod.py`.
 
         if not df_sismos.empty:
-            df_sismos = df_sismos.copy()
-            df_sismos["timestamp_blk"] = df_sismos["time"].dt.floor("1h").dt.strftime(
-                "%Y-%m-%d %H:%M"
+            # Normalizado (2026-12-22): cada sismo va al CATÁLOGO
+            # (`tbl_eventos_sismicos_fuente`, el hecho) y el conteo por hora y
+            # nodo lo materializa el ETL (`sismicidad.refrescar_bloque` →
+            # `mat_sismicidad_hora_nodo`). Antes se sumaba a mano en
+            # `tbl_historico_sismico_raw`: contaba doble si el año se repetía,
+            # contaba explosiones y voladuras, y dejaba bloques que ningún
+            # sismo del catálogo respaldaba.
+            # El catálogo y la materializada los crea `_init_backcast_tables`
+            # (aquí ya corre la transacción del año y el DDL del catálogo
+            # hace commit).
+            from sentinel_omega.core import sismicidad
+            from sentinel_omega.infrastructure.pipeline import usgs_catalogo
+            from sentinel_omega.infrastructure.pipeline.topologia_cascada import (
+                calcular_version_topologia,
             )
+            version = calcular_version_topologia()
+            bloques = set()
             for _, row in df_sismos.iterrows():
-                mag = float(row["mag"])
-                # Semántica nuevo bloque: grande (>=4.5) → sismo_count, chico (2.5-4.5) → chicos_count, <2.5 se ignora
-                if mag < 2.5:
+                fila = usgs_catalogo.fila_de_csv(row)
+                if fila is None:
                     continue
-                nodo = nodo_mas_cercano(row["latitude"], row["longitude"])
-                es_grande = 1 if mag >= 4.5 else 0
-                es_chico = 1 if 2.5 <= mag < 4.5 else 0
-                cursor.execute(
-                    """INSERT INTO tbl_historico_sismico_raw
-                       (timestamp_blk, id_nodo, sismo_count, chicos_count, sismo_max_mag)
-                       VALUES (?, ?, ?, ?, ?)
-                       ON CONFLICT(timestamp_blk, id_nodo) DO UPDATE SET
-                       sismo_count = COALESCE(sismo_count, 0) + excluded.sismo_count,
-                       chicos_count = COALESCE(chicos_count, 0) + excluded.chicos_count,
-                       sismo_max_mag = MAX(sismo_max_mag, excluded.sismo_max_mag)""",
-                    (row["timestamp_blk"], nodo["id"], es_grande, es_chico, mag),
-                )
+                nodo = int(nodo_mas_cercano(fila["lat"], fila["lon"])["id"])
+                usgs_catalogo.upsert_fila(conn, fila, nodo, version)
+                bloques.add((fila["time_utc"][:13] + ":00", nodo))
+            for blk, nodo in sorted(bloques):
+                sismicidad.refrescar_bloque(conn, blk, nodo)
 
         if year >= 2014 and not df_btc.empty:
             df_btc = df_btc.copy()
@@ -820,10 +828,11 @@ def ejecutar_bloque_anual(
                 # columna disparaba el DDL DEFAULT 0.0 y fabricaba una
                 # "volatilidad cero medida" en cada fila. Falta de dato =
                 # NULL (regla 7 del repo).
+                # Normalizado (2026-12-22): CoinGecko es otra API → su
+                # tabla. Sin volatilidad (este dataframe no la trae).
                 cursor.execute(
-                    """INSERT OR IGNORE INTO tbl_psique_financiera
-                       (timestamp_blk, btc_precio_usd, volatilidad_24h)
-                       VALUES (?, ?, NULL)""",
+                    "INSERT OR IGNORE INTO fact_fin_btc_coingecko "
+                    "(timestamp_blk, precio_usd) VALUES (?, ?)",
                     (row["timestamp_blk"], float(row["precio"])),
                 )
 

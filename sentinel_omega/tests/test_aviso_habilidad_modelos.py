@@ -184,7 +184,8 @@ def test_un_bot_aprobado_no_hereda_el_source_como_motivo(models_dir):
 
 _VIVA_DDL = """
 CREATE TABLE viva_real (
-  verdad TEXT, resultado TEXT, en_vivo INTEGER DEFAULT 1, timestamp REAL
+  bot_name TEXT DEFAULT 'padre', verdad TEXT, resultado TEXT,
+  en_vivo INTEGER DEFAULT 1, timestamp REAL
 );
 """
 
@@ -196,6 +197,9 @@ def _db_con_veredictos(tmp_path, filas, en_vivo=1):
     c.executemany(
         "INSERT INTO viva_real (verdad, resultado, en_vivo, timestamp) "
         "VALUES (?,?,?,0)", [(v, r, en_vivo) for v, r in filas])
+    # La vara se lee de la capa ETL (2026-12-22).
+    from sentinel_omega.infrastructure import etl
+    etl.asegurar(c)
     c.commit()
     c.close()
     return str(p)
@@ -277,18 +281,26 @@ def test_el_bloque_del_LAG_dice_que_son_solo_las_especificas(tmp_path, models_di
     db = tmp_path / "lag.db"
     c = sqlite3.connect(db)
     c.executescript(
-        "CREATE TABLE tbl_lag_anticipacion ("
-        "  event_class TEXT PRIMARY KEY, lag_promedio_h REAL);"
         "CREATE TABLE TBL_FIRMAS ("
-        "  firma_id INTEGER PRIMARY KEY, estado TEXT, exigible INTEGER,"
+        "  firma_id INTEGER PRIMARY KEY, bot_name TEXT, event_class TEXT,"
+        "  estado TEXT, exigible INTEGER,"
         "  lag_promedio_h REAL, lag_n INTEGER DEFAULT 0,"
         "  lag_calma_h REAL, lag_calma_n INTEGER, lag_medido_at TEXT);"
     )
-    c.execute("INSERT INTO tbl_lag_anticipacion VALUES ('SISMO_M4', 201.0)")
+    # El agregado por clase se lee en la vista (2026-12-22); sin corrida de
+    # sondeos guardada, la vista muestra la tabla vieja tal cual.
+    from sentinel_omega.infrastructure.database import lags
+    lags.asegurar(c)
+    c.execute("INSERT INTO tbl_lag_anticipacion (event_class, lag_promedio_h) "
+              "VALUES ('SISMO_M4', 201.0)")
     # dos específicas y tres que persisten: 40 % anticipan
-    filas = [(i, "consolidada", 1, 100.0, 3, None, 0, "2026-10-08") for i in range(2)]
-    filas += [(i + 2, "consolidada", 1, 100.0, 3, 180.0, 2, "2026-10-08") for i in range(3)]
-    c.executemany("INSERT INTO TBL_FIRMAS VALUES (?,?,?,?,?,?,?,?)", filas)
+    filas = [(i, "padre", "SISMO_M4", "consolidada", 1, 100.0, 3, None, 0, "2026-10-08")
+             for i in range(2)]
+    filas += [(i + 2, "padre", "SISMO_M4", "consolidada", 1, 100.0, 3, 180.0, 2, "2026-10-08")
+              for i in range(3)]
+    c.executemany("INSERT INTO TBL_FIRMAS VALUES (?,?,?,?,?,?,?,?,?,?)", filas)
+    from sentinel_omega.infrastructure.database import por_modelo as _pm
+    _pm.asegurar(c)   # vistas por modelo (2026-12-22)
     c.commit()
     c.close()
 

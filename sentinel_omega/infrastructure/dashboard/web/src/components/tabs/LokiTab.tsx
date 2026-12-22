@@ -142,11 +142,17 @@ export function LokiTab() {
           <Metrica
             etiqueta="Asertividad viva"
             valor={
-              loki?.asertividad_viva_individual != null
-                ? `${(Number(loki.asertividad_viva_individual) * 100).toFixed(1)}%`
+              loki?.vara_asertividad != null
+                ? `${(Number(loki.vara_asertividad) * 100).toFixed(1)}%`
                 : "—"
             }
-            contexto={loki?.n != null ? `n=${Number(loki.n).toLocaleString("es-MX")} veredictos` : undefined}
+            contexto={
+              loki?.vara_ventanas != null
+                ? `${Number(loki.vara_ventanas).toLocaleString("es-MX")} ventanas · bot mudo ${
+                    loki.vara_asertividad_muda != null ? `${(Number(loki.vara_asertividad_muda) * 100).toFixed(1)}%` : "sin dato"
+                  } · ganancia ${loki.vara_ganancia != null ? `${Number(loki.vara_ganancia).toFixed(2)}×` : "indefinida"}`
+                : undefined
+            }
           />
         </div>
       </Panel>

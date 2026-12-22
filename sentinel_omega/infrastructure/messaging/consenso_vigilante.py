@@ -131,7 +131,7 @@ def digest_minutes() -> int:
 # Durante una tormenta geomagnética (Kp >= 5, la definición G1 de NOAA) el
 # digesto pasa de cada 60 min a cada `TG_DIGEST_MINUTES_TORMENTA` (default 15,
 # la cadencia del oneshot de rutinas). La señal es el MAX(kp_max) de las
-# últimas 3 h de `tbl_clima_espacial_raw` — la tabla horaria que el ciclo
+# últimas 3 h de `view_clima_espacial` — la tabla horaria que el ciclo
 # vivo escribe con cada bloque, la misma contra la que se calibró el scanner
 # el mismo día (regla 8: Kp>=5 ocurre el 2,94 % de las horas en 30 años;
 # no es una compuerta que viva encendida). Sin dato en la tabla → no hay
@@ -340,7 +340,7 @@ def get_model_status(db_path: str) -> str:
             conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
             conn.row_factory = sqlite3.Row
             lags = conn.execute(
-                "SELECT event_class, lag_promedio_h FROM tbl_lag_anticipacion "
+                "SELECT event_class, lag_promedio_h FROM view_lag_anticipacion "
                 "WHERE event_class LIKE 'SISMO_M%' ORDER BY event_class"
             ).fetchall()
             if lags:
@@ -414,25 +414,22 @@ def get_vara_juez(db_path: str) -> str:
     """
     conn = None
     try:
-        from sentinel_omega.core.precursor.baseline import evaluar_veredictos
+        from sentinel_omega.infrastructure.etl.vara import resultado
 
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
-        # `COALESCE(en_vivo,1)=1`: la vista `viva_real` NO filtra `en_vivo` y
-        # arrastra los veredictos duplicados del 27-sep (trampa 3 del tablero).
-        filas = conn.execute(
-            "SELECT verdad, resultado FROM viva_real "
-            "WHERE resultado != 'PENDIENTE' AND COALESCE(en_vivo, 1) = 1"
-        ).fetchall()
-        if not filas:
+        # Capa ETL (2026-12-22): la misma fila que el API, el Dash y la
+        # MiniApp. Antes esta consulta no excluía las verdades vacías, que la
+        # regla cuenta como «hubo evento».
+        m = resultado(conn)
+        if m is None:
             return (
                 "⚖️ <b>Vara del Juez:</b> <code>sin veredictos cerrados</code> — "
                 "aún no hay con qué medir si las alarmas aportan."
             )
-        m = evaluar_veredictos([(v or "", r or "") for v, r in filas])
-        if m is None or m.ganancia is None:
+        if m.ganancia is None:
             return (
                 "⚖️ <b>Vara del Juez:</b> "
-                f"{len(filas)} ventanas, <code>ganancia indefinida</code> — "
+                f"{m.ventanas} ventanas, <code>ganancia indefinida</code> — "
                 "sin alarmas o sin eventos en el tramo."
             )
         icono = "✅" if m.ganancia > 1.5 else "⚠️" if m.ganancia > 1.0 else "🔴"
@@ -761,7 +758,7 @@ class ConsensoVigilante:
     def _tormenta_activa(self) -> Optional[Dict[str, Any]]:
         """¿Hay tormenta geomagnética AHORA? Kp>=5 en las últimas 3 h.
 
-        Lee `MAX(kp_max)` de `tbl_clima_espacial_raw` en modo read-only —
+        Lee `MAX(kp_max)` de `view_clima_espacial` en modo read-only —
         la misma tabla y el mismo umbral con los que el scanner aprendió a
         ver tormentas (2026-10-12). El piso de hora entera y las 3 h de
         ventana absorben el retraso del escritor de bloques (~1-1,5 h,
@@ -784,7 +781,7 @@ class ConsensoVigilante:
             return None
         try:
             row = conn.execute(
-                "SELECT MAX(kp_max) FROM tbl_clima_espacial_raw "
+                "SELECT MAX(kp_max) FROM view_clima_espacial "
                 "WHERE timestamp_blk >= strftime('%Y-%m-%d %H:00', 'now', ?)",
                 (f"-{TORMENTA_VENTANA_H} hours",),
             ).fetchone()
@@ -1185,12 +1182,12 @@ class ConsensoVigilante:
         try:
             if firma_id:
                 row = conn.execute(
-                    "SELECT estado, recurrencia FROM TBL_FIRMAS WHERE firma_id = ?",
+                    "SELECT estado, recurrencia FROM view_firmas WHERE firma_id = ?",
                     (firma_id,),
                 ).fetchone()
             elif bot_name and event_class:
                 row = conn.execute(
-                    "SELECT estado, recurrencia FROM TBL_FIRMAS "
+                    "SELECT estado, recurrencia FROM view_firmas "
                     "WHERE bot_name = ? AND event_class = ?",
                     (bot_name, event_class),
                 ).fetchone()
@@ -1366,7 +1363,7 @@ class ConsensoVigilante:
                 mrow = conn.execute(
                     "SELECT walls_active, muro_breach, risk_label, "
                     "wall_geofisico, wall_solar, wall_oceanico, wall_atmosferico "
-                    "FROM TBL_MURO_EVENTOS ORDER BY timestamp DESC LIMIT 1"
+                    "FROM v_out_muro_ultimo"
                 ).fetchone()
             except Exception:
                 try:

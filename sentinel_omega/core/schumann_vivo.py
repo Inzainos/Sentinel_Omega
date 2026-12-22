@@ -220,7 +220,9 @@ def estado_actual(conn: sqlite3.Connection) -> Dict[str, Any]:
 # que alimenta al fantasma y a los rasgos con el valor del día, y queda
 # registrado como la medición del día con su fuente.
 
-TABLA_DIARIO = "tbl_schumann_diario"
+# Lectura del corte diario: la VISTA (una fila por día, forma de la tabla
+# vieja). Escritura: una tabla por API (`schumann_diario.guardar`).
+TABLA_DIARIO = "view_schumann_diario"
 MAX_ATRASO_EVENTO_S = 86400.0
 
 
@@ -250,46 +252,20 @@ def _procedencia_blk(timestamp_blk: Optional[str]) -> tuple[Optional[str], Optio
 
 
 def asegurar_diario(conn: sqlite3.Connection) -> None:
-    conn.execute(
-        f"CREATE TABLE IF NOT EXISTS {TABLA_DIARIO} ("
-        "fecha TEXT PRIMARY KEY, "
-        "actividad REAL, "
-        "actividad_raw REAL, "
-        "frecuencia_hz REAL, "
-        "fuente TEXT, "
-        "calidad TEXT, "
-        "confianza REAL, "
-        "sesgo_aplicado REAL, "
-        "escala TEXT, "
-        "fuente_timestamp TEXT, "
-        "atraso_segundos REAL, "
-        "cuarentena_motivo TEXT, "
-        "cuarentena_en TEXT, "
-        "archivo_url TEXT, "
-        "archivo_sha256 TEXT, "
-        "evidencia_sha256 TEXT, "
-        "tomado_en TEXT DEFAULT (datetime('now')))"
-    )
-    # Migración forward-only: añadir columnas si no existen
-    cols = {r[1] for r in conn.execute(f"PRAGMA table_info({TABLA_DIARIO})")}
-    nuevas = [
-        ("actividad_raw", "REAL"),
-        ("frecuencia_hz", "REAL"),
-        ("calidad", "TEXT"),
-        ("confianza", "REAL"),
-        ("sesgo_aplicado", "REAL"),
-        ("escala", "TEXT"),
-        ("fuente_timestamp", "TEXT"),
-        ("atraso_segundos", "REAL"),
-        ("cuarentena_motivo", "TEXT"),
-        ("cuarentena_en", "TEXT"),
-        ("archivo_url", "TEXT"),
-        ("archivo_sha256", "TEXT"),
-        ("evidencia_sha256", "TEXT"),
-    ]
-    for nombre, tipo in nuevas:
-        if nombre not in cols:
-            conn.execute(f"ALTER TABLE {TABLA_DIARIO} ADD COLUMN {nombre} {tipo}")
+    """Tablas por API + intentos + vista del corte diario (2026-12-22).
+
+    Antes creaba `tbl_schumann_diario` (fecha PK + `fuente`); ahora cada API
+    tiene su tabla y `view_schumann_diario` da la forma de siempre. Ver
+    `infrastructure/database/schumann_diario.py`."""
+    from sentinel_omega.infrastructure.database import schumann_diario
+    # Antes era solo DDL (sin transacción abierta). Ahora siembra la dimensión
+    # y puede copiar la historia: si quien llama no tenía transacción, se
+    # cierra aquí para no dejarle una abierta (apply_schumann_archive abre
+    # BEGIN IMMEDIATE justo después).
+    estaba = conn.in_transaction
+    schumann_diario.asegurar(conn)
+    if not estaba and conn.in_transaction:
+        conn.commit()
 
 
 def corte_diario(
@@ -399,19 +375,20 @@ def corte_diario(
                 confianza = meta.get("confidence_score")
                 sesgo = meta.get("calibration_factor")
                 escala = meta.get("escala") or "resonanceone_index"
-                fuente_timestamp, fuente_epoch = normalizar_fuente_timestamp(
+                fuente_timestamp, _ = normalizar_fuente_timestamp(
                     meta.get("fuente_timestamp") or meta.get("last_schumann_at")
                 )
-                atraso = None if fuente_epoch is None else float(ts - fuente_epoch)
-                conn.execute(
-                    f"INSERT OR REPLACE INTO {TABLA_DIARIO} "
-                    "(fecha, actividad, actividad_raw, frecuencia_hz, fuente, "
-                    "calidad, confianza, sesgo_aplicado, escala, "
-                    "fuente_timestamp, atraso_segundos) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                    (fecha, act, actividad_raw, hz_fb, fuente, calidad,
-                     confianza, sesgo, escala, fuente_timestamp, atraso),
-                )
+                from sentinel_omega.infrastructure.database import schumann_diario
+                if not str(fuente).startswith("resonanceone_"):
+                    raise ValueError(f"fallback Schumann con fuente inesperada: {fuente}")
+                # Sin frecuencia (el 7.83 de ResonanceOne es nominal) y sin
+                # atraso guardado: la vista lo calcula de tomado_en.
+                schumann_diario.guardar_resonanceone(
+                    conn, fecha, str(fuente)[len("resonanceone_"):], act, escala,
+                    actividad_raw=actividad_raw, calidad=calidad,
+                    confianza=confianza, sesgo_aplicado=sesgo,
+                    fuente_timestamp=fuente_timestamp,
+                    tomado_en=time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(ts)))
                 conn.commit()
                 registrar(conn, None, act, ahora=ts, escala=escala)
                 return {"estado": "en_vivo", "fecha": fecha, "actividad": act,
@@ -421,29 +398,26 @@ def corte_diario(
 
         # Marcar el día como intentado fallido para no reintentar 288 veces
         # El día sin corte se VE, pero solo intentamos UNA vez por día
-        conn.execute(
-            f"INSERT OR REPLACE INTO {TABLA_DIARIO} (fecha, actividad, fuente) "
-            "VALUES (?,?,?)",
-            (fecha, None, "tomsk_fallido"),
-        )
+        # Un intento sin dato NO es una medición: va a su bitácora.
+        from sentinel_omega.infrastructure.database import schumann_diario
+        schumann_diario.registrar_intento(
+            conn, fecha, "tomsk_fallido",
+            intentado_en=time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(ts)))
         conn.commit()
         return {"estado": "sin_senal", "fecha": fecha, "actividad": None,
                 "fuente": "tomsk_fallido"}
 
     # Tomsk exitoso: guardar Last-Modified cuando la fuente lo publica; sin
     # ese header el timestamp queda NULL, nunca se sustituye por `tomado_en`.
-    fuente_timestamp, fuente_epoch = normalizar_fuente_timestamp(
+    fuente_timestamp, _ = normalizar_fuente_timestamp(
         meta_tomsk.get("fuente_timestamp")
     )
-    atraso = None if fuente_epoch is None else float(ts - fuente_epoch)
-    conn.execute(
-        f"INSERT OR REPLACE INTO {TABLA_DIARIO} "
-        "(fecha, actividad, actividad_raw, frecuencia_hz, fuente, calidad, "
-        "confianza, sesgo_aplicado, escala, fuente_timestamp, atraso_segundos) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-        (fecha, act, None, None, "tomsk_wpc_corte_diario", "live", 100.0,
-         0.0, "wpc_tomsk_pct", fuente_timestamp, atraso),
-    )
+    from sentinel_omega.infrastructure.database import schumann_diario
+    # Calidad/confianza/sesgo y escala son del MÉTODO y de la fuente
+    # (dimensiones), no de cada fila; el atraso lo calcula la vista.
+    schumann_diario.guardar_tomsk(
+        conn, fecha, "corte_diario", act, fuente_timestamp=fuente_timestamp,
+        tomado_en=time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(ts)))
     conn.commit()
     # La serie viva habla el mismo idioma de siempre: 1 fila/día.
     registrar(conn, None, act, ahora=ts)
@@ -456,20 +430,17 @@ def actividad_del_dia(conn: sqlite3.Connection) -> Optional[float]:
 
     T-2 (2026-11-10): NULL si hoy no hay corte — nunca arrastra el ultimo
     corte de dias viejos (el 2026-11-10 seguia leyendo el 3.01% del 7-nov).
+    Solo Tomsk en escala WPC (%): ResonanceOne es otra escala y no entra
+    (desde el 2026-12-22 lo lee de SU tabla, no de un filtro por `fuente`).
     """
+    from sentinel_omega.infrastructure.database.schumann_diario import (
+        TOMSK, TOMSK_CUARENTENA,
+    )
     try:
-        cols = {r[1] for r in conn.execute(f"PRAGMA table_info({TABLA_DIARIO})")}
-        filtros = ["actividad IS NOT NULL", "fecha = date('now')"]
-        if "escala" in cols:
-            filtros.append(
-                "(escala = 'wpc_tomsk_pct' OR "
-                "(escala IS NULL AND fuente = 'tomsk_wpc_corte_diario'))"
-            )
-        if "cuarentena_motivo" in cols:
-            filtros.append("cuarentena_motivo IS NULL")
         fila = conn.execute(
-            f"SELECT actividad FROM {TABLA_DIARIO} "
-            f"WHERE {' AND '.join(filtros)} ORDER BY fecha DESC LIMIT 1"
+            f"SELECT t.actividad FROM {TOMSK} t "
+            f"WHERE t.fecha = date('now') AND NOT EXISTS (SELECT 1 FROM "
+            f"{TOMSK_CUARENTENA} c WHERE c.id_tomsk = t.id)"
         ).fetchone()
     except sqlite3.Error:
         return None
@@ -616,7 +587,7 @@ def enriquecer_eventos(
 def enriquecer_historico(conn: sqlite3.Connection) -> Dict[str, int]:
     """El corpus HISTÓRICO (backcast): el Schumann de su hora-nodo, por SQL.
 
-    Los eventos sísmicos (tbl_historico_sismico_raw, ≥4.5, con id_nodo) y
+    Los eventos sísmicos (mat_sismicidad_hora_nodo, ≥4.5, con id_nodo) y
     los no sísmicos cruzan contra tbl_enjambre_telemetria por (hora, nodo):
     actividad a la hora y media de las 24 h previas del MISMO nodo. Sin
     dato en la víspera del nodo → el evento queda SIN fila (se ve, no se
@@ -647,7 +618,7 @@ def enriquecer_historico(conn: sqlite3.Connection) -> Dict[str, int]:
         "  'wpc_tomsk_pct', "
         "  strftime('%Y-%m-%dT%H:%M:%SZ', t.timestamp_blk), "
         "  strftime('%s', s.timestamp_blk) - strftime('%s', t.timestamp_blk) "
-        "FROM tbl_historico_sismico_raw s "
+        "FROM mat_sismicidad_hora_nodo s "
         "JOIN tbl_enjambre_telemetria t "
         "  ON t.id_nodo = s.id_nodo AND t.timestamp_blk = s.timestamp_blk "
         "WHERE s.sismo_max_mag >= 4.5 AND t.schumann_activity IS NOT NULL"

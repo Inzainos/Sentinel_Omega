@@ -45,7 +45,7 @@ FUENTES_FALLBACK = ("tomsk_fallido", "resonanceone_backup", "sin_dato_historico"
 def get_schumann_diario(conn, start, end):
     """Obtiene corte diario de Schumann en rango de fechas."""
     return conn.execute(
-        "SELECT fecha, actividad, fuente FROM tbl_schumann_diario "
+        "SELECT fecha, actividad, fuente FROM view_schumann_diario "
         "WHERE fecha BETWEEN ? AND ? ORDER BY fecha",
         (start, end)
     ).fetchall()

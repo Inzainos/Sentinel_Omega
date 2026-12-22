@@ -49,7 +49,7 @@ def db(tmp_path):
     ruta = tmp_path / "a5.db"
     conn = sqlite3.connect(ruta)
     conn.executescript("""
-        CREATE TABLE tbl_historico_sismico_raw (
+        CREATE TABLE mat_sismicidad_hora_nodo (
             timestamp_blk TEXT NOT NULL, id_nodo INTEGER NOT NULL,
             sismo_count INTEGER, sismo_max_mag REAL,
             PRIMARY KEY (timestamp_blk, id_nodo));
@@ -63,8 +63,10 @@ def db(tmp_path):
             eventos_json TEXT DEFAULT '[]', created_at TEXT);
     """)
     mag = MIN_MAGNITUD_OBSERVAR + 1.0
-    conn.executemany("INSERT INTO tbl_historico_sismico_raw VALUES (?,1,1,?)",
+    conn.executemany("INSERT INTO mat_sismicidad_hora_nodo VALUES (?,1,1,?)",
                      [(e[0], mag) for e in EVENTOS])
+    from sentinel_omega.infrastructure.database import por_modelo as _pm
+    _pm.asegurar(conn)   # vistas por modelo (2026-12-22)
     conn.commit()
     return str(ruta)
 
@@ -154,6 +156,8 @@ def test_el_incremental_ignora_eventos_de_firmas_que_ya_no_existen(tmp_path):
     with sqlite3.connect(ruta) as c:
         c.execute("CREATE TABLE TBL_FIRMAS (firma_id INTEGER PRIMARY KEY)")
         c.execute("CREATE TABLE tbl_firma_eventos (firma_id INTEGER, ts_evento TEXT)")
+        from sentinel_omega.infrastructure.database import por_modelo as _pm
+        _pm.asegurar(c)   # vistas por modelo (2026-12-22)
         c.execute("INSERT INTO TBL_FIRMAS VALUES (1)")
         c.executemany("INSERT INTO tbl_firma_eventos VALUES (?,?)",
                       [(1, "2026-12-14 04:00"), (9, "2026-12-15 06:00")])

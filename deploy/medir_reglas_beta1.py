@@ -20,7 +20,7 @@ Qué mide, contra qué:
 
 Ítem 22 (2026-11-12): la serie viva de Kp es GFZ 3 h directa
 (`fetch_kp_history`); aquí se mide la misma cantidad reconstruida desde
-`tbl_clima_espacial_raw.kp_promedio` (horaria) rebinada a 3 h — la tabla se
+`view_clima_espacial.kp_promedio` (horaria) rebinada a 3 h — la tabla se
 alimenta de GFZ desde el ítem 22 y su historia es OMNI (misma familia:
 sesgo GFZ−OMNI −0,0003, r=0,9993 en 1 año). No es la serie exacta del vivo,
 sí su distribución.
@@ -66,7 +66,7 @@ def main() -> int:
 
     # Serie de Kp a 3 h desde la historia horaria.
     filas = c.execute(
-        "SELECT timestamp_blk, kp_promedio FROM tbl_clima_espacial_raw "
+        "SELECT timestamp_blk, kp_promedio FROM view_clima_espacial "
         "WHERE kp_promedio IS NOT NULL ORDER BY timestamp_blk").fetchall()
     if len(filas) < VENTANA_MUESTRAS:
         print("sin historia de Kp suficiente")

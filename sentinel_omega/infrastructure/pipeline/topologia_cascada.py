@@ -11,7 +11,7 @@ relacion con geografia real; confirmado con el sismo M7.4 de Choco,
 Colombia, asignado erroneamente a Chiapas, Mexico, ~1700km de error).
 
 El primer fix (geometria_uvg.py v2.5.2) corrigio las coordenadas de los
-nodos, pero dejo un problema de fondo: tbl_historico_sismico_raw y
+nodos, pero dejo un problema de fondo: tbl_historico_sismico_raw (hoy mat_sismicidad_hora_nodo) y
 tbl_desgasificacion_raw solo guardan id_nodo YA RESUELTO, sin el lat/lon
 original del evento — asi que cada vez que la topologia cambiara, habria
 que volver a descargar TODO de la fuente (USGS / NASA MSVOLSO2L4) y
@@ -36,7 +36,7 @@ Este script resuelve eso de raiz, de una vez:
    este mismo script con --solo-recalcular basta.
 
 3. Reconstruye las tablas agregadas existentes
-   (tbl_historico_sismico_raw, tbl_desgasificacion_raw) desde las
+   (mat_sismicidad_hora_nodo, tbl_desgasificacion_raw) desde las
    tablas fuente, SIN cambiar su estructura — el resto del sistema
    (Fase 1/1b de entrenamiento) las sigue leyendo exactamente igual,
    no hay que tocar esa logica.
@@ -416,7 +416,7 @@ def recalcular_id_nodo_volcanico(conn: sqlite3.Connection, dry_run: bool) -> int
 # ── Paso 3: reconstruir tablas agregadas desde las fuente ───────────
 
 def reconstruir_tabla_sismica_agregada(conn: sqlite3.Connection, dry_run: bool) -> None:
-    logger.info("Reconstruyendo tbl_historico_sismico_raw desde tbl_eventos_sismicos_fuente")
+    logger.info("Reconstruyendo mat_sismicidad_hora_nodo desde tbl_eventos_sismicos_fuente")
     if dry_run:
         logger.info("[DRY-RUN] No se reconstruye la tabla real")
         return
@@ -427,7 +427,7 @@ def reconstruir_tabla_sismica_agregada(conn: sqlite3.Connection, dry_run: bool) 
     asegurar_indices(conn)
     n = reconstruir_todo(conn)
     conn.commit()
-    logger.info(f"tbl_historico_sismico_raw reconstruida: {n} filas (hora x nodo)")
+    logger.info(f"mat_sismicidad_hora_nodo reconstruida: {n} filas (hora x nodo)")
 
 
 def reconstruir_tabla_volcanica_agregada(conn: sqlite3.Connection, dry_run: bool) -> None:

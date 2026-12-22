@@ -182,6 +182,43 @@ _src = _src.replace(
         "FROM TBL_CICLOS"
     )""",
 )
+# v12 (2026-12-22, GO del Capitán): sube la versión para que la migración de
+# la normalización (tablas por API, vistas por modelo, capa ETL…) corra SOLA en
+# el primer arranque. Tres parches para que sea segura sobre la base viva:
+# 1) la versión ya NO la escribe el init expandido (lo hacía ANTES de las
+#    migraciones normalizadas: si estas fallaban, la base quedaba en v12 sin
+#    migrar y el atajo por versión no lo reintentaba nunca); ahora la escribe
+#    `_asegurar_normalizadas`, en la MISMA transacción;
+# 2) `idx_juez_ts` e `idx_juez_bot` se quitaron de la base viva por duplicados
+#    (`deploy/quitar_indices_duplicados.py`) y la ruta completa los habría
+#    reconstruido sobre ~40 M filas: se crean en su lugar los que los cubren
+#    (`idx_juez_ts_bot`, `idx_juez_bot_id`), que la base viva ya tiene;
+# 3) SCHEMA_VERSION 11 → 12.
+_src = _src.replace("SCHEMA_VERSION = 11", "SCHEMA_VERSION = 12", 1)
+assert "SCHEMA_VERSION = 12" in _src, "parche de versión no aplicó"
+_src = _src.replace(
+    "CREATE INDEX IF NOT EXISTS idx_juez_bot ON TBL_JUEZ_AUDITORIA(bot_name);",
+    "CREATE INDEX IF NOT EXISTS idx_juez_bot_id ON TBL_JUEZ_AUDITORIA(bot_name, id);")
+_src = _src.replace(
+    "CREATE INDEX IF NOT EXISTS idx_juez_ts ON TBL_JUEZ_AUDITORIA(timestamp);",
+    "CREATE INDEX IF NOT EXISTS idx_juez_ts_bot ON TBL_JUEZ_AUDITORIA(timestamp, bot_name);")
+assert "idx_juez_ts ON" not in _src and "idx_juez_bot ON" not in _src, "parche de índices del Juez no aplicó"
+_VERSION_EXPANDIDA = """    existing = conn.execute(
+        "SELECT version FROM TBL_SCHEMA_VERSION ORDER BY version DESC LIMIT 1"
+    ).fetchone()
+
+    if not existing or existing[0] < SCHEMA_VERSION:
+        conn.execute(
+            "INSERT OR REPLACE INTO TBL_SCHEMA_VERSION(version) VALUES(?)",
+            (SCHEMA_VERSION,),
+        )
+        conn.commit()
+        logger.info(f"Database initialized at {db_path} (schema v{SCHEMA_VERSION})")
+    else:
+        logger.info(f"Database at {db_path} already at schema v{existing[0]}")
+"""
+assert _src.count(_VERSION_EXPANDIDA) == 1, "bloque de versión del init expandido cambió"
+_src = _src.replace(_VERSION_EXPANDIDA, "")
 exec(compile(_src, "schema_expanded", "exec"), globals())
 
 
@@ -417,7 +454,72 @@ def init_database(db_path: str) -> sqlite3.Connection:
     if not callable(_init_database_expanded):
         raise RuntimeError("init_database no disponible tras expandir schema")
     init_fn = cast(Callable[[str], sqlite3.Connection], _init_database_expanded)
-    return _con_espera(init_fn(db_path))
+    conn = init_fn(db_path)
+    _asegurar_normalizadas(conn)
+    return _con_espera(conn)
+
+
+def _asegurar_normalizadas(conn: sqlite3.Connection) -> None:
+    """Tablas normalizadas (3NF, 2026-12-22): dimensión de fuentes, hechos por
+    API y sus vistas (psique, clima, corte diario de Schumann, atención,
+    astronomía, lag de anticipación). Solo en el
+    camino de creación/migración completa, NO en el atajo por versión: allí
+    cada conexión de lectura pagaría escrituras. En una DB ya creada las crea
+    la migración del despliegue o el primer escritor de cada una."""
+    from sentinel_omega.infrastructure.database import (
+        astronomia, atencion, clima_espacial, finanzas, lags, por_modelo,
+        schumann_diario,
+    )
+    # Todo en UNA transacción (2026-12-22): ningún `asegurar` hace commit ni
+    # usa executescript. Si algo falla se deshace todo —las tablas nuevas no
+    # quedan creadas y vacías— y la versión sigue en la anterior: el siguiente
+    # arranque lo reintenta completo.
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        _migrar_normalizadas(conn, finanzas, clima_espacial, schumann_diario, atencion,
+                             astronomia, lags, por_modelo)
+        _registrar_version(conn)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        logger.exception("Migración de la normalización FALLÓ: deshecha, la base "
+                         "sigue en la versión anterior")
+        raise
+
+
+def _registrar_version(conn: sqlite3.Connection) -> None:
+    """La versión se escribe al final, con las migraciones ya hechas."""
+    version = int(globals().get("SCHEMA_VERSION", 11))
+    previa = conn.execute("SELECT MAX(version) FROM TBL_SCHEMA_VERSION").fetchone()[0]
+    if previa is None or previa < version:
+        conn.execute("INSERT OR REPLACE INTO TBL_SCHEMA_VERSION(version) VALUES(?)", (version,))
+        logger.info("Base migrada a la versión de esquema v%s (antes v%s)", version, previa)
+
+
+def _migrar_normalizadas(conn, finanzas, clima_espacial, schumann_diario, atencion,
+                         astronomia, lags, por_modelo) -> None:
+    finanzas.asegurar(conn)
+    clima_espacial.asegurar(conn)
+    schumann_diario.asegurar(conn)
+    atencion.asegurar_atencion(conn)
+    astronomia.asegurar(conn)
+    lags.asegurar(conn)
+    por_modelo.asegurar(conn)
+    # Sismicidad por hora y nodo: materializada desde el catálogo (ETL).
+    # Antes de la capa de salidas: asegura `duplicado_de`, que su filtro usa.
+    from sentinel_omega.core import sismicidad
+    sismicidad.asegurar_columnas(conn)
+    # La fase viva del Juez, protegida por triggers (decisión del Capitán).
+    from sentinel_omega.infrastructure.database import juez_guardas
+    juez_guardas.asegurar(conn)
+    # Dimensiones de etiqueta (bot, clase de evento) y su vista de control.
+    from sentinel_omega.infrastructure.database import etiquetas
+    etiquetas.asegurar(conn)
+    # Capa ETL de salidas (vistas v_out_*), al final: lee las vistas de arriba.
+    from sentinel_omega.infrastructure import etl
+    etl.asegurar(conn)
 
 
 def get_connection(db_path: Optional[str] = None) -> sqlite3.Connection:

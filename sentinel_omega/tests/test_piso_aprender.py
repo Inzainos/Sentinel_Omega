@@ -10,7 +10,7 @@ from sentinel_omega.tests.test_firmas import _seed_backcast, db  # noqa: F401
 def test_perder_un_sismo_castiga_desde_el_piso_de_aprender(db, monkeypatch, mag, castiga):  # noqa: F811
     conn, path = db
     _seed_backcast(conn, n_eventos=6)
-    conn.execute("UPDATE tbl_historico_sismico_raw SET sismo_max_mag = ?", (mag,))
+    conn.execute("UPDATE mat_sismicidad_hora_nodo SET sismo_max_mag = ?", (mag,))
     conn.commit()
     E.entrenar_reconocimiento(path)
     monkeypatch.setattr(E, "_evaluar", lambda *a, **k: (0.0, 1.0))   # no reconoce nada

@@ -440,6 +440,8 @@ def test_el_runner_mide_la_resonancia_contra_la_tabla_horaria(tmp_path):
     conn.execute(
         "INSERT INTO tbl_clima_espacial_raw VALUES "
         "(strftime('%Y-%m-%d','now','-5 days') || ' 12:00', 5.5)")
+    from sentinel_omega.infrastructure.database import clima_espacial as _ce
+    _ce.asegurar(conn)  # historia → fact_clima_legado + vista (2026-12-22)
     conn.commit(); conn.close()
 
     runner = GeodynamicLayerRunner.__new__(GeodynamicLayerRunner)
@@ -456,6 +458,7 @@ def test_el_runner_mide_la_resonancia_contra_la_tabla_horaria(tmp_path):
     conn.execute(
         "INSERT INTO tbl_clima_espacial_raw VALUES "
         "(strftime('%Y-%m-%d','now','-40 days') || ' 12:00', 2.0)")
+    _ce.asegurar(conn)  # historia → fact_clima_legado + vista (2026-12-22)
     conn.commit(); conn.close()
     runner2 = GeodynamicLayerRunner.__new__(GeodynamicLayerRunner)
     runner2._repo = SentinelRepository(str(db2))

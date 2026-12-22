@@ -79,7 +79,7 @@ def test_filtro_de_exigibles_no_lee_todas_si_falla():
 
 @pytest.mark.parametrize("tabla", [
     "AVG(vix)", "tbl_desgasificacion_raw", "tbl_cobertura_satelital",
-    "FROM tbl_trends_vivo", "tbl_delta_cross", "tbl_xray_historico", "tbl_xray_vivo",
+    "FROM fact_atencion_trends", "tbl_delta_cross", "tbl_xray_historico", "tbl_xray_vivo",
 ])
 def test_rasgos_no_se_omiten_por_una_base_bloqueada(tmp_path, tabla):
     from sentinel_omega.infrastructure.database.schema import init_database
@@ -88,7 +88,7 @@ def test_rasgos_no_se_omiten_por_una_base_bloqueada(tmp_path, tabla):
     from sentinel_omega.infrastructure.pipeline.backcast import _init_backcast_tables
     real = sqlite3.connect(ruta)
     _init_backcast_tables(real)
-    real.execute("INSERT INTO tbl_clima_espacial_raw (timestamp_blk, bz_promedio, "
+    real.execute("INSERT INTO fact_clima_legado (timestamp_blk, bz_promedio, "
                  "kp_promedio) VALUES ('2026-11-30 12:00', -1.0, 2.0)")
     assert se.extraer_features_ventana(real, "2026-12-01 00:00", 1)
     with pytest.raises(sqlite3.OperationalError, match="locked"):

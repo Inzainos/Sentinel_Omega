@@ -19,7 +19,7 @@ detalle.
 - **NO tiene modelos ONNX aprobados**: compuerta de habilidad negó a los 7 (AUC ~0.5 vs nulo-por-nodo 0.899).
 - **NO mide frecuencia Schumann en vivo**: retirada 2026-10-09; solo ACTIVIDAD (intensidad WPC Tomsk).
 - **Arquitectura**: 8 bots votantes (alfa1, alfa2, beta1, beta2, delta, omega, loki, padre) + Juez. **jupiter RETIRADO 2026-10-18**.
-- **Firmas**: 23.274 consolidadas, 11.377 exigibles (49%) — lift relativo ≥2.0 + suelo aciertos.
+- **Firmas** (medido 2026-12-22): 48.112 consolidadas, 12.860 exigibles (27 %) — lift relativo ≥2.0 + suelo aciertos.
 - **Familias**: space_weather (alfa1/alfa2), schumann_cymatics (beta1/beta2), financial_sentiment (delta). Consenso: ≥2 familias + ≥2 alertas + corroboración schumann_cymatics > 0.3. (3 familias SNT en el cómputo; omega/loki son 2 familias de referencia — `cosmic_correlation` y `unified_field` — fuera del conteo familiar pero con efecto en techo y confianza; B-13.)
 
 ## Estado 2026-12-13 — cadena Delta, fix H-FETCH D1–D6 y vigilancia cumplida

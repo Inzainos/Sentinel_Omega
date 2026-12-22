@@ -108,14 +108,14 @@ def _cobertura_schumann_lineas(conn, ahora) -> list:
             "SELECT COUNT(*), "
             "SUM(CASE WHEN actividad IS NOT NULL THEN 1 ELSE 0 END), "
             "SUM(CASE WHEN actividad IS NULL THEN 1 ELSE 0 END) "
-            "FROM tbl_schumann_diario"
+            "FROM view_schumann_diario"
         ).fetchone()
         ult = conn.execute(
-            "SELECT fecha, actividad, fuente FROM tbl_schumann_diario "
+            "SELECT fecha, actividad, fuente FROM view_schumann_diario "
             "WHERE actividad IS NOT NULL ORDER BY fecha DESC LIMIT 1"
         ).fetchone()
         ult_corte = conn.execute(
-            "SELECT fecha, actividad, fuente FROM tbl_schumann_diario "
+            "SELECT fecha, actividad, fuente FROM view_schumann_diario "
             "ORDER BY fecha DESC LIMIT 1"
         ).fetchone()
         n_hz, n_prec = conn.execute(
@@ -125,7 +125,7 @@ def _cobertura_schumann_lineas(conn, ahora) -> list:
     except Exception:
         return ["## 📻 Cobertura Schumann",
                 "",
-                "Sin datos de cobertura (tabla `tbl_schumann_diario` no "
+                "Sin datos de cobertura (tabla `view_schumann_diario` no "
                 "disponible en esta DB).",
                 ""]
     tot = tot or 0
@@ -133,7 +133,7 @@ def _cobertura_schumann_lineas(conn, ahora) -> list:
     sin_dato = sin_dato or 0
     out = ["## 📻 Cobertura Schumann — días con dato vs NULL (D4)", ""]
     out.append(
-        f"Corte diario (`tbl_schumann_diario`): **{tot} días** registrados, "
+        f"Corte diario (`view_schumann_diario`): **{tot} días** registrados, "
         f"**{con_dato} con dato** / **{sin_dato} NULL**.")
     if ult:
         try:
@@ -220,7 +220,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
                     "FROM TBL_DETECCIONES ORDER BY id DESC LIMIT 8")
 
     pesos = {r[0]: (r[1], r[2], r[3]) for r in _q(
-        conn, "SELECT bot_name, peso, aciertos, fallos FROM TBL_PESOS_BOTS")}
+        conn, "SELECT bot_name, peso, aciertos, fallos FROM view_pesos_bots")}
     # `falsa_alarma`/`ganancia` entraron el 2026-10-07; hay que preguntar antes
     # de pedirlas o `_q` devuelve vacio y la columna desaparece sin avisar.
     _cs = {r[1] for r in _q(conn, "PRAGMA table_info(tbl_sesgo_aprendizaje)")}
@@ -228,11 +228,11 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     if HAY_GANANCIA:
         sesgo = {r[0]: (r[1], r[2], r[3], r[4], r[5]) for r in _q(
             conn, "SELECT bot, recon_insample, recon_causal, sesgo, "
-                  "falsa_alarma, ganancia FROM tbl_sesgo_aprendizaje")}
+                  "falsa_alarma, ganancia FROM view_sesgo_aprendizaje")}
     else:
         sesgo = {r[0]: (r[1], r[2], r[3], None, None) for r in _q(
             conn, "SELECT bot, recon_insample, recon_causal, sesgo "
-                  "FROM tbl_sesgo_aprendizaje")}
+                  "FROM view_sesgo_aprendizaje")}
     # Consolidada no es exigible: la promocion va por recurrencia, asi que un
     # patron que reaparece en calma se consolida igual.
     exig = {}
@@ -244,7 +244,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
             " SUM(CASE WHEN estado='consolidada' THEN 1 ELSE 0 END), "
             " SUM(CASE WHEN estado='consolidada' AND COALESCE(exigible,1)=1 "
             "          THEN 1 ELSE 0 END) "
-            "FROM TBL_FIRMAS GROUP BY bot_name")}
+            "FROM view_firmas GROUP BY bot_name")}
     # El VOTO, que no es el marcador de TBL_PESOS_BOTS.
     voto, voto_origen = {}, None
     try:
@@ -263,7 +263,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     except Exception as e:  # noqa: BLE001 — el reporte sale igual
         voto_origen = f"no se pudo calcular ({type(e).__name__})"
     firmas_bot = {r[0]: r[1] for r in _q(
-        conn, "SELECT bot_name, COUNT(*) FROM TBL_FIRMAS GROUP BY bot_name")}
+        conn, "SELECT bot_name, COUNT(*) FROM view_firmas GROUP BY bot_name")}
 
     # Vara canónica: solo filas de operación viva (columna fase estricta)
     juez = {r[0]: r[1] for r in _q(
@@ -291,7 +291,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     historica = ha / (ha + hf) if (ha + hf) else None
 
     lags = {r[0]: r[1] for r in _q(
-        conn, "SELECT event_class, lag_promedio_h FROM tbl_lag_anticipacion")}
+        conn, "SELECT event_class, lag_promedio_h FROM view_lag_anticipacion")}
 
     fant = actual[1] if actual else None
     muros_act = actual[3] if actual else 0

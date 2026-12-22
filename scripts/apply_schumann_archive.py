@@ -22,6 +22,7 @@ from dry_run_importer import inspeccionar  # noqa: E402
 from sentinel_omega.core.schumann_vivo import (  # noqa: E402
     asegurar_diario, normalizar_fuente_timestamp,
 )
+from sentinel_omega.infrastructure.database import schumann_diario as sd  # noqa: E402
 
 DB_DEFAULT = (
     Path(__file__).resolve().parents[1]
@@ -65,6 +66,22 @@ def _validar(registro: dict, fecha: str | None) -> None:
     normalizar_fuente_timestamp(registro.get("fuente_timestamp"))
 
 
+def _estado_dia(conn: sqlite3.Connection, fecha: str):
+    """(actividad, fuente, cuarentena_motivo) del día en la vista normalizada;
+    en una base sin migrar (dry-run de solo lectura), de la tabla vieja."""
+    tablas = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type IN ('table','view')")}
+    origen = sd.VISTA if sd.VISTA in tablas else (
+        "tbl_schumann_diario" if "tbl_schumann_diario" in tablas else None)
+    if origen is None:
+        return None
+    cols = {r[1] for r in conn.execute(f"PRAGMA table_info({origen})")}
+    cuar = "cuarentena_motivo" if "cuarentena_motivo" in cols else "NULL"
+    return conn.execute(
+        f"SELECT actividad, fuente, {cuar} FROM {origen} WHERE fecha=?", (fecha,)
+    ).fetchone()
+
+
 def aplicar_registro(
     conn: sqlite3.Connection,
     registro: dict,
@@ -75,10 +92,7 @@ def aplicar_registro(
 ) -> dict:
     _validar(registro, fecha)
     fecha_registro = registro["fecha"]
-    existente = conn.execute(
-        "SELECT actividad,fuente,cuarentena_motivo FROM tbl_schumann_diario WHERE fecha=?",
-        (fecha_registro,),
-    ).fetchone()
+    existente = _estado_dia(conn, fecha_registro)
     if existente and existente[0] is not None:
         raise ImportacionRechazada("hay una medición existente; no se sobrescribe")
     if existente and existente[1] not in GAPS:
@@ -98,60 +112,48 @@ def aplicar_registro(
 
     asegurar_diario(conn)
     instante = ahora or datetime.now(timezone.utc)
-    fuente_timestamp, fuente_epoch = normalizar_fuente_timestamp(
-        registro["fuente_timestamp"]
-    )
-    atraso = instante.timestamp() - fuente_epoch
+    # El atraso ya no se guarda: la vista lo calcula de tomado_en.
+    fuente_timestamp, _ = normalizar_fuente_timestamp(registro["fuente_timestamp"])
     anidada = conn.in_transaction
     if anidada:
         conn.execute("SAVEPOINT schumann_archive")
     else:
         conn.execute("BEGIN IMMEDIATE")
     try:
-        actual = conn.execute(
-            "SELECT actividad,fuente,cuarentena_motivo FROM tbl_schumann_diario WHERE fecha=?",
-            (fecha_registro,),
-        ).fetchone()
+        actual = _estado_dia(conn, fecha_registro)
         if actual and actual[0] is not None:
             raise ImportacionRechazada("medición existente apareció durante la transacción")
         if actual and (actual[1] not in GAPS or actual[2] is not None):
             raise ImportacionRechazada("el estado del hueco cambió durante la transacción")
-        if actual:
-            cur = conn.execute(
-                "UPDATE tbl_schumann_diario SET actividad=?, actividad_raw=?, "
-                "frecuencia_hz=NULL, fuente='archive', calidad=?, confianza=?, "
-                "sesgo_aplicado=NULL, escala=?, fuente_timestamp=?, "
-                "atraso_segundos=?, archivo_url=?, archivo_sha256=?, "
-                "evidencia_sha256=?, tomado_en=? "
-                "WHERE fecha=? AND actividad IS NULL AND fuente IN "
-                "('sin_dato_historico','tomsk_fallido')",
-                (
-                    float(registro["actividad"]),
-                    registro.get("actividad_raw"), registro.get("calidad"),
-                    registro.get("confianza"), registro["escala"],
-                    fuente_timestamp, atraso, registro["archivo_url"],
-                    registro["archivo_sha256"], registro["evidencia_sha256"],
-                    instante.strftime("%Y-%m-%d %H:%M:%S"), fecha_registro,
-                ),
-            )
+        # Normalizado (2026-12-22): el archivo es una medición de la API de
+        # su escala, con su procedencia en la tabla hija. El hueco (intento
+        # fallido) no se reescribe: queda en la bitácora de intentos y la
+        # vista muestra la medición encima.
+        procedencia = {
+            "archivo_url": registro["archivo_url"],
+            "archivo_sha256": registro["archivo_sha256"],
+            "evidencia_sha256": registro["evidencia_sha256"],
+        }
+        if registro["escala"] == "wpc_tomsk_pct":
+            nuevo = sd.guardar_tomsk(
+                conn, fecha_registro, "archivo", float(registro["actividad"]),
+                fuente_timestamp=fuente_timestamp,
+                archivo={**procedencia, "actividad_raw": registro.get("actividad_raw"),
+                         "calidad": registro.get("calidad"),
+                         "confianza": registro.get("confianza")})
         else:
-            cur = conn.execute(
-                "INSERT INTO tbl_schumann_diario "
-                "(fecha,actividad,actividad_raw,frecuencia_hz,fuente,calidad,"
-                "confianza,sesgo_aplicado,escala,fuente_timestamp,atraso_segundos,"
-                "archivo_url,archivo_sha256,evidencia_sha256,tomado_en) "
-                "VALUES (?,?,?,NULL,'archive',?,?,NULL,?,?,?,?,?,?,?)",
-                (
-                    fecha_registro, float(registro["actividad"]),
-                    registro.get("actividad_raw"), registro.get("calidad"),
-                    registro.get("confianza"), registro["escala"],
-                    fuente_timestamp, atraso, registro["archivo_url"],
-                    registro["archivo_sha256"], registro["evidencia_sha256"],
-                    instante.strftime("%Y-%m-%d %H:%M:%S"),
-                ),
-            )
-        if cur.rowcount != 1:
+            nuevo = sd.guardar_resonanceone(
+                conn, fecha_registro, "archivo", float(registro["actividad"]),
+                registro["escala"], actividad_raw=registro.get("actividad_raw"),
+                calidad=registro.get("calidad"), confianza=registro.get("confianza"),
+                fuente_timestamp=fuente_timestamp, archivo=procedencia)
+        if nuevo is None:
             raise ImportacionRechazada("la escritura condicionada no afectó exactamente una fila")
+        conn.execute(
+            f"UPDATE {sd.TOMSK if registro['escala'] == 'wpc_tomsk_pct' else sd.R1} "
+            "SET tomado_en=? WHERE id=?",
+            (instante.strftime("%Y-%m-%d %H:%M:%S"), nuevo))
+
         if anidada:
             conn.execute("RELEASE SAVEPOINT schumann_archive")
         else:

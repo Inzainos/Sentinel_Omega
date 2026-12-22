@@ -25,13 +25,36 @@ REPETIDO_DMAG = 0.6
 # pt = Pacific Tsunami Warning Center, at = US National Tsunami Warning Center
 REDES_PRELIMINARES = {"pt", "at"}
 
+# ─── Tabla materializada (ETL desde el catálogo, 2026-12-22) ─────────────
+# `tbl_historico_sismico_raw` era un CÁLCULO con nombre de crudo: el conteo
+# por hora y nodo de `tbl_eventos_sismicos_fuente`. Medido el 2026-12-22: se
+# reproduce exacto desde el catálogo (412,375 bloques, 0 valores distintos;
+# solo sobraban 10 bloques en cero que `refrescar_bloque` dejaba en vez de
+# borrar). Ahora la escribe SOLO este ETL —reconstrucción completa o
+# refresco por bloque— y se llama por lo que es. La vieja no se borra
+# (forward-only) y deja de recibir filas.
+TABLA = "mat_sismicidad_hora_nodo"
+TABLA_VIEJA = "tbl_historico_sismico_raw"
+
+DDL_TABLA = f"""
+    CREATE TABLE IF NOT EXISTS {TABLA} (
+        timestamp_blk  TEXT    NOT NULL,
+        id_nodo        INTEGER NOT NULL,
+        sismo_count    INTEGER NOT NULL,
+        chicos_count   INTEGER NOT NULL,
+        sismo_max_mag  REAL    NOT NULL,
+        PRIMARY KEY (timestamp_blk, id_nodo),
+        CHECK (sismo_count > 0 OR chicos_count > 0)
+    )
+"""
+
 # ─── Fragmento SQL compartido (semántica del bloque) ─────────────────────
 # Se usa tanto en refrescar_bloque como en reconstruir_todo.
 # NOTA: se construye dinámicamente según las columnas existentes.
 
-# Para INSERT/UPSERT en tbl_historico_sismico_raw
-SQL_UPSERT_BLOQUE = """
-    INSERT INTO tbl_historico_sismico_raw
+# Para INSERT/UPSERT en la tabla materializada
+SQL_UPSERT_BLOQUE = f"""
+    INSERT INTO {TABLA}
         (timestamp_blk, id_nodo, sismo_count, chicos_count, sismo_max_mag)
     VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(timestamp_blk, id_nodo) DO UPDATE SET
@@ -168,23 +191,20 @@ def refrescar_bloque(conn: sqlite3.Connection, blk: str, id_nodo: int) -> None:
         chicos_count = int(fila[1] or 0)
         sismo_max_mag = float(fila[2]) if fila[2] is not None else None
 
-    # Solo inserta si hay al menos un sismo que cuenta (grande o chico)
+    # Solo hay fila si al menos un sismo cuenta (grande o chico)
     if sismo_count > 0 or chicos_count > 0:
         conn.execute(
             SQL_UPSERT_BLOQUE,
             (blk, id_nodo, sismo_count, chicos_count, sismo_max_mag),
         )
     else:
-        # Bloque vacío o sin sismos que cuenten: si ya existía, poner ceros/NULL
-        existente = conn.execute(
-            "SELECT 1 FROM tbl_historico_sismico_raw WHERE timestamp_blk = ? AND id_nodo = ?",
+        # Bloque que se quedó sin sismos (repetido marcado, retiro de USGS):
+        # se BORRA, igual que no existe en una reconstrucción. Antes quedaba
+        # una fila en ceros que la reconstrucción no produce.
+        conn.execute(
+            f"DELETE FROM {TABLA} WHERE timestamp_blk = ? AND id_nodo = ?",
             (blk, id_nodo),
-        ).fetchone()
-        if existente:
-            conn.execute(
-                "UPDATE tbl_historico_sismico_raw SET sismo_count = 0, chicos_count = 0, sismo_max_mag = NULL WHERE timestamp_blk = ? AND id_nodo = ?",
-                (blk, id_nodo),
-            )
+        )
 
 
 def reconstruir_todo(conn: sqlite3.Connection) -> int:
@@ -194,13 +214,11 @@ def reconstruir_todo(conn: sqlite3.Connection) -> int:
 
     Devuelve el número de filas insertadas.
     """
-    # Primero asegurar columnas
-    asegurar_columnas(conn)
-
-    conn.execute("DELETE FROM tbl_historico_sismico_raw")
+    conn.execute(DDL_TABLA)
+    conn.execute(f"DELETE FROM {TABLA}")
 
     cursor = conn.execute(
-        "INSERT INTO tbl_historico_sismico_raw "
+        f"INSERT INTO {TABLA} "
         "(timestamp_blk, id_nodo, sismo_count, chicos_count, sismo_max_mag) "
         + _build_sql_reconstruir(conn),
         (MAG_GRANDE, MAG_CHICO_MIN, MAG_GRANDE, MAG_CHICO_MIN))
@@ -322,6 +340,21 @@ def filtro_validos(conn: sqlite3.Connection, alias: str = "",
     return " AND ".join(condiciones) if condiciones else "1=1"
 
 
+def asegurar_tabla(conn: sqlite3.Connection) -> int:
+    """Crea la tabla materializada y sus índices (idempotente). Si no existía
+    y el catálogo sí, la llena desde el catálogo. Devuelve las filas
+    materializadas (0 si ya existía). No hace commit."""
+    existia = _tiene_columna(conn, TABLA, "timestamp_blk")
+    conn.execute(DDL_TABLA)
+    # Las dos búsquedas del entrenamiento (por nodo y ventana; por magnitud).
+    conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{TABLA}_nodo_blk ON {TABLA} "
+                 "(id_nodo, timestamp_blk, sismo_count, sismo_max_mag, chicos_count)")
+    conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{TABLA}_mag ON {TABLA} (sismo_max_mag)")
+    if existia or not _tiene_columna(conn, "tbl_eventos_sismicos_fuente", "usgs_id"):
+        return 0
+    return reconstruir_todo(conn)
+
+
 def asegurar_columnas(conn: sqlite3.Connection) -> None:
     """
     Añade columnas necesarias si faltan (idempotente).
@@ -330,7 +363,7 @@ def asegurar_columnas(conn: sqlite3.Connection) -> None:
     El índice idx_eventos_sismicos_fuente_time ya existe en el esquema canónico (schema_topologia_cascada.sql).
     Si una tabla no existe, no hace nada con ella.
     """
-    # tbl_historico_sismico_raw → chicos_count (SIN DEFAULT 0)
+    # tbl_historico_sismico_raw (vieja) → chicos_count (SIN DEFAULT 0)
     if _tiene_columna(conn, "tbl_historico_sismico_raw", "timestamp_blk"):
         if not _tiene_columna(conn, "tbl_historico_sismico_raw", "chicos_count"):
             conn.execute(
@@ -351,6 +384,10 @@ def asegurar_columnas(conn: sqlite3.Connection) -> None:
                 "ALTER TABLE TBL_HISTORICO_SISMICO ADD COLUMN duplicado_de TEXT"
             )
 
+    # La materializada (2026-12-22): se crea y, la primera vez, se llena desde
+    # el catálogo — al final, cuando `duplicado_de` ya existe para el filtro.
+    asegurar_tabla(conn)
+
 
 def asegurar_indices(conn: sqlite3.Connection) -> None:
     """Índices de las dos búsquedas que el entrenamiento repite por evento.
@@ -358,10 +395,7 @@ def asegurar_indices(conn: sqlite3.Connection) -> None:
     Medido el 2026-12-16 con 502,768 sismos: bloque de 14 días 0,07 → 0,01 ms;
     395 días de la fuente 1,04 → 0,38 ms.
     """
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_sismico_raw_nodo_blk ON "
-        "tbl_historico_sismico_raw"
-        "(id_nodo, timestamp_blk, sismo_count, sismo_max_mag)")
+    asegurar_tabla(conn)
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_fuente_nodo_tiempo_mag ON "
         "tbl_eventos_sismicos_fuente"

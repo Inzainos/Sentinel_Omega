@@ -29,8 +29,8 @@ def _db(tmp_path, sin=()):
             c.execute(f"INSERT INTO {tabla} (fase) VALUES ('reconocimiento')")
     c.executemany("INSERT INTO TBL_JUEZ_AUDITORIA (fase) VALUES (?)",
                   [(f,) for f in REALES + ("backtest", "trasfondo")])
-    c.execute("CREATE TABLE tbl_historico_sismico_raw (id INTEGER)")
-    c.execute("INSERT INTO tbl_historico_sismico_raw VALUES (1)")
+    c.execute("CREATE TABLE mat_sismicidad_hora_nodo (id INTEGER)")
+    c.execute("INSERT INTO mat_sismicidad_hora_nodo VALUES (1)")
     c.commit()
     return ruta, c
 
@@ -44,7 +44,7 @@ def test_vacia_todo_lo_aprendido_y_conserva_lo_real(tmp_path):
     assert ma.restos(c) == {}
     quedan = {r[0] for r in c.execute("SELECT fase FROM TBL_JUEZ_AUDITORIA")}
     assert quedan == set(REALES)
-    assert c.execute("SELECT COUNT(*) FROM tbl_historico_sismico_raw").fetchone()[0] == 1
+    assert c.execute("SELECT COUNT(*) FROM mat_sismicidad_hora_nodo").fetchone()[0] == 1
 
 
 def test_na_es_solo_tabla_inexistente(tmp_path):

@@ -90,7 +90,7 @@ def _ventana(conn: sqlite3.Connection, ts_ancla: str) -> list:
     ini = f"datetime('{ts_ancla[:19]}', '-{VENTANA_H} hours')"
     cols = ", ".join(col for _, col in SERIES)
     return conn.execute(
-        f"SELECT timestamp_blk, {cols} FROM tbl_clima_espacial_raw "
+        f"SELECT timestamp_blk, {cols} FROM view_clima_espacial "
         f"WHERE timestamp_blk >= {ini} AND timestamp_blk < '{ts_ancla[:19]}' "
         "ORDER BY timestamp_blk"
     ).fetchall()
@@ -162,7 +162,7 @@ def _muestrear_anclas(conn: sqlite3.Connection, n_m6=800, n_m5=800,
     anclas += [(ts, _familia(ec)) for ts, ec in filas]
     filas = conn.execute(
         "SELECT timestamp_blk, id_nodo, sismo_max_mag "
-        "FROM tbl_historico_sismico_raw WHERE sismo_max_mag >= 4.5 "
+        "FROM mat_sismicidad_hora_nodo WHERE sismo_max_mag >= 4.5 "
         "ORDER BY timestamp_blk"
     ).fetchall()
     vistos: dict = {}
@@ -306,7 +306,7 @@ def tono_actual(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
                     "construir_centroides() (audit 2026-10-21)")
         return None
     fila = conn.execute(
-        "SELECT MAX(timestamp_blk) FROM tbl_clima_espacial_raw"
+        "SELECT MAX(timestamp_blk) FROM view_clima_espacial"
     ).fetchone()
     if not fila or not fila[0]:
         return None

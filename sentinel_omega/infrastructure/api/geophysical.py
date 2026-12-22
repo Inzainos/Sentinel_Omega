@@ -28,7 +28,7 @@ IERS_FINALS_URL = "https://maia.usno.navy.mil/ser7/finals.daily"
 # (LOD vacío en la cola de predicción lejana --- "NOT ALWAYS FILLED" en el
 # readme --- y el parser lo salta). Es el que hace falta para rellenar el LOD
 # histórico de tbl_astronomia_cinematica, que estaba en 0.0 en sus 280.352
-# filas.
+# filas (desde el 2026-12-22 va por día a fact_iers_lod_diario).
 #
 # Formato ancho fijo (ser7/readme.finals): MJD en cols 8-15, LOD en cols
 # 80-86 en ms. Verificado contra el archivo real el 2026-10-25.

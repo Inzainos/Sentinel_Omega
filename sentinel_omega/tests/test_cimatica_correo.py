@@ -184,16 +184,16 @@ class TestEntrenarCimatica:
         for h in range(336):
             ts = (base - timedelta(hours=336 - h)).strftime("%Y-%m-%d %H:%M")
             db.execute(
-                "INSERT OR IGNORE INTO tbl_clima_espacial_raw "
+                "INSERT OR IGNORE INTO fact_clima_legado "
                 "(timestamp_blk, bz_promedio, bz_min, bz_derivada, "
                 " viento_solar_avg, viento_solar_max, kp_max, kp_promedio, "
                 " proton_flux_10mev) VALUES (?,?,?,?,?,?,?,?,?)",
                 (ts, -3.0, -11.0, 0.4, 430.0, 600.0, 5.5, 3.0, 12.0))
         ts_evento = base.strftime("%Y-%m-%d %H:%M")
         db.execute(
-            "INSERT INTO tbl_historico_sismico_raw "
-            "(timestamp_blk, id_nodo, sismo_count, sismo_max_mag) "
-            "VALUES (?, 14, 3, 5.2)", (ts_evento,))
+            "INSERT INTO mat_sismicidad_hora_nodo "
+            "(timestamp_blk, id_nodo, sismo_count, chicos_count, sismo_max_mag) "
+            "VALUES (?, 14, 3, 0, 5.2)", (ts_evento,))
         db.commit()
 
         from sentinel_omega.core.firmas.cimatica import entrenar_cimatica

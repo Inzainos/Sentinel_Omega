@@ -223,7 +223,7 @@ class Beta2Agent(BaseAgent):
             return base
         # Cuenta lo del mínimo de los bots para arriba; lo de abajo solo se
         # identifica (`identifica_chico`), sin volverse el match (2026-12-17).
-        from sentinel_omega.infrastructure.pipeline.entrenamiento import es_prioridad
+        from sentinel_omega.core.clases_evento import es_prioridad
         prioridad = np.array([es_prioridad((p or {}).get("event_class"))
                               for p in pats])
         chicos = np.where(prioridad, -np.inf, sims)

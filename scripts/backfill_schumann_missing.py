@@ -2,7 +2,7 @@
 """
 Backfill Schumann daily cut for missing days.
 
-Acumula días faltantes en tbl_schumann_diario (actividad IS NULL o fuente='tomsk_fallido')
+Acumula días faltantes en view_schumann_diario (actividad IS NULL o fuente='tomsk_fallido')
 y los procesa cuando Tomsk vuelve a responder.
 
 Uso:
@@ -37,7 +37,7 @@ MISSING_FILE = ESTADO_DIR / "missing_schumann_days.txt"
 
 def get_missing_days(conn, start, end):
     cur = conn.execute(
-        "SELECT fecha FROM tbl_schumann_diario WHERE fecha BETWEEN ? AND ? AND (actividad IS NULL OR fuente = 'tomsk_fallido') ORDER BY fecha",
+        "SELECT fecha FROM view_schumann_diario WHERE fecha BETWEEN ? AND ? AND (actividad IS NULL OR fuente = 'tomsk_fallido') ORDER BY fecha",
         (start, end)
     )
     return [r[0] for r in cur.fetchall()]
