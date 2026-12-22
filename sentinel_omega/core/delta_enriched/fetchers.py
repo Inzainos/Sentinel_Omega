@@ -592,6 +592,23 @@ def fetch_schumann(days: int = 30) -> Optional[SchumannData]:
     final tiene < 7 días se devuelve igual (el cruce la descarta y lo
     registra) — no se inventa nada.
     """
+    # Fix 2026-12-19 (orden del Capitán: fixear): el TXT de Tomsk es
+    # legacy y está caído (404 desde 2026-09); probarlo primero costaba
+    # hasta 12 intentos x 10 s en serie dentro de cada ciclo — medido en
+    # vivo 19.41 s en schumann, y con el host en blackhole era el cuelgue
+    # que mataba el ciclo. El diario es la historia canónica (H20): va
+    # primero con el punto WPC de hoy; el TXT queda como último recurso
+    # con timeout corto, antes del LOCF.
+    diario = _schumann_from_diario(days)
+    wpc = _schumann_from_wpc()
+    serie = _merge_schumann_hoy(diario, wpc)
+    if serie is not None:
+        if len(serie.dates) < 7:
+            logger.warning(
+                "Schumann: serie corta (%d días, <7) — el cruce no tendrá "
+                "pares de schumann_amplitude", len(serie.dates))
+        return serie
+
     import urllib.request
 
     end = datetime.now(timezone.utc)
@@ -607,7 +624,7 @@ def fetch_schumann(days: int = 30) -> Optional[SchumannData]:
             url = f"{scheme}://sosrff.tsu.ru/new/shf{ym}.txt"
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": "SentinelOmega/2.5"})
-                with urllib.request.urlopen(req, timeout=10) as resp:
+                with urllib.request.urlopen(req, timeout=3) as resp:
                     for line in resp.read().decode("utf-8", errors="replace").splitlines():
                         parts = line.split()
                         if len(parts) >= 6:
@@ -646,16 +663,7 @@ def fetch_schumann(days: int = 30) -> Optional[SchumannData]:
                 freq_deviation=freq_arr - _SR1_BASELINE_HZ,
             )
 
-    logger.warning("Tomsk Schumann TXT unavailable (404) — trying diario, WPC, DB LOCF")
-    diario = _schumann_from_diario(days)
-    wpc = _schumann_from_wpc()
-    serie = _merge_schumann_hoy(diario, wpc)
-    if serie is not None:
-        if len(serie.dates) < 7:
-            logger.warning(
-                "Schumann: serie corta (%d días, <7) — el cruce no tendrá "
-                "pares de schumann_amplitude", len(serie.dates))
-        return serie
+    logger.warning("Schumann: diario/WPC/TXT sin serie — DB LOCF")
     return _schumann_from_db(days)
 
 
@@ -855,11 +863,35 @@ def fetch_all(days: int = 30, trends_geo: str = "") -> FetchedData:
     Each sub-fetch is isolated — one failure does not abort the others.
     """
     logger.info("Fetching Delta data for the last %d days …", days)
+    # Fix 2026-12-19: las 4 fuentes son independientes; en serie sumaban
+    # sus timeouts y colgaban la etapa fetch_delta (32 s y >45 s medidos
+    # en vivo). En paralelo, la etapa tarda lo que la fuente más lenta.
+    from concurrent.futures import ThreadPoolExecutor
+
+    tareas = {
+        "prices": lambda: fetch_prices(days),
+        "space_weather": lambda: _mejor_space_weather(days),
+        "schumann": lambda: fetch_schumann(days),
+        "trends": lambda: fetch_trends(days, geo=trends_geo),
+    }
+    datos = {}
+    _t0 = time.monotonic()
+    with ThreadPoolExecutor(max_workers=len(tareas),
+                            thread_name_prefix="delta-enriched") as pool:
+        futuros = {n: pool.submit(fn) for n, fn in tareas.items()}
+        for nombre, futuro in futuros.items():
+            try:
+                datos[nombre] = futuro.result()
+                logger.info("Delta enriched %s %.2fs", nombre,
+                            time.monotonic() - _t0)
+            except Exception as exc:
+                logger.warning("Delta enriched %s failed: %s", nombre, exc)
+                datos[nombre] = None
     return FetchedData(
         window_days=days,
         fetched_at=datetime.now(timezone.utc).isoformat(),
-        prices=fetch_prices(days),
-        space_weather=_mejor_space_weather(days),
-        schumann=fetch_schumann(days),
-        trends=fetch_trends(days, geo=trends_geo),
+        prices=datos["prices"],
+        space_weather=datos["space_weather"],
+        schumann=datos["schumann"],
+        trends=datos["trends"],
     )

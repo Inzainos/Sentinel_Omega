@@ -300,7 +300,13 @@ class SentinelOrchestrator:
                         )
                         self._status.alerts_dispatched += 1
                     except Exception as _e:
-                        logger.debug("precursor ingest failed: %s", _e)
+                        # Corrección 2026-12-19: era logger.debug y el
+                        # fallo de despacho quedaba invisible (detección
+                        # TSUNAMI 2026-12-18 sin rastro). Warning con tipo.
+                        logger.warning(
+                            "precursor dispatch failed tipo=%s: %s",
+                            getattr(detection.tipo, "value",
+                                    str(detection.tipo)), _e)
                     # Fotos por ciclo desactivadas (ruido). Van en el digest / Mini App.
 
         muro_msg = None

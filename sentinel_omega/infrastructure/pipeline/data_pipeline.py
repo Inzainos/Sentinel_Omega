@@ -627,19 +627,70 @@ class GeodynamicPipeline:
         """
         Fetch financial + sentiment data for Delta.
         Crypto (Fear & Greed, BTC dominance), Bolsa (VIX, sectors, yield spread).
-        """
-        result: Dict[str, Any] = {}
 
+        Fix 2026-12-19 (orden del Capitán: fixear, no solo contener): las
+        fuentes son independientes y antes corrían EN SERIE — ~15 llamadas
+        HTTP de hasta 15 s cada una, BTCUSDT pedido 4 veces, y el
+        enriquecido detrás. Con red degradada la suma pasaba el timeout de
+        etapa (medido en vivo: 32.33 s y >45 s en ciclos consecutivos) y
+        el 2026-12-18 colgó el ciclo entero 93 veces. Ahora corren en
+        paralelo con el mismo timeout por fuente, BTCUSDT una sola vez, y
+        la etapa tarda lo que la fuente más lenta, no la suma. Semántica
+        intacta: mismas claves, failures/sources_ok, LOCF y persistencia.
+        """
+        from concurrent.futures import ThreadPoolExecutor
+
+        def _enriquecido():
+            from sentinel_omega.core.delta_enriched.fetchers import fetch_all
+            from sentinel_omega.core.delta_enriched.composite import run_composite
+
+            enriched_data = fetch_all(days=14)
+            return enriched_data, run_composite(enriched_data, window_days=14)
+
+        tareas = {
+            "fgi": fetch_fear_greed_index,
+            "dominance": fetch_coingecko_dominance,
+            "klines_BTCUSDT": lambda: fetch_binance_klines("BTCUSDT", limit=30),
+            "klines_ETHUSDT": lambda: fetch_binance_klines("ETHUSDT", limit=30),
+            "klines_SOLUSDT": lambda: fetch_binance_klines("SOLUSDT", limit=30),
+            "klines_BNBUSDT": lambda: fetch_binance_klines("BNBUSDT", limit=30),
+            "klines_XRPUSDT": lambda: fetch_binance_klines("XRPUSDT", limit=30),
+            "vix": fetch_vix,
+            "btc_yahoo": lambda: fetch_yahoo_quote("BTC-USD", days=15),
+            "spread": fetch_yield_spread,
+            "sectores": lambda: fetch_sector_etfs(days=30),
+            "enriquecido": _enriquecido,
+        }
+        datos: Dict[str, Any] = {}
+        _t0 = time.monotonic()
+        with ThreadPoolExecutor(max_workers=len(tareas),
+                                thread_name_prefix="delta-fetch") as pool:
+            futuros = {nombre: pool.submit(fn) for nombre, fn in tareas.items()}
+            for nombre, futuro in futuros.items():
+                try:
+                    datos[nombre] = futuro.result()
+                    logger.info("Delta fetch %s %.2fs", nombre,
+                                time.monotonic() - _t0)
+                except Exception as exc:
+                    # Antes, una excepción en una fuente abortaba el resto
+                    # del fetch en serie; ahora degrada solo esa fuente y
+                    # queda registrada por nombre (nunca en silencio).
+                    logger.warning("Delta fetch %s failed: %s", nombre,
+                                   sin_credenciales(exc))
+                    datos[nombre] = None
+
+        result: Dict[str, Any] = {}
         failures = []
         sources_ok = []
-        fg = fetch_fear_greed_index()
+
+        fg = datos["fgi"]
         if fg and fg.get("value") is not None:
             result["fear_greed"] = fg["value"]
             sources_ok.append("fgi")
         else:
             failures.append("fgi")
 
-        dominance = fetch_coingecko_dominance()
+        dominance = datos["dominance"]
         if dominance and dominance.get("btc") is not None:
             result["btc_dominance"] = float(dominance.get("btc")) / 100.0
             sources_ok.append("btc_dominance")
@@ -647,17 +698,18 @@ class GeodynamicPipeline:
             failures.append("btc_dominance")
 
         crypto_ratios: Dict[str, float] = {}
+        btc_klines = datos["klines_BTCUSDT"]
         for symbol in ("ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"):
-            df = fetch_binance_klines(symbol, limit=30)
-            btc_df = fetch_binance_klines("BTCUSDT", limit=30)
-            if df is not None and btc_df is not None:
-                if "close" in df.columns and "close" in btc_df.columns:
-                    ratio = float(df["close"].iloc[-1]) / max(float(btc_df["close"].iloc[-1]), 1)
+            df = datos[f"klines_{symbol}"]
+            if df is not None and btc_klines is not None:
+                if "close" in df.columns and "close" in btc_klines.columns:
+                    ratio = float(df["close"].iloc[-1]) / max(
+                        float(btc_klines["close"].iloc[-1]), 1)
                     crypto_ratios[symbol.replace("USDT", "")] = ratio
         if crypto_ratios:
             result["crypto_ratios"] = crypto_ratios
 
-        vix_df = fetch_vix()
+        vix_df = datos["vix"]
         if vix_df is not None and "close" in vix_df.columns and len(vix_df):
             result["vix"] = float(vix_df["close"].iloc[-1])
             sources_ok.append("vix")
@@ -666,7 +718,7 @@ class GeodynamicPipeline:
 
         # BTC volatility window (Yahoo, no key) — same units as Delta's
         # trained firma features, so live states can match trained memory.
-        btc_df = fetch_yahoo_quote("BTC-USD", days=15)
+        btc_df = datos["btc_yahoo"]
         if btc_df is not None and "close" in btc_df.columns and len(btc_df) >= 3:
             closes = btc_df["close"].dropna()
             vol = (closes.pct_change().abs() * 100).dropna()
@@ -685,14 +737,14 @@ class GeodynamicPipeline:
                 result["btc_precio_usd"] = float(closes.iloc[-1])
                 result["btc_vol_24h"] = float(vol.iloc[-1])
 
-        spread = fetch_yield_spread()
+        spread = datos["spread"]
         if spread is not None:
             result["yield_spread"] = spread
             sources_ok.append("yield_spread")
         else:
             failures.append("yield_spread")
 
-        sector_dfs = fetch_sector_etfs(days=30)
+        sector_dfs = datos["sectores"] or {}
         sector_caps: Dict[str, float] = {}
         for etf, df in sector_dfs.items():
             if "close" in df.columns and "volume" in df.columns:
@@ -714,13 +766,12 @@ class GeodynamicPipeline:
         #   - cross_coupling: qué tan acoplados están el clima espacial / Schumann
         #     con los movimientos financieros en esta ventana de 14 días.
         #   - geophysical_context: contexto Kp/Bz/Schumann para el reporte.
-        # Fail-soft: si falla no bloquea el ciclo.
+        # Fail-soft: si falla no bloquea el ciclo. Corre en paralelo con el
+        # resto desde el fix 2026-12-19; aquí solo se consume el resultado.
         try:
-            from sentinel_omega.core.delta_enriched.fetchers import fetch_all
-            from sentinel_omega.core.delta_enriched.composite import run_composite
-
-            enriched_data = fetch_all(days=14)
-            enriched = run_composite(enriched_data, window_days=14)
+            if datos["enriquecido"] is None:
+                raise RuntimeError("enriquecido sin resultado (ver warning previo)")
+            enriched_data, enriched = datos["enriquecido"]
 
             # T-2 (2026-11-10): round(nan) es nan — el origen del
             # "cross_coupling": NaN en tbl_locf_cache. Solo claves finitas.

@@ -26,6 +26,34 @@ NOAA_BASE = "https://services.swpc.noaa.gov/json/"
 # (connect_timeout, read_timeout) — evita colgarse en conexión establecida sin datos
 TIMEOUT = (5, 10)
 
+def _json_tolerante(resp, fuente: str):
+    """Primer documento JSON completo del cuerpo; sobrante descartado.
+
+    Fix 2026-12-20 (orden del Capitán): los archivos rodantes de NOAA se
+    reescriben cada minuto y a veces el cuerpo llega con datos extra tras
+    el documento («Extra data» medido en viento solar 2026-12-20 00:24;
+    GOES ya lo toleraba desde 2026-10-20). `resp.json()` tiraba el fetch
+    entero; aquí el documento completo se usa y el sobrante se omite con
+    UN warning (regla 10: se ve, pero no se paga con el ciclo). Si ni el
+    primer documento parsea, la excepción sube al fail-soft del caller.
+    """
+    import json as _json
+
+    try:
+        return resp.json()
+    except ValueError:
+        # requests lanza JSONDecodeError (subclase de ValueError). Solo
+        # entonces se recorta el primer documento del texto crudo; el
+        # camino normal sigue siendo resp.json(), que es el contrato que
+        # fijan las pruebas de RTSW (2026-12-22).
+        data, _consumido = _json.JSONDecoder().raw_decode(resp.text)
+        logger.warning(
+            "%s: cuerpo con datos extra tras el documento JSON "
+            "(%d chars) — documento completo usado, sobrante omitido",
+            fuente, len(resp.text))
+        return data
+
+
 
 @circuit("noaa_kp")
 def fetch_kp_index() -> Optional[pd.DataFrame]:
@@ -62,7 +90,7 @@ def fetch_kp_index() -> Optional[pd.DataFrame]:
     try:
         resp = get_session().get(url, timeout=TIMEOUT)
         resp.raise_for_status()
-        data = resp.json()
+        data = _json_tolerante(resp, "Kp")
         df = pd.DataFrame(data)
         if "kp_index" in df.columns and "time_tag" in df.columns:
             df["time_tag"] = pd.to_datetime(df["time_tag"])
@@ -194,7 +222,7 @@ def fetch_electron_flux() -> Optional[pd.DataFrame]:
     try:
         resp = get_session().get(url, timeout=TIMEOUT)
         resp.raise_for_status()
-        data = resp.json()
+        data = _json_tolerante(resp, "electron_flux")
         df = pd.DataFrame(data)
         if "time_tag" in df.columns and "flux" in df.columns:
             df["time_tag"] = pd.to_datetime(df["time_tag"])
@@ -225,7 +253,7 @@ def fetch_proton_flux(energy: str = ">=10 MeV") -> Optional[pd.DataFrame]:
     try:
         resp = get_session().get(url, timeout=TIMEOUT)
         resp.raise_for_status()
-        df = pd.DataFrame(resp.json())
+        df = pd.DataFrame(_json_tolerante(resp, "proton_flux"))
         if {"time_tag", "flux", "energy"}.issubset(df.columns):
             df = df[df["energy"] == energy].copy()
             df["time_tag"] = pd.to_datetime(df["time_tag"])
@@ -275,7 +303,7 @@ def fetch_solar_wind() -> Optional[pd.DataFrame]:
     try:
         resp = get_session().get(url, timeout=TIMEOUT)
         resp.raise_for_status()
-        data = resp.json()
+        data = _json_tolerante(resp, "solar_wind")
         df = _rtsw_validas(pd.DataFrame(data))
         if df.empty:
             logger.warning("Solar wind: sin filas RTSW activas con overall_quality==0 — sin dato")
@@ -309,7 +337,7 @@ def fetch_mag_field() -> Optional[pd.DataFrame]:
     try:
         resp = get_session().get(url, timeout=TIMEOUT)
         resp.raise_for_status()
-        data = resp.json()
+        data = _json_tolerante(resp, "mag_field")
         df = _rtsw_validas(pd.DataFrame(data))
         if df.empty:
             logger.warning("Magnetometer: sin filas RTSW activas con overall_quality==0 — sin dato")

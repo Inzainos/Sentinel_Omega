@@ -338,6 +338,54 @@ class AlertTemplates:
             severity=Severity.AZUL,
             alert_type="HEARTBEAT",
         )
+
+# ─── Historial por alerta (corrección 2026-12-19) ─────────────────────
+# La detección TSUNAMI del 2026-12-18 no dejó rastro verificable de su
+# despacho: la cola de Telegram no guarda historial por alerta y el
+# correo (tbl_correo_salida) nunca estuvo cableado. Cada despacho de
+# AlertService deja ahora una fila en tbl_alertas_historial con tipo,
+# severidad, canal y acción (sent/buffered/failed/log). Fail-soft: si
+# la DB no responde, la alerta sigue su camino y el fallo se registra.
+def _registrar_historial(msg, canal: str, accion: str, detalle: str = "") -> None:
+    try:
+        import sqlite3
+        from sentinel_omega.infrastructure.database.ruta_db import (
+            ruta_db_canonica,
+        )
+        ruta = ruta_db_canonica()
+        # Nunca crear la DB: ruta_db es puerto de solo lectura y la
+        # suite apunta SENTINEL_DB a un archivo inexistente a propósito;
+        # crearlo aquí cambiaba el comportamiento de los lectores que
+        # distinguen ausencia de presencia (test_mensajes, 2026-12-19).
+        if not ruta.exists():
+            return
+        conn = sqlite3.connect(str(ruta), timeout=5.0)
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS tbl_alertas_historial ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "creado_at TEXT NOT NULL DEFAULT (datetime('now')), "
+                "alert_type TEXT NOT NULL, severity TEXT, subject TEXT, "
+                "canal TEXT NOT NULL, accion TEXT NOT NULL, detalle TEXT)"
+            )
+            conn.execute(
+                "INSERT INTO tbl_alertas_historial "
+                "(alert_type, severity, subject, canal, accion, detalle) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (msg.alert_type, msg.severity.value,
+                 # Criterio Ciberseguridad 2026-12-19: historial sin
+                 # payload sensible — hash del asunto, no el texto.
+                 "sha256:" + __import__("hashlib").sha256(
+                     msg.subject.encode("utf-8")).hexdigest()[:16],
+                 canal, accion, detalle[:500]),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 — fail-soft, nunca bloquea
+        logger.warning("historial de alerta no registrado (%s): %s",
+                       msg.alert_type, exc)
+
 class AlertService:
     def __init__(self, dry_run: Optional[bool] = None):
         if dry_run is None: dry_run = os.environ.get("SENTINEL_DRY_RUN","").lower() in ("1","true","yes")
@@ -348,6 +396,7 @@ class AlertService:
         if "log" in channels:
             logger.info(f"ALERT [{msg.severity.value}/{msg.alert_type}] {msg.subject}")
             results["log"] = True
+            _registrar_historial(msg, "log", "log")
         if "telegram" in channels:
             try:
                 from sentinel_omega.infrastructure.messaging.consenso_vigilante import get_vigilante
@@ -362,10 +411,17 @@ class AlertService:
                 results["telegram_buffered"] = routed.get("action") == "buffered"
                 results["telegram"] = results["telegram_sent"] or results["telegram_buffered"]
                 results["telegram_action"] = routed.get("action")  # type: ignore[assignment]
+                _registrar_historial(
+                    msg, "telegram",
+                    "sent" if results["telegram_sent"]
+                    else "buffered" if results["telegram_buffered"]
+                    else str(routed.get("action") or "sin_accion"))
             except Exception as e:
                 from sentinel_omega.infrastructure.api.telegram import sin_token
                 logger.error("Telegram vigilante dispatch failed: %s", sin_token(e))
                 results["telegram"] = False
+                _registrar_historial(msg, "telegram", "failed",
+                                     type(e).__name__)
         return results
     def flush_digest(self, snapshot: Optional[Dict]=None) -> bool:
         """Hourly concentrado. Always attempts to send (dry_run logs only)."""

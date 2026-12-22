@@ -17,6 +17,8 @@ import json
 import logging
 import math
 import signal
+import threading
+import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -46,6 +48,51 @@ from sentinel_omega.layers.geodynamic.loki.agent import LokiAgent
 from sentinel_omega.infrastructure.pipeline.data_pipeline import GeodynamicPipeline
 
 logger = logging.getLogger(__name__)
+
+# ─── Etapas del ciclo con timeout (corrección 2026-12-19) ─────────────
+# El 2026-12-18 un fetch colgado bloqueó el ciclo entero: la guarda
+# CYCLE_TIMEOUT_S (420 s) mató el proceso y cada instancia nueva se
+# colgó igual en su primer fetch — 93 reinicios entre 10:32 y 21:21 CST,
+# 10 h de filas perdidas. Cada etapa de red/DB corre ahora en un hilo
+# daemon con timeout propio (el patrón que alfa2 ya usaba): si se
+# cuelga, se corta, queda registrada por nombre y el ciclo sigue con el
+# default fail-soft de siempre. La duración de cada etapa se registra
+# en el log y en el resumen de tiempos del ciclo.
+def _etapa(nombre, fn, timeout_s, default, tiempos):
+    """Ejecuta fn() en hilo daemon con timeout; nunca bloquea el ciclo.
+
+    Devuelve el resultado de fn() o `default` si revienta o se cuelga.
+    Registra tiempos[nombre] = duración en s, o None si hubo timeout.
+    """
+    caja = {}
+
+    def _correr():
+        try:
+            caja["valor"] = fn()
+        except Exception as exc:  # noqa: BLE001 — fail-soft por etapa
+            caja["error"] = exc
+
+    hilo = threading.Thread(target=_correr, daemon=True, name=f"etapa-{nombre}")
+    inicio = time.monotonic()
+    hilo.start()
+    hilo.join(timeout=timeout_s)
+    dur = time.monotonic() - inicio
+    if hilo.is_alive():
+        tiempos[nombre] = None
+        logger.warning(
+            "ETAPA %s TIMEOUT (>%ss) — se continúa sin ella; "
+            "el hilo colgado queda daemon y no bloquea el ciclo",
+            nombre, timeout_s,
+        )
+        return default
+    tiempos[nombre] = round(dur, 2)
+    if "error" in caja:
+        logger.warning("ETAPA %s falló en %.2fs (non-blocking): %s",
+                       nombre, dur, caja["error"])
+        return default
+    logger.info("ETAPA %s %.2fs", nombre, dur)
+    return caja.get("valor", default)
+
 
 
 # ─── Modelos callados por FUGA de presencia ──────────────────────────────────
@@ -1100,51 +1147,51 @@ class GeodynamicLayerRunner:
 
     def run(self, financial_data: Optional[Dict] = None) -> ConsensusResult:
         logger.info("=== Sentinel Omega Cycle ===")
+        # Corrección 2026-12-19: tiempos por etapa del ciclo. Cada etapa
+        # de red/DB va en hilo con timeout (_etapa); el resumen se
+        # registra al cerrar el ciclo para identificar la etapa lenta
+        # sin adivinar (bucle CYCLE TIMEOUT del 2026-12-18).
+        tiempos: Dict[str, Optional[float]] = {}
+        self._tiempos_ciclo = tiempos
 
         self._bind_locf()
 
-        # T-4 (2026-11-10): fail-soft simetrico — alfa1/beta2/delta con
-        # el mismo try/except que ya tenian beta1 y el fetch de atencion.
-        # Un fetch que revienta ya no aborta el ciclo entero.
-        try:
-            alfa1_data = self.pipeline.fetch_alfa1_data()
-        except Exception as e:
-            logger.warning(f"Alfa-1 fetch failed (non-blocking): {e}")
-            alfa1_data = {}
-        try:
-            beta1_data = self.pipeline.fetch_beta1_data()
-        except Exception as e:
-            logger.warning(f"Beta-1 fetch failed (non-blocking): {e}")
-            beta1_data = {}
-        try:
-            beta2_data = self.pipeline.fetch_beta2_data()
-        except Exception as e:
-            logger.warning(f"Beta-2 fetch failed (non-blocking): {e}")
-            beta2_data = {}
-        try:
-            delta_data = self.pipeline.fetch_delta_data()
-        except Exception as e:
-            logger.warning(f"Delta fetch failed (non-blocking): {e}")
-            delta_data = {}
+        # T-4 (2026-11-10): fail-soft simetrico — un fetch que revienta
+        # no aborta el ciclo entero. Corrección 2026-12-19: tampoco uno
+        # que se cuelga; cada fetch tiene timeout propio de 45 s.
+        alfa1_data = _etapa("fetch_alfa1", self.pipeline.fetch_alfa1_data,
+                            45, {}, tiempos)
+        beta1_data = _etapa("fetch_beta1", self.pipeline.fetch_beta1_data,
+                            45, {}, tiempos)
+        beta2_data = _etapa("fetch_beta2", self.pipeline.fetch_beta2_data,
+                            45, {}, tiempos)
+        delta_data = _etapa("fetch_delta", self.pipeline.fetch_delta_data,
+                            45, {}, tiempos)
 
         # GOES X-ray + Google Trends (2026-10-18: el bot Júpiter está
         # RETIRADO; el fetch — ahora `fetch_space_weather_attention()` —
         # y la persistencia SIGUEN porque alimentan la memoria de alfa2
         # (xray_*) y delta (trends_mean) vía tbl_xray_vivo / tbl_trends_vivo).
-        atencion_data: Optional[Dict] = None
-        try:
-            atencion_data = self.pipeline.fetch_space_weather_attention()
-        except Exception as e:
-            logger.warning(f"GOES/Trends fetch failed (non-blocking): {e}")
+        atencion_data: Optional[Dict] = _etapa(
+            "fetch_atencion", self.pipeline.fetch_space_weather_attention,
+            45, None, tiempos)
 
         # Frontera única de persistencia (antes: cuatro try/except dispersos,
         # cada uno con su propio formato de silencio).
-        self._persistir_operativa(alfa1_data, beta1_data, atencion_data)
+        _etapa("persistir_operativa",
+               lambda: self._persistir_operativa(alfa1_data, beta1_data,
+                                                 atencion_data),
+               45, None, tiempos)
 
+        _t0 = time.monotonic()
         risk = self._compute_precursor_risk(alfa1_data, beta1_data, beta2_data)
+        tiempos["riesgo"] = round(time.monotonic() - _t0, 2)
+        logger.info("ETAPA riesgo %.2fs", tiempos["riesgo"])
 
-        hurricane_data = self._fetch_hurricane_data()
-        rayos_data = self._rayos_glm()
+        hurricane_data = _etapa("huracanes", self._fetch_hurricane_data,
+                                30, {"status": "unavailable"}, tiempos)
+        rayos_data = _etapa("rayos_glm", self._rayos_glm,
+                            30, None, tiempos)
         # D-01 (bloque B): fail-soft — el scanner es el único paso del
         # ciclo sin try/except (todos los fetch de arriba lo tienen). Si
         # scan revienta (p. ej. el TypeError del clon: detect_silent_trigger
@@ -1153,20 +1200,23 @@ class GeodynamicLayerRunner:
         # (core/precursor/precursor_types.py:233) y el journal lleva 0
         # TypeError — el endurecimiento es preventivo, no un fix de un
         # error vivo. Sin detecciones el muro evalúa 0 paredes activas.
-        try:
-            detections = self.scanner.scan(
+        detections = _etapa(
+            "scanner",
+            lambda: self.scanner.scan(
                 alfa1_data, beta1_data, beta2_data,
                 hurricane_data=hurricane_data,
                 financial_data=delta_data,
                 risk=risk,
                 rayos_data=rayos_data,
-            )
-        except Exception as e:  # noqa: BLE001 — D-01: fail-soft, el ciclo sigue
-            logger.warning("Scanner failed (fail-soft, sin detecciones): %s", e)
-            detections = []
+            ),
+            45, [], tiempos)
         self.last_detections = detections
 
-        muro_result = self.muro.evaluate(detections)
+        muro_default = self.last_muro or MuroResult(
+            timestamp=time.time(), walls_active=0, total_walls=4,
+            correlation_score=0.0, muro_breach=False)
+        muro_result = _etapa("muro", lambda: self.muro.evaluate(detections),
+                             30, muro_default, tiempos)
         self.last_muro = muro_result
 
         self.alfa1.ingest(alfa1_data)
@@ -1328,4 +1378,5 @@ class GeodynamicLayerRunner:
             f"fantasma={risk.fantasma:.2f}, precursors={len(detections)}, "
             f"muro={muro_result.walls_active}/{muro_result.total_walls})"
         )
+        logger.info("TIEMPOS CICLO %s", tiempos)
         return consensus

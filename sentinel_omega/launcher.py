@@ -77,6 +77,37 @@ logging.basicConfig(
     format="%(asctime)s [LAUNCHER] %(levelname)s %(message)s",
     handlers=_handlers,
 )
+
+
+# ─── Redacción global de credenciales en log (corrección 2026-12-19) ──
+# Criterio Ciberseguridad F5-9: 2,301 ocurrencias de URLs
+# api.telegram.org/bot<token> en el journal. sin_token/sin_credenciales
+# solo cubría los logger.error que lo llamaban a mano; cualquier otra
+# excepción con URL (requests/httpx) filtraba el token vigente. Este
+# filtro redacta TODO registro que pasa por los handlers del proceso,
+# por patrón, sin comparar contra el env. El token vive solo en env.
+class _FiltroRedaccion(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            from sentinel_omega.infrastructure.api._redact import (
+                sin_credenciales,
+            )
+            if isinstance(record.msg, str):
+                record.msg = sin_credenciales(record.msg)
+            if record.args:
+                record.args = tuple(
+                    sin_credenciales(a) if isinstance(a, (str, Exception))
+                    else a
+                    for a in (record.args if isinstance(record.args, tuple)
+                              else (record.args,))
+                )
+        except Exception:
+            pass  # redactar nunca debe tumbar el logging
+        return True
+
+
+for _h in _handlers:
+    _h.addFilter(_FiltroRedaccion())
 logger = logging.getLogger(__name__)
 if _aviso_log:
     logger.warning(_aviso_log)
