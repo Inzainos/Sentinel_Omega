@@ -2,7 +2,13 @@
 
 ## [Unreleased] - 2026-12-22 (noche, 2) — SPA: números redondeados y sin ceros de calma inventados
 
-Rama local `local/fantasma-eje-1222` (worktree `wt_deamonx/sentinel-fantasma-eje`).
+Rama local `local/fantasma-eje-1222` (worktree `wt_deamonx/sentinel-fantasma-eje`), unida con
+fast-forward a `local/drift-2026-11-12` y **desplegada el 2026-12-22 a las 18:15 CST con GO del
+Capitán**: respaldo en `_trabajo/respaldos/spa-dist-antes-eje-20261222` (comparado, idéntico),
+SPA compilada aparte (`index-Bjhf8n49.js`, el mismo hash del worktree) y cambiada con `mv`. Sin
+reinicio de servicios. Verificado en producción: 12 pestañas sin errores y sin números de 6+
+decimales; FANTASMA 6.89, eje 0-90, Umbral rentable 0.091. Revertir:
+`mv dist dist-roto && cp -a _trabajo/respaldos/spa-dist-antes-eje-20261222 dist`.
 
 - **Eje del Fantasma:** el tope era `max(valor, 77.7) × 1.15` = 89.35499999999999 y recharts lo
   ponía tal cual como última etiqueta. `lib/fantasma.ts` (`dominioFantasma`) lo redondea hacia
