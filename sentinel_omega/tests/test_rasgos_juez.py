@@ -1,4 +1,9 @@
-"""La reconstrucción de rasgos del Juez: que sea dato real, no relleno.
+"""Los lectores de telemetría del Juez (`rasgos_en`): que sea dato real, no relleno.
+
+RETIRADA 2026-12-04 (A.8, M3-M29/M31, GO del Capitán): la reconstrucción
+(`reconstruir_faltantes`, `cargar_reconstruidos`, `asegurar_tabla`) y su tabla
+`tbl_juez_rasgos_reconstruidos` se retiraron; las pruebas que las cubrían se
+retiraron con ellas. Lo que queda aquí defiende `rasgos_en`.
 
 Contexto (2026-09-26): 19.791 de las 21.204 filas vivas juzgadas llevaban
 `features_generales` vacío, y los 313 FALLO --- la única casilla que pesa 10 ---
@@ -12,7 +17,6 @@ sé» para el modelo sólo si nadie lo escribe como si fuera medido.
 
 from __future__ import annotations
 
-import json
 import sqlite3
 
 import pytest
@@ -22,10 +26,7 @@ from sentinel_omega.models.rasgos_juez import (
     RASGOS_VALIDADOS,
     VENTANA_H,
     _no_muy_vieja,
-    asegurar_tabla,
-    cargar_reconstruidos,
     rasgos_en,
-    reconstruir_faltantes,
 )
 
 
@@ -46,7 +47,7 @@ def base(tmp_path):
             bz_max REAL, viento_solar_avg REAL, viento_solar_max REAL,
             kp_max REAL, kp_promedio REAL, proton_flux_10mev REAL
         );
-        CREATE TABLE tbl_historico_sismico_raw (
+        CREATE TABLE mat_sismicidad_hora_nodo (
             timestamp_blk TEXT, id_nodo TEXT, sismo_count INTEGER, sismo_max_mag REAL
         );
         CREATE TABLE tbl_desgasificacion_raw (
@@ -70,6 +71,8 @@ def base(tmp_path):
             timestamp_blk TEXT, flux_max REAL, flux_avg REAL, banda TEXT
         );
         CREATE TABLE tbl_trends_vivo (fecha TEXT, solar_interest REAL);
+        CREATE TABLE fact_atencion_trends (id INTEGER PRIMARY KEY, fecha TEXT UNIQUE, solar_interest REAL);
+        CREATE TABLE fact_atencion_wiki (id INTEGER PRIMARY KEY, fecha TEXT UNIQUE, solar_interest REAL);
         CREATE TABLE tbl_cobertura_satelital_historico (
             timestamp_blk TEXT, zona TEXT, coverage_score REAL,
             thermal_anomalies INTEGER, clear_passes INTEGER, total_passes INTEGER,
@@ -82,12 +85,61 @@ def base(tmp_path):
 
 
 def _clima(conn, horas, bz=-5.0, kp=3.0):
+    # Historia simulada → fact_clima_legado (2026-12-22); se lee por la vista.
+    from sentinel_omega.infrastructure.database import clima_espacial as _ce
+    _ce.asegurar(conn)
     for h in horas:
         conn.execute(
-            "INSERT INTO tbl_clima_espacial_raw VALUES (?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO fact_clima_legado (timestamp_blk, bz_promedio, bz_derivada, "
+            "bz_min, bz_max, viento_solar_avg, viento_solar_max, kp_max, kp_promedio, "
+            "proton_flux_10mev) VALUES (?,?,?,?,?,?,?,?,?,?)",
             (h, bz, 0.1, bz - 2, bz + 2, 450.0, 520.0, kp + 1, kp, 1.5),
         )
     conn.commit()
+
+
+def _luna(conn, ts, lod, fase, dist, sic):
+    # Astronomía normalizada (2026-12-22): Luna por hora + LOD por día.
+    from sentinel_omega.infrastructure.database import astronomia as _as
+    _as.asegurar(conn)
+    conn.execute("INSERT INTO calc_luna_hora (timestamp_blk, fase_lunar_pct, "
+                 "distancia_lunar_km, es_sicigia, metodo) VALUES (?,?,?,?,?)",
+                 (ts, fase, dist, sic, _as.METODO_LUNA))
+    _as.guardar_lod(conn, {ts[:10]: lod})
+    conn.commit()
+
+
+def test_trends_no_mezcla_pageviews_wikipedia_con_escala_0_100(base):
+    # Cada API en su tabla (2026-12-22): Wikipedia del día más reciente
+    # no puede tapar a Trends.
+    base.execute(
+        "INSERT INTO fact_atencion_wiki (fecha, solar_interest) VALUES (?,?)",
+        ("2026-09-10", 417),
+    )
+    base.execute(
+        "INSERT INTO fact_atencion_trends (fecha, solar_interest) VALUES (?,?)",
+        ("2026-09-09", 65),
+    )
+    base.commit()
+    rasgos, fuentes = rasgos_en(base, "2026-09-10 12:00")
+    assert "trends" in fuentes
+    assert rasgos["trends_mean"] == pytest.approx(65.0)
+
+
+def test_xray_banda_incompatible_no_aporta_rasgos(base):
+    base.execute(
+        "INSERT INTO tbl_xray_vivo VALUES (?,?,?,?)",
+        ("2026-09-10 11:00", 2e-4, 1e-4, "0.05-0.4nm"),
+    )
+    base.execute(
+        "INSERT INTO tbl_xray_vivo VALUES (?,?,?,?)",
+        ("2026-09-10 10:00", 2e-6, 1e-6, "0.1-0.8nm"),
+    )
+    base.commit()
+    rasgos, fuentes = rasgos_en(base, "2026-09-10 12:00")
+    assert "xray" in fuentes
+    assert rasgos["xray_max"] == pytest.approx(2e-6)
+    assert rasgos["xray_mean"] == pytest.approx(1e-6)
 
 
 def test_sin_telemetria_solo_queda_la_marea(base):
@@ -125,14 +177,10 @@ def test_la_ventana_es_de_24_horas_medidas(base):
 
 
 def test_una_fuente_parada_no_se_hace_pasar_por_actual(base):
-    """`tbl_astronomia_cinematica` se paró el 2025-12-31. Sin tope de
+    """La astronomía (`tbl_astronomia_cinematica`, hoy la vista) se paró el 2025-12-31. Sin tope de
     antigüedad, su última fila entraría como si fuera de hoy --- el mismo error
     que el LOCF de Schumann, disfrazado de dato."""
-    base.execute(
-        "INSERT INTO tbl_astronomia_cinematica VALUES (?,?,?,?,?)",
-        ("2025-12-31 18:00", 1.2, 48.0, 380000.0, 0),
-    )
-    base.commit()
+    _luna(base, "2025-12-31 18:00", 1.2, 48.0, 380000.0, 0)
     rasgos, fuentes = rasgos_en(base, "2026-09-10 12:00")
     assert "lunar" not in fuentes
     assert "fase_lunar" not in rasgos
@@ -140,11 +188,7 @@ def test_una_fuente_parada_no_se_hace_pasar_por_actual(base):
 
 
 def test_una_fuente_reciente_si_entra(base):
-    base.execute(
-        "INSERT INTO tbl_astronomia_cinematica VALUES (?,?,?,?,?)",
-        ("2026-09-10 06:00", 1.2, 48.0, 380000.0, 1),
-    )
-    base.commit()
+    _luna(base, "2026-09-10 06:00", 1.2, 48.0, 380000.0, 1)
     rasgos, fuentes = rasgos_en(base, "2026-09-10 12:00")
     assert "lunar" in fuentes
     assert rasgos["fase_lunar"] == pytest.approx(0.48)  # el % pasa a 0-1
@@ -156,7 +200,7 @@ def test_solo_salen_rasgos_validados(base):
     fuente lo tenga. `sismo_count_win` vale 500 constante en vivo."""
     _clima(base, ["2026-09-10 10:00"])
     base.execute(
-        "INSERT INTO tbl_historico_sismico_raw VALUES (?,?,?,?)",
+        "INSERT INTO mat_sismicidad_hora_nodo VALUES (?,?,?,?)",
         ("2026-09-10 10:00", "nodo1", 42, 5.5),
     )
     base.commit()
@@ -169,83 +213,6 @@ def test_solo_salen_rasgos_validados(base):
     assert set(rasgos) <= set(RASGOS_VALIDADOS)
 
 
-def test_lo_que_el_bot_vio_manda_sobre_lo_reconstruido(base):
-    """Una fila con rasgos propios NO se toca: son los de verdad."""
-    _clima(base, ["2026-09-10 10:00"])
-    import datetime
-    ts = datetime.datetime(2026, 9, 10, 12, 0).timestamp()
-    base.execute(
-        "INSERT INTO TBL_JUEZ_AUDITORIA (timestamp, bot_name, resultado, "
-        "detalles_json, fase) VALUES (?,?,?,?,?)",
-        (ts, "alfa1", "ACIERTO",
-         json.dumps({"features_generales": {"bz_mean": -99.0}}), "viva"),
-    )
-    base.execute(
-        "INSERT INTO TBL_JUEZ_AUDITORIA (timestamp, bot_name, resultado, "
-        "detalles_json, fase) VALUES (?,?,?,?,?)",
-        (ts, "beta1", "FALLO",
-         json.dumps({"features_generales": {}}), "viva"),
-    )
-    base.commit()
-    r = reconstruir_faltantes(base)
-    assert r["ya_tenian"] == 1
-    assert r["reconstruidas"] == 1
-    guardados = cargar_reconstruidos_de(base)
-    assert len(guardados) == 1
-    # la que se reconstruyó es la de beta1, y con el Bz de la telemetría
-    (rasgos,) = guardados.values()
-    assert rasgos["bz_mean"] == pytest.approx(-5.0)
-
-
-def cargar_reconstruidos_de(conn):
-    filas = conn.execute(
-        "SELECT juez_id, rasgos_json FROM tbl_juez_rasgos_reconstruidos"
-    ).fetchall()
-    return {int(i): json.loads(r) for i, r in filas}
-
-
-def test_medir_no_escribe(base):
-    _clima(base, ["2026-09-10 10:00"])
-    import datetime
-    base.execute(
-        "INSERT INTO TBL_JUEZ_AUDITORIA (timestamp, bot_name, resultado, "
-        "detalles_json, fase) VALUES (?,?,?,?,?)",
-        (datetime.datetime(2026, 9, 10, 12, 0).timestamp(), "alfa1", "FALLO",
-         "{}", "viva"),
-    )
-    base.commit()
-    r = reconstruir_faltantes(base, escribir=False)
-    assert r["reconstruidas"] == 1
-    assert r["escrito"] is False
-    assert cargar_reconstruidos_de(base) == {}
-
-
-def test_un_ciclo_se_consulta_una_vez(base):
-    """Ocho bots comparten instante: ocho filas, UN barrido de telemetría."""
-    _clima(base, ["2026-09-10 10:00"])
-    import datetime
-    ts = datetime.datetime(2026, 9, 10, 12, 0).timestamp()
-    for bot in ("alfa1", "alfa2", "beta1", "beta2", "delta", "omega", "loki",
-                "jupiter"):
-        base.execute(
-            "INSERT INTO TBL_JUEZ_AUDITORIA (timestamp, bot_name, resultado, "
-            "detalles_json, fase) VALUES (?,?,?,?,?)",
-            (ts, bot, "ACIERTO", "{}", "viva"),
-        )
-    base.commit()
-    r = reconstruir_faltantes(base)
-    assert r["reconstruidas"] == 8
-    assert r["bloques_distintos"] == 1
-
-
-def test_la_tabla_es_forward_only(base):
-    """Crearla dos veces no rompe, y la auditoría no se toca."""
-    asegurar_tabla(base)
-    asegurar_tabla(base)
-    cols = [r[1] for r in base.execute("PRAGMA table_info(TBL_JUEZ_AUDITORIA)")]
-    assert "rasgos_json" not in cols  # nada se añadió a la auditoría
-
-
 def test_antiguedad_rechaza_el_futuro_y_lo_viejo():
     """Una fila posterior al instante no representa a ese instante."""
     assert _no_muy_vieja("2026-09-10 10:00", "2026-09-10 12:00", 24) is True
@@ -253,12 +220,6 @@ def test_antiguedad_rechaza_el_futuro_y_lo_viejo():
     assert _no_muy_vieja("2026-09-10 14:00", "2026-09-10 12:00", 24) is False
     assert _no_muy_vieja(None, "2026-09-10 12:00", 24) is False
     assert set(ANTIGUEDAD_MAX_H) == {"satelital", "xray", "trends", "lunar"}
-
-
-def test_cargar_reconstruidos_sin_tabla_no_revienta(tmp_path):
-    p = tmp_path / "vacia.db"
-    sqlite3.connect(str(p)).close()
-    assert cargar_reconstruidos(str(p)) == {}
 
 
 def test_un_total_parcial_no_se_presenta_como_completo(base):

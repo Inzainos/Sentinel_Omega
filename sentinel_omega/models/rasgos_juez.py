@@ -1,4 +1,11 @@
-"""Reconstruir los rasgos de una ventana pasada desde la telemetría guardada.
+"""Lectores de telemetría para recomponer los rasgos de una ventana pasada.
+
+RETIRADA 2026-12-04 (A.8, M3-M29/M31, GO del Capitán 2026-12-04): la tabla
+`tbl_juez_rasgos_reconstruidos` (19.791 filas huérfanas, 72 con Schumann 8,26)
+se eliminó tras respaldo verificado
+(`/home/deamon/backups/tbl_juez_rasgos_reconstruidos-2026-12-04.dump`). No se
+rematerializa. Quedan los lectores (`rasgos_en`): la medición sigue siendo
+válida; la escritura a la tabla fósil ya no existe.
 
 Por qué existe (medido el 2026-09-26, después del rebuild)
 ----------------------------------------------------------
@@ -21,8 +28,9 @@ los agregados de la ventana de 72 h que termina en el instante de la fila. Es
 
   * una tabla que no cubre ese instante NO aporta su rasgo --- la clave queda
     ausente, nunca en 0.0, porque 0.0 le dice al modelo «Bz cero», no «no lo sé»
-  * lo reconstruido se guarda en su propia tabla, no dentro de la auditoría:
-    «lo que el bot vio» y «lo que la telemetría decía» no se mezclan jamás
+  * lo reconstruido SE GUARDABA en su propia tabla, no dentro de la auditoría:
+    «lo que el bot vio» y «lo que la telemetría decía» no se mezclaban jamás.
+    Esa tabla se retiró el 2026-12-04 (A.8); hoy `rasgos_en` sólo mide.
 
 En la ventana del 2026-09-08 al 26 la base cubre clima espacial (294 h de 432),
 sismicidad, cobertura satelital, rayos X y tendencias. **No** cubre
@@ -43,11 +51,11 @@ hace. Aquí manda lo medido.
 **Un rasgo que no se reproduce, no se escribe.** Sólo se conservan los que la
 validación respalda (`RASGOS_VALIDADOS`). Se quedaron fuera, con su motivo:
 
-  * `fase_lunar`, `es_sicigia`: `tbl_astronomia_cinematica` se paró el
+  * `fase_lunar`, `es_sicigia`: `view_astronomia_cinematica` se paró el
     2025-12-31, así que la fila «más reciente» tiene nueve meses. En vivo la
     fase la calcula la efeméride del propio ciclo, no esta tabla
   * `sismo_count_win`, `sismo_count_72h`: en vivo valen **500 constante** ---
-    el catálogo viene recortado a 500 registros --- y reconstruidos dan ~128.
+    el catálogo viene recortado a 500 registros --- y reconstruidos daban ~128.
     No es el mismo número, y el vivo además no informa de nada al ser constante
   * `bz_deriv_std`: la tabla horaria promedia el Bz; la desviación de las
     diferencias entre horas no significa lo mismo que la del muestreo crudo
@@ -62,7 +70,6 @@ entrado disfrazado de dato.
 
 from __future__ import annotations
 
-import json
 import logging
 import sqlite3
 from typing import Dict, List, Optional, Tuple
@@ -131,28 +138,6 @@ RASGOS_VALIDADOS = {
     "so2_kt_90d": None,
 }
 
-SQL_TABLA = """
-CREATE TABLE IF NOT EXISTS tbl_juez_rasgos_reconstruidos (
-    juez_id      INTEGER PRIMARY KEY,
-    ts_blk       TEXT    NOT NULL,
-    rasgos_json  TEXT    NOT NULL,
-    fuentes      TEXT    NOT NULL,
-    creado_at    TEXT    NOT NULL DEFAULT (datetime('now'))
-)
-"""
-SQL_INDICE = (
-    "CREATE INDEX IF NOT EXISTS idx_rasgos_recon_ts "
-    "ON tbl_juez_rasgos_reconstruidos(ts_blk)"
-)
-
-
-def asegurar_tabla(conn: sqlite3.Connection) -> None:
-    """Migración forward-only: crea la tabla y su índice si no están."""
-    conn.execute(SQL_TABLA)
-    conn.execute(SQL_INDICE)
-    conn.commit()
-
-
 # ─── Lectores de telemetría, uno por fuente ──────────────────────────────────
 #
 # Todos reciben la ventana [inicio, fin] en texto 'YYYY-MM-DD HH:MM' porque así
@@ -181,7 +166,7 @@ def _clima(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
     filas = conn.execute(
         "SELECT bz_promedio, bz_min, viento_solar_avg, viento_solar_max, "
         "       kp_promedio, kp_max, proton_flux_10mev "
-        "FROM tbl_clima_espacial_raw "
+        "FROM view_clima_espacial "
         "WHERE timestamp_blk >= ? AND timestamp_blk <= ? "
         "ORDER BY timestamp_blk",
         (ini, fin),
@@ -222,7 +207,7 @@ def _clima(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
 def _sismos(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
     fila = conn.execute(
         "SELECT SUM(sismo_count), MAX(sismo_max_mag) "
-        "FROM tbl_historico_sismico_raw "
+        "FROM mat_sismicidad_hora_nodo "
         "WHERE timestamp_blk >= ? AND timestamp_blk <= ?",
         (ini, fin),
     ).fetchone()
@@ -271,11 +256,8 @@ def _filtro_en_vivo(conn) -> str:
     Así el vector que reciben los ONNX es el mismo que antes de la bandera:
     hasta el 2026-09-26 los arrastres no se guardaban.
     """
-    try:
-        from sentinel_omega.core.schumann_vivo import filtro_en_vivo
-        return filtro_en_vivo(conn)
-    except Exception:  # noqa: BLE001
-        return ""
+    from sentinel_omega.core.schumann_vivo import filtro_en_vivo
+    return filtro_en_vivo(conn)
 
 
 def _schumann(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
@@ -298,7 +280,8 @@ def _schumann(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
 def _xray(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
     fila = conn.execute(
         "SELECT flux_avg, flux_max, timestamp_blk FROM tbl_xray_vivo "
-        "WHERE timestamp_blk <= ? ORDER BY timestamp_blk DESC LIMIT 1",
+        "WHERE banda='0.1-0.8nm' AND timestamp_blk <= ? "
+        "ORDER BY timestamp_blk DESC LIMIT 1",
         (fin,),
     ).fetchone()
     if not fila or fila[0] is None:
@@ -309,8 +292,9 @@ def _xray(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
 
 
 def _trends(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
+    # Solo Google Trends, de su tabla (2026-12-22); Wikipedia no entra.
     fila = conn.execute(
-        "SELECT solar_interest, fecha FROM tbl_trends_vivo "
+        "SELECT solar_interest, fecha FROM fact_atencion_trends "
         "WHERE fecha <= ? ORDER BY fecha DESC LIMIT 1",
         (fin[:10],),
     ).fetchone()
@@ -324,7 +308,7 @@ def _trends(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
 def _lunar(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
     fila = conn.execute(
         "SELECT fase_lunar_pct, es_sicigia, timestamp_blk "
-        "FROM tbl_astronomia_cinematica "
+        "FROM view_astronomia_cinematica "
         "WHERE timestamp_blk <= ? ORDER BY timestamp_blk DESC LIMIT 1",
         (fin,),
     ).fetchone()
@@ -382,7 +366,7 @@ def _marea(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
 
 def _finanzas(conn: sqlite3.Connection, ini: str, fin: str) -> Dict[str, float]:
     filas = conn.execute(
-        "SELECT volatilidad_24h, vix FROM tbl_psique_financiera "
+        "SELECT volatilidad_24h, vix FROM view_psique_financiera "
         "WHERE timestamp_blk >= ? AND timestamp_blk <= ? ORDER BY timestamp_blk",
         (ini, fin),
     ).fetchall()
@@ -441,136 +425,3 @@ def rasgos_en(
             rasgos.update(parcial)
             aportaron.append(nombre)
     return rasgos, aportaron
-
-
-def reconstruir_faltantes(
-    conn: sqlite3.Connection,
-    solo_fase: str = "viva",
-    limite: Optional[int] = None,
-    escribir: bool = True,
-) -> Dict[str, object]:
-    """Rellena los rasgos de las filas del Juez que no los traen.
-
-    Recorre la auditoría de `solo_fase`, se salta las que ya tienen
-    `features_generales` con contenido (lo que el bot vio manda siempre sobre lo
-    reconstruido) y para el resto escribe en `tbl_juez_rasgos_reconstruidos`.
-    Con `escribir=False` sólo mide, sin tocar nada.
-    """
-    import datetime as _dt
-
-    asegurar_tabla(conn)
-    ya = {
-        r[0] for r in conn.execute(
-            "SELECT juez_id FROM tbl_juez_rasgos_reconstruidos"
-        )
-    }
-    sql = (
-        "SELECT id, timestamp, detalles_json FROM TBL_JUEZ_AUDITORIA "
-        "WHERE fase = ? ORDER BY id"
-    )
-    filas = conn.execute(sql, (solo_fase,)).fetchall()
-
-    resumen = {
-        "revisadas": 0, "ya_tenian": 0, "ya_reconstruidas": 0,
-        "reconstruidas": 0, "sin_telemetria": 0,
-        "fuentes": {}, "rasgos": {},
-    }
-    pendientes: List[Tuple[int, str, str, str]] = []
-    cache: Dict[str, Tuple[Dict[str, float], List[str]]] = {}
-
-    for _id, ts, det_json in filas:
-        resumen["revisadas"] += 1
-        try:
-            det = json.loads(det_json) if det_json else {}
-        except json.JSONDecodeError:
-            det = {}
-        g = det.get("features_generales") if isinstance(det, dict) else None
-        if isinstance(g, dict) and g:
-            resumen["ya_tenian"] += 1
-            continue
-        if _id in ya:
-            resumen["ya_reconstruidas"] += 1
-            continue
-        try:
-            blk = _dt.datetime.fromtimestamp(float(ts)).strftime("%Y-%m-%d %H:%M")
-        except (TypeError, ValueError, OSError):
-            resumen["sin_telemetria"] += 1
-            continue
-        # El bloque es el mismo para todos los bots de un ciclo: se consulta una
-        # vez. Sin esto, 19.791 filas serían 19.791 barridos de 24 h.
-        if blk not in cache:
-            cache[blk] = rasgos_en(conn, blk)
-        rasgos, fuentes = cache[blk]
-        if not rasgos:
-            resumen["sin_telemetria"] += 1
-            continue
-        resumen["reconstruidas"] += 1
-        for f in fuentes:
-            resumen["fuentes"][f] = resumen["fuentes"].get(f, 0) + 1
-        for k in rasgos:
-            resumen["rasgos"][k] = resumen["rasgos"].get(k, 0) + 1
-        pendientes.append((_id, blk, json.dumps(rasgos), ",".join(fuentes)))
-        if limite and len(pendientes) >= limite:
-            break
-
-    if escribir and pendientes:
-        conn.executemany(
-            "INSERT OR REPLACE INTO tbl_juez_rasgos_reconstruidos "
-            "(juez_id, ts_blk, rasgos_json, fuentes) VALUES (?,?,?,?)",
-            pendientes,
-        )
-        conn.commit()
-    resumen["bloques_distintos"] = len(cache)
-    resumen["escrito"] = bool(escribir and pendientes)
-    return resumen
-
-
-def cargar_reconstruidos(db_path: str) -> Dict[int, Dict[str, float]]:
-    """{juez_id: rasgos} para que el reentrenamiento los use como respaldo."""
-    conn = sqlite3.connect(db_path)
-    try:
-        filas = conn.execute(
-            "SELECT juez_id, rasgos_json FROM tbl_juez_rasgos_reconstruidos"
-        ).fetchall()
-    except sqlite3.OperationalError:
-        return {}
-    finally:
-        conn.close()
-    fuera: Dict[int, Dict[str, float]] = {}
-    for jid, rj in filas:
-        try:
-            d = json.loads(rj)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(d, dict):
-            fuera[int(jid)] = {
-                k: float(v) for k, v in d.items() if isinstance(v, (int, float))
-            }
-    return fuera
-
-
-def main() -> None:
-    import argparse
-
-    ap = argparse.ArgumentParser(
-        description="Reconstruir los rasgos de las filas del Juez que no los traen"
-    )
-    ap.add_argument("--db-path", required=True)
-    ap.add_argument("--fase", default="viva")
-    ap.add_argument("--limite", type=int, default=None)
-    ap.add_argument("--medir", action="store_true",
-                    help="sólo medir, no escribir nada")
-    args = ap.parse_args()
-    logging.basicConfig(level=logging.INFO,
-                        format="%(asctime)s [RASGOS_JUEZ] %(levelname)s %(message)s")
-    conn = sqlite3.connect(args.db_path)
-    try:
-        r = reconstruir_faltantes(conn, solo_fase=args.fase,
-                                  limite=args.limite, escribir=not args.medir)
-    finally:
-        conn.close()
-    print(json.dumps(r, indent=2, ensure_ascii=False, sort_keys=True))
-
-
-if __name__ == "__main__":
-    main()

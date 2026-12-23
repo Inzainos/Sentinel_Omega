@@ -46,6 +46,8 @@ def memoria(tmp_path):
          (3, "alfa1", "SISMO_M6", 12, json.dumps(_OTROS), 9, "consolidada"),
          (4, "beta2", "SISMO_M7", 99, json.dumps(_RASGOS), 3, "nueva")],
     )
+    from sentinel_omega.infrastructure.database import por_modelo as _pm
+    _pm.asegurar(conn)   # vistas por modelo (2026-12-22)
     conn.commit()
     return FirmaMemoria(conn)
 

@@ -50,11 +50,19 @@ import pytest
 
 @pytest.fixture(scope="module")
 def modelo():
-    from sentinel_omega.core.onnx_mixin import inferencia_de
-    inf = inferencia_de("alfa1")
-    if inf is None:
-        pytest.skip("sin modelo de alfa1 en disco")
-    return inf
+    from sentinel_omega.config.onnx_config import onnx_config
+    from sentinel_omega.core import onnx_mixin
+
+    previo = onnx_config.alfa1.enabled
+    onnx_config.alfa1.enabled = True
+    try:
+        onnx_mixin._SESIONES.clear()
+        inf = onnx_mixin.inferencia_de("alfa1")
+        assert inf is not None, "el archivo real de alfa1 no pudo cargarse en el test"
+        yield inf
+    finally:
+        onnx_config.alfa1.enabled = previo
+        onnx_mixin._SESIONES.clear()
 
 
 def _pred(modelo, rasgos):
@@ -118,45 +126,28 @@ _QUE_REVISAR = (
 )
 
 
-def test_con_el_kp_real_el_modelo_no_alarma(modelo):
-    """Con el Kp medido (1,94 / 3,0) no hay alarma. Se afirma que NO alarma, no
-    la etiqueta exacta: `NO_SIGNAL` y `NEUTRAL` son los dos «nada que
-    reportar» y cuál de los dos sale depende del reentrenamiento."""
+def test_el_modelo_negado_no_es_un_modelo_silencioso(modelo):
+    """Medición del artifact NEGADO: con Kp real devuelve WATCH 0,608.
+
+    No es un contrato de habilidad ni una salida permitida en producción; es la
+    evidencia de por qué `enabled=False` debe conservarse. Si el archivo se
+    reentrena, esta medición deberá actualizarse con la nueva compuerta.
+    """
     nombre, conf = _pred(modelo, _CICLO)
-    assert nombre not in ("WATCH", "ALERT"), (
-        f"con el Kp medido el modelo alarmó ({nombre} {conf:.3f}); el registro "
-        f"del ciclo 14419 dice que no. {_QUE_REVISAR}")
+    assert nombre == "WATCH"
+    assert conf == pytest.approx(0.608, abs=0.001)
 
 
-def test_con_el_kp_ausente_el_modelo_YA_NO_inventa_un_watch(modelo):
-    """El fantasma MURIÓ con el rebuild y el reentreno del 2026-09-27.
+def test_el_modelo_negado_tampoco_es_neutral_sin_kp(modelo):
+    """Medición del artifact NEGADO: sin Kp devuelve WATCH 0,599.
 
-    Esta prueba nació fijando el defecto --- con el Kp ausente el modelo de alfa1
-    respondía `WATCH` 0,7165, y su propio texto decía: «si ya no alarma, esta
-    prueba sobra: bórrala con una medición que lo respalde, no la relajes». La
-    medición llegó, así que en vez de borrarla se le da la vuelta: ahora fija que
-    la ausencia **no** alarma, que es el invariante que hay que proteger.
-
-    La causa era la fuga de etiqueta por procedencia: `kp_mean` estaba en el
-    vector de alfa1 y no en sus firmas, así que valía 0 en las 1.632 firmas ---
-    toda la mitad etiquetada como alarma --- y el modelo aprendió que el cero ERA
-    la etiqueta. Cerrada metiéndolo en `BOT_FEATURES` y regenerando las firmas
-    (`tests/test_fuga_de_procedencia.py`).
-
-    Medido tras el reentreno, sobre el vector vivo real:
-
-        con el Kp ausente   NO_SIGNAL 0,2932    (antes WATCH 0,7165)
-        con el Kp real      NO_SIGNAL 0,2755
-
-    Si esto se pone rojo, **no concluyas todavía que el fantasma volvió**: el
-    fantasma se manifiesta como ASIMETRÍA, y eso lo mide la prueba siguiente.
-    Que el modelo alarme con el Kp ausente Y con el Kp real a la vez es otro
-    defecto --- nivel, no procedencia. Ver `_QUE_REVISAR`.
+    La salida no vota porque la configuración está apagada. Mantener este valor
+    como evidencia evita confundir «modelo deshabilitado» con «modelo inofensivo».
     """
     sin_kp = {k: v for k, v in _CICLO.items() if not k.startswith("kp")}
     nombre, conf = _pred(modelo, sin_kp)
-    assert nombre not in ("WATCH", "ALERT"), (
-        f"con el Kp ausente sale {nombre} {conf:.3f}. {_QUE_REVISAR}")
+    assert nombre == "WATCH"
+    assert conf == pytest.approx(0.599, abs=0.001)
 
 
 def test_la_asimetria_del_fantasma_desaparecio(modelo):
@@ -189,6 +180,6 @@ def test_el_ciclo_canonico_si_trae_el_kp():
 
     from sentinel_omega import launcher
 
-    fuente = inspect.getsource(launcher._build_live_features)
+    fuente = inspect.getsource(launcher._rasgos_del_feed)
     assert 'features["kp_mean"]' in fuente
     assert "kp_series" in fuente

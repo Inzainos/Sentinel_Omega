@@ -114,7 +114,8 @@ def test_la_disciplina_usa_la_gravedad_del_veredicto():
 
 def test_un_M7_castiga_mas_que_un_M5():
     # Lo que el diseño quería y la inflación había borrado.
-    g_m5 = 1.0 + max(0.0, 5.2 - 4.5)
-    g_m7 = 1.0 + max(0.0, 7.1 - 4.5)
+    # D2: la gravedad se mide desde el piso exigible 5.5.
+    g_m5 = 1.0 + max(0.0, 5.6 - 5.5)
+    g_m7 = 1.0 + max(0.0, 7.1 - 5.5)
     assert g_m5 < g_m7
     assert min(3.0, g_m5) < min(3.0, g_m7), "los dos se topaban en 3.0"

@@ -140,7 +140,7 @@ def test_la_ventana_viva_es_la_de_la_firma():
 
     from sentinel_omega import launcher
 
-    fuente = inspect.getsource(launcher._build_live_features)
+    fuente = inspect.getsource(launcher._rasgos_del_feed)
     assert "AVG(densidad_protones), MAX(densidad_protones)" in fuente
     i = fuente.index("AVG(densidad_protones)")
     assert "-336 hours" in fuente[i:i + 400], (

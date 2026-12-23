@@ -51,13 +51,15 @@ class AllONNXModelsConfig:
 
     models_dir: str = "sentinel_omega/models"
 
+    # APAGADO por decisión de Elán 2026-11-12 (D9): AUC 0.478 < azar, votaba WATCH 0.69 en calma.
+    # Vota solo por REGLA como los otros 6. Reentrenar solo después de resolver 22 y 26.
     alfa1: ONNXModelConfig = field(default_factory=lambda: ONNXModelConfig(
         name="alfa1",
         model_path="alfa1_spaceweather_rf.onnx",
         input_features=10,
         output_shape=(1, 2),
         confidence_threshold=0.6,
-        enabled=True
+        enabled=False
     ))
 
     # alfa2 VOTA (decisión del operador, 2026-10-02) pero vota con su REGLA:
@@ -142,10 +144,13 @@ class AllONNXModelsConfig:
     # PARA RECONENDER cualquiera de los cuatro: reentrenar con un objetivo que
     # varíe y comprobar que la desviación típica de la confianza sube de 0,02.
     # Mientras siga constante, encenderlo es volver a alarmar sin información.
+    #
+    # 2026-12-16: beta1 pasa de 16 a 36 rasgos. El .onnx de 16 que quede en
+    # disco no se usa: el cargador compara su entrada con `BOT_DIMS`.
     beta1: ONNXModelConfig = field(default_factory=lambda: ONNXModelConfig(
         name="beta1",
         model_path="beta1_schumann_fft.onnx",
-        input_features=16,
+        input_features=36,
         output_shape=(1, 2),
         confidence_threshold=0.55,
         enabled=False      # constante — ver «MODELOS APAGADOS POR CONSTANTES»
@@ -163,7 +168,12 @@ class AllONNXModelsConfig:
     delta: ONNXModelConfig = field(default_factory=lambda: ONNXModelConfig(
         name="delta",
         model_path="delta_financial_lstm.onnx",
-        input_features=16,
+        input_features=18,   # H20 (2026-11-26, C-M13): 16 → 18, vector con
+        # `delta_cross_coupling` × 2. Coincide con BOT_DIMS["delta"] (la
+        # dimensión la fija el entrenador desde X.shape[1], no esta
+        # constante; ver features_onnx.py). enabled sigue False: el modelo
+        # de 18 entradas se entrena en el reentrenamiento final y la
+        # compuerta decide; el fósil de 16 está archivado.
         output_shape=(1, 2),
         confidence_threshold=0.50,
         enabled=False      # constante — ver «MODELOS APAGADOS POR CONSTANTES»

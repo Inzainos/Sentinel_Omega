@@ -43,12 +43,22 @@ class SystemStatus:
     is_online: bool = False
     last_consensus: Optional[ConsensusResult] = None
     last_precursor_risk: Optional[PrecursorRisk] = None
+    # A4 (tuning P0-C, 2026-11-10): ciclo que produjo `last_precursor_risk`.
+    # El launcher solo persiste el risk si este sello == ciclo actual; sin
+    # él, un ciclo fallido re-persistía el risk rancio del ciclo anterior
+    # (133 "Cycle failed" medidos: 80×300 s + 53×420 s, verificación p. 2).
+    last_risk_cycle: int = 0
     last_muro: Optional[Any] = None
     active_precursors: List[str] = field(default_factory=list)
     uptime_s: float = 0.0
     total_signals: int = 0
     cycle_count: int = 0
     alerts_dispatched: int = 0
+    # Alertas de ESTE ciclo. `alerts_dispatched` es el acumulado del proceso
+    # (para el log); TBL_CICLOS guardaba ese acumulado como si fuera del
+    # ciclo (76, 71, 66… medido 2026-12-22) y `reporte_periodico` lo SUMA por
+    # día, inflando las alertas. Se pone en 0 al empezar cada ciclo.
+    alerts_cycle: int = 0
 
 
 class SentinelOrchestrator:
@@ -61,7 +71,7 @@ class SentinelOrchestrator:
 
         logger.info(f"=== {config.project_name} v{config.version} ===")
         logger.info(f"Author: {config.author}")
-        logger.info(f"Architecture: multi-agent — hierarchical Schumann-correlated consensus")
+        logger.info("Architecture: multi-agent — hierarchical cross-family consensus")
 
     def _leer_go_alfa2(self) -> tuple[Optional[float], Optional[Dict], Optional[Dict]]:
         """Una conexión read-only para el contexto solar/térmico del despacho.
@@ -99,7 +109,8 @@ class SentinelOrchestrator:
         try:
             row = conn.execute(
                 "SELECT flux_max, flux_avg, banda FROM tbl_xray_vivo "
-                "WHERE timestamp_blk >= datetime('now', '-24 hours') "
+                "WHERE banda='0.1-0.8nm' "
+                "AND timestamp_blk >= datetime('now', '-24 hours') "
                 "ORDER BY flux_max DESC LIMIT 1"
             ).fetchone()
             if row and row[0] is not None:
@@ -143,6 +154,14 @@ class SentinelOrchestrator:
 
     def run_cycle(self) -> Dict[str, ConsensusResult]:
         self._status.cycle_count += 1
+        self._status.alerts_cycle = 0
+        # H-5 (tuning P0-C, 2026-11-10): reset por ciclo. Antes
+        # `active_precursors` solo se asignaba `if detections:` en
+        # `_analyze_results`, así que un ciclo sin detecciones conservaba los
+        # precursores del ciclo anterior y `TBL_CICLOS.precursor_types`
+        # mentía por ciclo. El reset va aquí (no solo en `_analyze_results`)
+        # para que también se limpie cuando el runner falla y no hay `geo`.
+        self._status.active_precursors = []
         logger.info(f"--- Cycle #{self._status.cycle_count} ---")
 
         results = {}
@@ -180,12 +199,22 @@ class SentinelOrchestrator:
         risk = geo.precursor_risk
         if risk:
             self._status.last_precursor_risk = risk
+            # A4 (P0-C): sellar el ciclo que produjo este risk (ver
+            # `SystemStatus.last_risk_cycle`).
+            self._status.last_risk_cycle = self._status.cycle_count
 
         detections = getattr(geo, "precursor_detections", None) or []
+        # H-5 (P0-C): asignación incondicional — el reset ya se hizo en
+        # `run_cycle()`; aquí se reconstruye con las detecciones DE ESTE
+        # ciclo (lista vacía si no hay ninguna). NOTA: los
+        # `TBL_CICLOS.precursor_types` guardados ANTES de este fix no son
+        # fiables por ciclo (arrastraban el ciclo anterior); para el
+        # histórico por ciclo usar `TBL_MURO_EVENTOS.active_types_json` /
+        # `TBL_DETECCIONES`.
+        self._status.active_precursors = [
+            getattr(d.tipo, "value", str(d.tipo)) for d in detections
+        ]
         if detections:
-            self._status.active_precursors = [
-                getattr(d.tipo, "value", str(d.tipo)) for d in detections
-            ]
             for detection in detections:
                 if getattr(detection, "confidence", 0) >= 0.5:  # ampliado 0.5
                     details = ", ".join(
@@ -202,7 +231,7 @@ class SentinelOrchestrator:
                     )
                     try:
                         descripciones = {
-                            "schumann": "Schumann alterada - latido Tierra cambia. Precede sismos/volcanes 3-14 dias.",
+                            "schumann": "Actividad Schumann medida como contexto; la hipótesis de precursores sísmicos está cerrada en negativo.",
                             "sismo_cluster": "Enjambre sismico - agrupacion anomala. Ventana 14 dias.",
                         }
                         tipo_key = getattr(detection.tipo, "value", str(detection.tipo)).lower()
@@ -276,14 +305,29 @@ class SentinelOrchestrator:
                             },
                         )
                         self._status.alerts_dispatched += 1
+                        self._status.alerts_cycle += 1
                     except Exception as _e:
-                        logger.debug("precursor ingest failed: %s", _e)
+                        # Corrección 2026-12-19: era logger.debug y el
+                        # fallo de despacho quedaba invisible (detección
+                        # TSUNAMI 2026-12-18 sin rastro). Warning con tipo.
+                        logger.warning(
+                            "precursor dispatch failed tipo=%s: %s",
+                            getattr(detection.tipo, "value",
+                                    str(detection.tipo)), _e)
                     # Fotos por ciclo desactivadas (ruido). Van en el digest / Mini App.
 
         muro_msg = None
+        muro_walls_active = None
+        muro_total_walls = None
+        muro_breach = False
         if self._runner and getattr(self._runner, "last_muro", None):
             muro = self._runner.last_muro
             self._status.last_muro = muro
+            # D-CRIT-3: el Muro va en la alerta CRITICO (y en GRIETA/
+            # TORMENTA/ADVERTENCIA); se pasa por dispatch_cycle_alerts.
+            muro_walls_active = getattr(muro, "walls_active", None)
+            muro_total_walls = getattr(muro, "total_walls", None)
+            muro_breach = bool(getattr(muro, "muro_breach", False))
             if getattr(muro, "muro_breach", False):
                 muro_msg = format_muro_report(muro)
 
@@ -360,8 +404,12 @@ class SentinelOrchestrator:
             xray_max=xray_max,
             goes_flare=goes_flare,
             alfa2_thermal=alfa2_thermal,
+            muro_walls_active=muro_walls_active,
+            muro_total_walls=muro_total_walls,
+            muro_breach=muro_breach,
         )
         self._status.alerts_dispatched += n
+        self._status.alerts_cycle += n
 
     def get_status(self) -> SystemStatus:
         self._status.uptime_s = time.time() - self._start_time

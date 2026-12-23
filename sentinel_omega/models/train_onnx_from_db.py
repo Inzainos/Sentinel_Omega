@@ -11,14 +11,16 @@ Exporta a sentinel_omega/models/*.onnx — listo para los agentes.
 
 Uso:
   python -m sentinel_omega.models.train_onnx_from_db --db-path data/SENTINEL_OMEGA_PRO.db
-  python sentinel_omega/models/train_onnx_from_db.py --db-path ... --min-samples 50
+  python sentinel_omega/models/train_onnx_from_db.py --db-path ... --min-samples 60
 """
 
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 import logging
+import shutil
 import sqlite3
 import sys
 from pathlib import Path
@@ -32,10 +34,24 @@ logging.basicConfig(
 )
 logger = logging.getLogger("onnx_retrain")
 
-from sentinel_omega.models.rasgos_juez import cargar_reconstruidos
 
 MODELS_DIR = Path(__file__).resolve().parent
-MIN_SAMPLES = 80
+# Modo sombra (GO del Capitán 2026-12-14: «los modelos siempre tienen que estar
+# aprendiendo, siempre tienen que estar arriba»). Los modelos de sombra se
+# escriben SIEMPRE en `models/sombra/` ---aprueben o no la compuerta--- y corren
+# en cada ciclo; el Juez los califica en vivo y su voto sale de esa medición
+# (`core/sombra.py`). Producción (`models/*.onnx`) no se toca desde aquí.
+SOMBRA_DIR = MODELS_DIR / "sombra"
+# El destino se RESUELVE EN CADA USO a partir de `MODELS_DIR`, nunca se fija al
+# importar: los tests redirigen `MODELS_DIR` a un tmp y un destino congelado
+# los hacía escribir en los modelos reales (le pasó a la suite del
+# 2026-12-14: pisó alfa1 y models_meta.json; restaurados byte a byte).
+_MODO_SOMBRA = False
+
+
+def _destino() -> Path:
+    return MODELS_DIR / "sombra" if _MODO_SOMBRA else MODELS_DIR
+MIN_SAMPLES = 60  # P2 2026-11-10: unificado en 60 (código 80 / servicio 50 / MIN_PARA_MEDIR 60)
 RANDOM_SEED = 42
 
 # ─── Coste de equivocarse, que es lo que pesa cada muestra ────────────────────
@@ -75,6 +91,7 @@ PESO_BOOTSTRAP = 1.0   # el prior sintético no manda sobre lo medido
 from sentinel_omega.core.features_onnx import (  # noqa: E402
     BOT_DIMS,
     FEATURE_ORDER,
+    SOLO_MODELO,
     vector_para,
 )
 
@@ -137,20 +154,22 @@ def purgar_no_medidos(features: dict) -> dict:
     agregado de ventana produce media *y* dispersión, así que una media suelta
     no salió de una ventana de muestras.
 
-    El relleno entra por DOS caminos y este criterio los cubre los dos:
+    El relleno entraba por DOS caminos y este criterio los cubría los dos:
 
       * `detalles_json` --- 387 filas, lo que el bot vio en su momento
-      * `tbl_juez_rasgos_reconstruidos` --- 72 filas. `rasgos_juez._schumann`
-        filtra correctamente hoy (`AND COALESCE(en_vivo,1)=1`, y las 21 filas
-        de `tbl_schumann_vivo` están todas marcadas `en_vivo=0`), pero esa
-        tabla es MATERIALIZADA: se llenó antes de que existiera la bandera. Un
-        filtro correcto no limpia lo que ya se guardó sin él. La raíz se cierra
-        rematerializándola; esta purga es el cinturón.
+      * `tbl_juez_rasgos_reconstruidos` --- 72 filas. Esa tabla era
+        MATERIALIZADA: se llenó antes de que existiera la bandera
+        (`AND COALESCE(en_vivo,1)=1`, y las 21 filas de `tbl_schumann_vivo`
+        están todas marcadas `en_vivo=0`), y un filtro correcto no limpia lo
+        que ya se guardó sin él. Se RETIRÓ el 2026-12-04 (A.8, M3-M29/M31,
+        GO del Capitán): la tabla se eliminó tras respaldo verificado y el
+        reentrenamiento ya no la lee. Queda UN camino —`detalles_json`— y
+        esta purga sigue siendo su cinturón.
 
     El coste de este criterio: si Tomsk vuelve y una ventana trae UNA sola
     lectura, `_schumann` devuelve su media sin desviación y aquí se descartaría.
     Hoy no cuesta nada --- en toda la base no hay una sola lectura viva de
-    Schumann, las 72 reconstruidas son el mismo 8,26 sin `std` --- y cuando
+    Schumann, las 72 reconstruidas eran el mismo 8,26 sin `std` (tabla retirada el 2026-12-04, A.8) --- y cuando
     haya serie real traerá las dos y pasará intacta.
     """
     fuera = dict(features)
@@ -172,7 +191,7 @@ def load_firmas_from_db(db_path: str) -> Dict[str, Tuple[np.ndarray, np.ndarray,
     conn = sqlite3.connect(str(path))
     try:
         rows = conn.execute(
-            "SELECT bot_name, event_class, estado, features_json FROM TBL_FIRMAS"
+            "SELECT bot_name, event_class, estado, features_json FROM view_firmas"
         ).fetchall()
     except sqlite3.Error as e:
         logger.warning(f"No se pudo leer TBL_FIRMAS: {e}")
@@ -239,8 +258,18 @@ def load_firmas_from_db(db_path: str) -> Dict[str, Tuple[np.ndarray, np.ndarray,
 # extraíble, así que el objetivo sale con una tasa base del ~29 % --- dos clases
 # de verdad, sin inventar una sola fila (regla 2).
 HORIZONTE_H = 190          # lag aprendido de SISMO_M6 en `tbl_lag_anticipacion`
-MAG_OBJETIVO = 4.5         # MIN_MAGNITUD_FIRMA: el piso de lo exigible
+MAG_OBJETIVO = 5.5         # MIN_MAGNITUD_FIRMA: el piso de lo exigible (Molchan gain > 1)
+# Aprender de todas, alertar desde 5.5 (Capitán, 2026-12-15): hasta hoy un M4.5-5.4
+# se enseñaba como CALMA. Solo en sombra: la compuerta mide contra la misma
+# etiqueta, y en producción aprobar por acertar M4.5 daría voto sobre M5.5.
+# Medido (14.000 ventanas, corte temporal): beta1 0.771 -> 0.797 contra M5.5; el
+# resto sigue en azar con cualquiera de los dos pisos.
+MAG_APRENDER = 4.5         # MIN_MAGNITUD_APRENDER
 N_VENTANAS = 7000
+
+
+def piso_de_etiqueta() -> float:
+    return MAG_APRENDER if _MODO_SOMBRA else MAG_OBJETIVO
 
 # La señal y la confianza del positivo salen de la magnitud que DE VERDAD
 # ocurrió en esa ventana, no de la clase que llevaba pegada una firma. Sigue
@@ -268,7 +297,7 @@ def _label_desde_desenlace(mag: Optional[float]) -> Tuple[float, float]:
 
 def _eventos_por_nodo(conn: sqlite3.Connection, mag_min: float) -> Dict[int, list]:
     filas = conn.execute(
-        "SELECT id_nodo, timestamp_blk, sismo_max_mag FROM tbl_historico_sismico_raw "
+        "SELECT id_nodo, timestamp_blk, sismo_max_mag FROM mat_sismicidad_hora_nodo "
         "WHERE sismo_max_mag >= ? ORDER BY id_nodo, timestamp_blk", (mag_min,)
     ).fetchall()
     por_nodo: Dict[int, list] = {}
@@ -278,7 +307,10 @@ def _eventos_por_nodo(conn: sqlite3.Connection, mag_min: float) -> Dict[int, lis
 
 
 def _desenlace(por_nodo, nodo: int, ts: str, horizonte_h: int) -> Optional[float]:
-    """La magnitud del primer sismo exigible en el horizonte, o None si calma."""
+    """La magnitud del MAYOR sismo del horizonte, o None si calma.
+
+    Hasta el 2026-12-15 era la del primero: un M5.5 seguido de un M7 se
+    enseñaba como M5.5."""
     import bisect
     from datetime import datetime, timedelta
 
@@ -293,15 +325,17 @@ def _desenlace(por_nodo, nodo: int, ts: str, horizonte_h: int) -> Optional[float
     except ValueError:
         return None
     tope = (t0 + timedelta(hours=horizonte_h)).strftime("%Y-%m-%d %H:%M")
-    ts_ev, mag = lista[i]
-    return mag if ts_ev <= tope else None
+    j = i
+    while j < len(lista) and lista[j][0] <= tope:
+        j += 1
+    return max((m for _, m in lista[i:j]), default=None)
 
 
 def construir_ventanas_etiquetadas(
     db_path: str,
     n: int = N_VENTANAS,
     horizonte_h: int = HORIZONTE_H,
-    mag_min: float = MAG_OBJETIVO,
+    mag_min: Optional[float] = None,
     semilla: int = RANDOM_SEED,
 ) -> Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
     """bot -> (X, y_conf, y_sig, pesos, ts). Positivos y negativos de la MISMA
@@ -314,6 +348,8 @@ def construir_ventanas_etiquetadas(
         BOT_FEATURES, MIN_FEATURES_POR_BOT,
     )
 
+    if mag_min is None:
+        mag_min = piso_de_etiqueta()
     path = Path(db_path)
     if not path.exists():
         logger.warning("DB no existe: %s", db_path)
@@ -322,9 +358,9 @@ def construir_ventanas_etiquetadas(
     try:
         por_nodo = _eventos_por_nodo(conn, mag_min)
         horas = [r[0] for r in conn.execute(
-            "SELECT timestamp_blk FROM tbl_clima_espacial_raw ORDER BY timestamp_blk")]
+            "SELECT timestamp_blk FROM view_clima_espacial ORDER BY timestamp_blk")]
         if not horas:
-            logger.warning("sin horas en tbl_clima_espacial_raw: no hay ventanas")
+            logger.warning("sin horas en view_clima_espacial: no hay ventanas")
             return {}
         reales = [int(nd["id"]) for nd in MATRIZ_UVG_125 if nd["tipo"] == "real"]
         rng = random.Random(semilla)
@@ -390,10 +426,7 @@ def _filtro_juez_en_vivo(conn: sqlite3.Connection) -> str:
     cuenta como vivo, igual que en el resto de lectores; una base sin la
     columna (anterior a la bandera) se lee entera, con un aviso.
     """
-    try:
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(TBL_JUEZ_AUDITORIA)")}
-    except sqlite3.Error:
-        return ""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(TBL_JUEZ_AUDITORIA)")}
     if "en_vivo" in cols:
         return " AND COALESCE(en_vivo,1)=1"
     logger.warning("TBL_JUEZ_AUDITORIA sin en_vivo: se entrena con todas las filas viva")
@@ -415,7 +448,7 @@ def load_juez_feedback(db_path: str) -> Dict[str, Tuple[np.ndarray, np.ndarray, 
     conn = sqlite3.connect(str(path))
     try:
         rows = conn.execute(
-            "SELECT id, bot_name, prediccion, confianza, resultado, detalles_json "
+            "SELECT bot_name, prediccion, confianza, resultado, detalles_json "
             "FROM TBL_JUEZ_AUDITORIA "
             "WHERE resultado IN ('ACIERTO','FALLO','FALSO_POSITIVO') "
             "AND fase = 'viva'" + _filtro_juez_en_vivo(conn)
@@ -426,20 +459,15 @@ def load_juez_feedback(db_path: str) -> Dict[str, Tuple[np.ndarray, np.ndarray, 
         return {}
     conn.close()
     logger.info(f"Juez feedback vivo: {len(rows)} filas")
-    # Respaldo para las filas anteriores al 2026-09-25 17:38, que llevan
+    # RETIRADO 2026-12-04 (A.8, M3-M29/M31, GO del Capitán): aquí había un
+    # respaldo para las filas anteriores al 2026-09-25 17:38, que llevan
     # `features_generales` vacío porque el lanzador no se lo pasaba: la
-    # telemetría de su ventana, recompuesta y VALIDADA contra las filas que sí
-    # los traen (ver models/rasgos_juez.py). Lo que el bot vio manda siempre;
-    # esto sólo entra donde no hay nada.
-    reconstruidos = cargar_reconstruidos(str(path))
-    if reconstruidos:
-        logger.info(
-            "Rasgos reconstruidos disponibles para %d filas del Juez",
-            len(reconstruidos),
-        )
-    n_reconstruidas = 0
+    # telemetría de su ventana, recompuesta desde `tbl_juez_rasgos_reconstruidos`.
+    # Esa tabla era 100 % huérfana (19.791 filas) y se eliminó tras respaldo
+    # verificado; no se rematerializa. Una fila sin rasgos hoy NO ENTRA al
+    # entrenamiento (ver el descarte `sin_rasgos` abajo): faltante es faltante.
     n_purgadas = 0
-    for juez_id, bot_name, prediccion, confianza, resultado, det_json in rows:
+    for bot_name, prediccion, confianza, resultado, det_json in rows:
         bot = (bot_name or "").lower()
         if bot in ("padre", "padre_geo"):
             bot = "omega"
@@ -467,17 +495,11 @@ def load_juez_feedback(db_path: str) -> Dict[str, Tuple[np.ndarray, np.ndarray, 
                         features.update({k: v for k, v in m.items() if isinstance(v, (int, float))})
         except json.JSONDecodeError:
             pass
-        if not features:
-            respaldo = reconstruidos.get(int(juez_id))
-            if respaldo:
-                features = dict(respaldo)
-                n_reconstruidas += 1
-        # Después del respaldo, porque el relleno entra por los DOS caminos.
-        # `rasgos_juez._schumann` filtra bien hoy (`AND COALESCE(en_vivo,1)=1`,
-        # y las 21 filas de `tbl_schumann_vivo` están marcadas en_vivo=0), pero
-        # `tbl_juez_rasgos_reconstruidos` es una tabla MATERIALIZADA: se llenó
-        # antes de que existiera la bandera y conserva 72 filas con el 8,26.
-        # El filtro correcto no limpia lo que ya se guardó sin él.
+        # La purga va DESPUÉS de leer los rasgos, porque el relleno entra por
+        # `detalles_json` (387 filas con Schumann 8,26 sin `std`). El segundo
+        # camino —`tbl_juez_rasgos_reconstruidos`, 72 filas con el 8,26— se
+        # retiró el 2026-12-04 (A.8): la tabla se eliminó tras respaldo
+        # verificado y ya no se lee.
         antes = len(features)
         features = purgar_no_medidos(features)
         if len(features) != antes:
@@ -516,12 +538,6 @@ def load_juez_feedback(db_path: str) -> Dict[str, Tuple[np.ndarray, np.ndarray, 
             sin_rasgos[bot] = sin_rasgos.get(bot, 0) + 1
             continue
         out[bot].append((vec, conf, float(sig), float(peso)))
-    if n_reconstruidas:
-        logger.info(
-            "Juez: %d muestras entraron con rasgos RECONSTRUIDOS de la "
-            "telemetría de su ventana (las anteriores al 2026-09-25 llevan "
-            "features_generales vacío)", n_reconstruidas,
-        )
     if n_purgadas:
         logger.info(
             "Juez: %d muestras traían una media sin su desviación --- no es un "
@@ -852,11 +868,117 @@ def medir_habilidad(
             auc_nulo = float(roc_auc_score(alarma[te], pred_nulo))
             ganancia = auc - auc_nulo
 
+    cv = (cv_por_bloques(X, y_conf, alarma, pesos, ts, nodos)
+          if ts is not None and len(ts) == n else None)
+
     return {"auc": auc, "auc_inferior": auc_inf, "auc_sin_sismo": auc_sin_sismo,
             "auc_nulo_por_nodo": auc_nulo, "ganancia_sobre_nulo": ganancia,
             "origen": origen, "n_train": int(len(tr)), "n_test": int(len(te)),
             "n_pos_test": n1, "base_test": float(alarma[te].mean()),
-            "corte": corte_tipo, "motivo": None}
+            "corte": corte_tipo, "motivo": None, "cv_bloques": cv}
+
+
+# ── A5: validación por bloques temporales mezclados ──────────────────────────
+#
+# Diseño («sentinel Omega 2», Drive): bloques de 3 meses de años distintos,
+# mezclados, para no aprender el calendario. Aquí es la VALIDACIÓN: los bloques
+# de 3 meses se reparten al azar (semilla fija) en K pliegues; cada pliegue se
+# prueba con un modelo entrenado en el resto. Purga: ninguna ventana de
+# entrenamiento a menos de PURGA_H de un bloque de prueba, porque la ventana
+# mira 336 h atrás y su etiqueta 190 h adelante --- sin la purga, la misma
+# réplica cae en los dos lados. Se reporta JUNTO al corte temporal; la
+# compuerta sigue siendo el corte temporal (lo que pasa en vivo: el futuro).
+MESES_BLOQUE_CV = 3
+K_PLIEGUES_CV = 5
+PURGA_H = 336 + HORIZONTE_H
+SEMILLA_CV = 20261214
+
+
+def cv_por_bloques(X, y_conf, alarma, pesos, ts, nodos=None,
+                   k: int = K_PLIEGUES_CV, meses: int = MESES_BLOQUE_CV,
+                   purga_h: int = PURGA_H) -> Optional[dict]:
+    """AUC y nulo por nodo en K pliegues de bloques de `meses` meses."""
+    import pandas as pd
+    from sklearn.ensemble import RandomForestRegressor
+    from sklearn.metrics import roc_auc_score
+
+    t = pd.to_datetime(pd.Series(np.asarray(ts, dtype="U")), errors="coerce")
+    if t.isna().any():
+        return {"motivo": "marcas de tiempo ilegibles", "pliegues": 0}
+    bloque = (t.dt.year * 12 + (t.dt.month - 1) // meses * meses).to_numpy()
+    claves = np.unique(bloque)
+    if len(claves) < k:
+        return {"motivo": f"solo {len(claves)} bloques de {meses} meses", "pliegues": 0}
+    rng = np.random.RandomState(SEMILLA_CV)
+    pliegue_de = dict(zip(claves, rng.permutation(len(claves)) % k))
+    pl = np.array([pliegue_de[b] for b in bloque])
+    horas = (t - t.min()).dt.total_seconds().to_numpy() / 3600.0
+    aucs, nulos, n_purgadas = [], [], 0
+    for f in range(k):
+        te = np.where(pl == f)[0]
+        cand = np.where(pl != f)[0]
+        # distancia de cada candidata al bloque de prueba más cercano
+        lim = []
+        for b in np.unique(bloque[te]):
+            h = horas[bloque == b]
+            lim.append((h.min(), h.max()))
+        lim = np.array(lim)
+        hc = horas[cand][:, None]
+        dist = np.maximum(0.0, np.maximum(lim[:, 0][None, :] - hc, hc - lim[:, 1][None, :]))
+        tr = cand[dist.min(axis=1) >= purga_h]
+        n_purgadas += len(cand) - len(tr)
+        if len(set(alarma[tr].tolist())) < 2 or len(set(alarma[te].tolist())) < 2:
+            continue
+        rf = RandomForestRegressor(n_estimators=80, max_depth=10, min_samples_leaf=3,
+                                   random_state=RANDOM_SEED, n_jobs=-1)
+        rf.fit(X[tr], y_conf[tr], sample_weight=None if pesos is None else np.asarray(pesos)[tr])
+        aucs.append(float(roc_auc_score(alarma[te], rf.predict(X[te]))))
+        if nodos is not None and len(nodos) == len(X):
+            from collections import defaultdict
+            p_, t_ = defaultdict(int), defaultdict(int)
+            for i in tr:
+                t_[nodos[i]] += 1
+                p_[nodos[i]] += int(alarma[i])
+            glob = float(alarma[tr].mean())
+            pred = np.array([(p_[nodos[i]] / t_[nodos[i]]) if t_[nodos[i]] >= 5 else glob
+                             for i in te])
+            nulos.append(float(roc_auc_score(alarma[te], pred))
+                         if len(set(pred.tolist())) > 1 else float("nan"))
+    if not aucs:
+        return {"motivo": "ningún pliegue con las dos clases", "pliegues": 0}
+    out = {"pliegues": len(aucs), "meses_bloque": meses, "purga_h": purga_h,
+           "bloques": int(len(claves)), "ventanas_purgadas": int(n_purgadas),
+           "auc_media": float(np.mean(aucs)), "auc_sd": float(np.std(aucs)),
+           "auc_pliegues": [round(a, 4) for a in aucs], "motivo": None}
+    if nulos and np.isfinite(nulos).all():
+        out["auc_nulo_media"] = float(np.mean(nulos))
+        out["ganancia_media"] = float(np.mean(np.array(aucs) - np.array(nulos)))
+    return out
+
+
+def _respaldar_onnx_existente(out: Path) -> Path:
+    """Copia con timestamp del `.onnx` existente ANTES de sobrescribirlo.
+
+    C-B11: `train_export` sobrescribía el modelo in-place sin respaldo ni
+    versionado; un retrain que aprueba destruía el fósil sin copia. El
+    respaldo va a `models/_archive/` (donde ya vive el fósil manual) con
+    marca UTC al segundo. Si el respaldo falla, levanta y la escritura NO
+    ocurre: no se destruye un modelo sin haberlo copiado antes.
+    """
+    archivo = _destino() / "_archive"
+    archivo.mkdir(parents=True, exist_ok=True)
+    marca = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    destino = archivo / f"{out.stem}.{marca}.onnx"
+    if destino.exists():
+        raise RuntimeError(f"respaldo imposible: ya existe {destino}")
+    shutil.copy2(out, destino)
+    if destino.stat().st_size != out.stat().st_size:
+        raise RuntimeError(
+            f"respaldo con tamaño distinto: origen "
+            f"{out.stat().st_size} B, copia {destino.stat().st_size} B")
+    logger.info("  respaldo del modelo anterior: %s (%d bytes)",
+                destino.name, destino.stat().st_size)
+    return destino
 
 
 def train_export(
@@ -868,6 +990,7 @@ def train_export(
     ts: Optional[np.ndarray] = None,
     nodos: Optional[np.ndarray] = None,
     con_compuerta: bool = True,
+    leccion: Optional[tuple] = None,
 ) -> Tuple[Optional[Path], dict]:
     """Entrena y escribe el `.onnx` **solo si pasa la compuerta de habilidad**.
 
@@ -944,11 +1067,20 @@ def train_export(
                 habilidad["motivo"] or f"AUC {auc:.3f} < {AUC_MINIMA}")
             habilidad["escrito"] = False
             return None, habilidad
-        logger.warning("  %s: la compuerta lo habría negado y se fuerza "
-                       "(--sin-compuerta): %s", bot,
+        logger.warning("  %s: la compuerta lo habría negado y se escribe "
+                       "igual (%s): %s", bot,
+                       "sombra" if _MODO_SOMBRA else "--sin-compuerta",
                        habilidad["motivo"] or f"AUC {auc:.3f} < {AUC_MINIMA}")
         habilidad["forzado"] = True
 
+    if leccion is not None:
+        # DESPUÉS de medir la habilidad: las rondas vivas son todas recientes y
+        # caerían enteras en la prueba. Aquí solo entran al ajuste final.
+        X = np.vstack([X, leccion[0]])
+        y_conf = np.concatenate([y_conf, leccion[1]])
+        y_sig = np.concatenate([y_sig, leccion[2]])
+        previos = pesos if pesos is not None else np.ones(len(X) - len(leccion[0]))
+        pesos = np.concatenate([previos, leccion[3]])
     y = np.column_stack([y_conf, y_sig])
     model = MultiOutputRegressor(
         RandomForestRegressor(
@@ -989,7 +1121,12 @@ def train_export(
         "omega": "omega_espacial_rf.onnx",
         "loki": "loki_unificado_rf.onnx",
     }
-    out = MODELS_DIR / names[bot]
+    _destino().mkdir(parents=True, exist_ok=True)
+    out = _destino() / names[bot]
+    if out.exists():
+        _respaldar_onnx_existente(out)
+    else:
+        logger.info("  sin modelo anterior: nada que respaldar")
     with open(out, "wb") as f:
         f.write(onnx_model.SerializeToString())
     logger.info(f"  wrote {out.name} ({out.stat().st_size} bytes)")
@@ -1029,6 +1166,11 @@ def retrain(db_path: str, min_samples: int = MIN_SAMPLES,
         nds = {}
         firmas = load_firmas_from_db(db_path)
         juez = load_juez_feedback(db_path)
+        for bot in SOLO_MODELO:
+            logger.warning("%s: fuera de fuente='firmas', las firmas no traen "
+                           "%d de sus rasgos", bot, len(SOLO_MODELO[bot]))
+            firmas.pop(bot, None)
+            juez.pop(bot, None)
         for bot, xy in juez.items():
             firmas[bot] = _merge_xy(firmas.get(bot), xy)
             logger.info(f"  merge juez→{bot}: n={len(firmas[bot][0])}")
@@ -1036,9 +1178,24 @@ def retrain(db_path: str, min_samples: int = MIN_SAMPLES,
     else:
         raise ValueError(f"fuente desconocida: {fuente!r} (ventanas|firmas)")
 
+    lecciones: Dict[str, tuple] = {}
+    if _MODO_SOMBRA and fuente == "ventanas":
+        # Los errores en vivo enseñan, de momento solo a la sombra (2026-12-15).
+        from sentinel_omega.models.lecciones_juez import (
+            castigar_repaso, conviene, construir_lecciones, medir_efecto,
+        )
+        lecciones = construir_lecciones(db_path)
+
     results = {}
     for bot in bots:
         X, yc, ys, w, source = merge_or_bootstrap(bot, firmas, min_samples)
+        if X is not None and _MODO_SOMBRA and not source.startswith("db-only"):
+            # Sin datos sintéticos (regla del workspace): un modelo de sombra
+            # aprende SOLO de ventanas reales; con prior inventado no se escribe.
+            logger.warning(f"=== {bot}: sombra rechaza conjunto no real ({source}) ===")
+            results[bot] = {"path": None, "n": 0, "source": source,
+                            "reentrenado": False, "motivo": "relleno sintético"}
+            continue
         if X is None:
             logger.warning(f"=== {bot}: {source} ===")
             results[bot] = {"path": None, "n": 0, "source": source,
@@ -1056,8 +1213,25 @@ def retrain(db_path: str, min_samples: int = MIN_SAMPLES,
         nd = nds.get(bot)
         if nd is not None and len(nd) != len(X):
             nd = None          # el bootstrap desalineo: sin modelo nulo por nodo
+        leccion = lecciones.get(bot)
+        efecto = repaso = None
+        if _MODO_SOMBRA and fuente == "ventanas" and ts is not None and w is not None:
+            w, repaso = castigar_repaso(X, yc, ys, w, ts)
+            logger.info("  %s: errores de su repaso histórico %s", bot, repaso)
+        if leccion is not None and ts is not None and w is not None:
+            efecto = medir_efecto((X, yc, ys, w, ts), leccion)
+            logger.info("  %s: lección de errores, AUC sin %s / con %s (%d de prueba)", bot,
+                        *(f"{efecto[k]:.3f}" if efecto[k] is not None else "sin dato"
+                          for k in ("auc_sin", "auc_con")), efecto["n_prueba"])
+            efecto["aplicada"] = conviene(efecto)
+            if not efecto["aplicada"]:
+                logger.warning("  %s: la lección lo empeora; entrena sin ella", bot)
+                leccion = None
+        elif leccion is not None:
+            leccion = None     # sin fechas no se puede medir: no entra a ciegas
         path, habilidad = train_export(bot, X, yc, ys, w, ts=ts, nodos=nd,
-                                       con_compuerta=con_compuerta)
+                                       con_compuerta=con_compuerta, leccion=leccion)
+        habilidad["leccion_errores"], habilidad["repaso_historico"] = efecto, repaso
         results[bot] = {
             "path": str(path) if path else None,
             "n": int(len(X)),
@@ -1076,10 +1250,11 @@ def retrain(db_path: str, min_samples: int = MIN_SAMPLES,
     logger.info("Compuerta de habilidad: aprueban %s · niega %s",
                 aprobados or "ninguno", negados or "ninguno")
     meta = {
-        "retrained_at": __import__("datetime").datetime.utcnow().isoformat() + "Z",
+        # P2 2026-11-10: utcnow() deprecado; mismo formato de salida (...Z), valor naive-equivalente
+        "retrained_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).replace(tzinfo=None).isoformat() + "Z",
         "db_path": str(db_path),
         "fuente": fuente,
-        "objetivo": {"horizonte_h": HORIZONTE_H, "mag_min": MAG_OBJETIVO,
+        "objetivo": {"horizonte_h": HORIZONTE_H, "mag_min": piso_de_etiqueta(),
                      "n_ventanas": n_ventanas} if fuente == "ventanas" else None,
         "compuerta": {"auc_minima": AUC_MINIMA,
                       "auc_maxima_creible": AUC_MAXIMA_CREIBLE,
@@ -1087,7 +1262,9 @@ def retrain(db_path: str, min_samples: int = MIN_SAMPLES,
                       "aprueban": aprobados, "niega": negados},
         "bots": results,
     }
-    (MODELS_DIR / "models_meta.json").write_text(json.dumps(meta, indent=2))
+    if _MODO_SOMBRA:
+        meta["modo"] = "sombra"
+    (_destino() / "models_meta.json").write_text(json.dumps(meta, indent=2))
     return results
 
 
@@ -1108,9 +1285,17 @@ def main():
               "DEMOSTRADA CONTAMINADA (AUC 1,0000 para adivinar la tabla de "
               "origen) --- solo para reproducir el defecto"))
     ap.add_argument("--n-ventanas", type=int, default=N_VENTANAS)
+    ap.add_argument(
+        "--sombra", action="store_true",
+        help=("escribe TODOS los modelos en models/sombra/ (aprueben o no la "
+              "compuerta; la habilidad queda en su models_meta.json). No toca "
+              "producción. Rechaza conjuntos con relleno sintético."))
     args = ap.parse_args()
+    global _MODO_SOMBRA
+    if args.sombra:
+        _MODO_SOMBRA = True
     res = retrain(args.db_path, min_samples=args.min_samples, bots=args.bots,
-                  con_compuerta=not args.sin_compuerta,
+                  con_compuerta=not (args.sin_compuerta or args.sombra),
                   fuente=args.fuente, n_ventanas=args.n_ventanas)
     print(json.dumps(res, indent=2))
 

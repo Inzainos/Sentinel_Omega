@@ -37,7 +37,9 @@ def test_el_umbral_del_muro_sigue_en_tres():
     assert "BLANCO_REPORTE_MAGNITUD" in periodico
     assert "BLANCO_REPORTE_VENTANA_H" in periodico
     generar = (ROOT / "deploy/generar_reporte.py").read_text()
-    assert "Muro ≥3/5" in generar
+    assert "reglas_txt()" in generar     # la regla vive en core.precursor.semaforo
+    from sentinel_omega.core.precursor.semaforo import reglas_txt
+    assert "Muro ≥3/4" in reglas_txt()["NARANJA"]
     assert "BLANCO_REPORTE_MAGNITUD" in generar
     assert "tiene un M4.5+" not in generar
 

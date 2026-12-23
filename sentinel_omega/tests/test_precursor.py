@@ -207,9 +207,9 @@ class TestAssertivityTracker:
     def test_hit_within_radius(self):
         self.tracker.record_prediction(17.0, -99.5, "HIGH", 25.0)
         self.tracker.ingest_events([
-            {"latitude": 16.5, "longitude": -99.0, "magnitude": 5.2, "time": time.time()},
+            {"latitude": 16.5, "longitude": -99.0, "magnitude": 5.6, "time": time.time()},
         ])
-        result = self.tracker.validate(min_magnitude=4.5)
+        result = self.tracker.validate()  # D2: piso por defecto 5.5
         assert result.hits == 1
         assert result.false_alarms == 0
         assert result.hit_rate == 1.0
@@ -233,9 +233,9 @@ class TestAssertivityTracker:
 
     def test_miss_no_predictions(self):
         self.tracker.ingest_events([
-            {"latitude": 17.0, "longitude": -99.5, "magnitude": 5.0, "time": time.time()},
+            {"latitude": 17.0, "longitude": -99.5, "magnitude": 5.6, "time": time.time()},
         ])
-        result = self.tracker.validate()
+        result = self.tracker.validate()  # D2: piso por defecto 5.5
         assert result.misses == 1
         assert result.total_predictions == 0
 
@@ -250,13 +250,27 @@ class TestAssertivityTracker:
 
         self.tracker.ingest_events([
             {"latitude": 16.8, "longitude": -99.2, "magnitude": 5.5, "time": time.time()},
-            {"latitude": 14.5, "longitude": -91.5, "magnitude": 4.8, "time": time.time()},
+            {"latitude": 14.5, "longitude": -91.5, "magnitude": 5.8, "time": time.time()},
         ])
-        result = self.tracker.validate()
+        result = self.tracker.validate()  # D2: piso por defecto 5.5
         assert result.hits == 2
         assert result.false_alarms == 1
 
+    def test_evento_bajo_el_piso_no_cuenta(self):
+        # D2: con el piso en 5.5, un M5.2 no es evento (SISMO_M5_low):
+        # no es hit, no es miss, no entra al total de eventos.
+        self.tracker.record_prediction(17.0, -99.5, "HIGH", 25.0)
+        self.tracker.ingest_events([
+            {"latitude": 17.0, "longitude": -99.5, "magnitude": 5.2, "time": time.time()},
+        ])
+        result = self.tracker.validate()
+        assert result.hits == 0
+        assert result.total_events == 0
+        assert result.misses == 0
+        assert result.false_alarms == 1
+
     def test_min_magnitude_filter(self):
+        # El umbral explicito sigue funcionando: un M3.0 no pasa ni con 4.5.
         self.tracker.record_prediction(17.0, -99.5, "HIGH", 25.0)
         self.tracker.ingest_events([
             {"latitude": 17.0, "longitude": -99.5, "magnitude": 3.0, "time": time.time()},
@@ -303,7 +317,7 @@ class TestMolchanBaseline:
     def test_event_in_one_slot(self):
         now = time.time()
         events = [
-            {"latitude": 17.0, "longitude": -99.5, "magnitude": 5.0,
+            {"latitude": 17.0, "longitude": -99.5, "magnitude": 5.6,
              "time": now - 3600},   # último slot
         ]
         rate, hits, cells = self.baseline.base_rate(
@@ -316,7 +330,7 @@ class TestMolchanBaseline:
     def test_usgs_milliseconds_accepted(self):
         now = time.time()
         events = [
-            {"latitude": 17.0, "longitude": -99.5, "magnitude": 5.0,
+            {"latitude": 17.0, "longitude": -99.5, "magnitude": 5.6,
              "time": (now - 3600) * 1000},   # ms estilo USGS FDSN
         ]
         rate, hits, _ = self.baseline.base_rate(
@@ -329,6 +343,9 @@ class TestMolchanBaseline:
         events = [
             {"latitude": 17.0, "longitude": -99.5, "magnitude": 3.0,
              "time": now - 3600},
+            # D2: un M5.2 tambien queda bajo el piso 5.5 (SISMO_M5_low).
+            {"latitude": 17.0, "longitude": -99.5, "magnitude": 5.2,
+             "time": now - 7200},
         ]
         rate, hits, _ = self.baseline.base_rate(
             [(17.0, -99.5)], events, window_days=30, now=now,
@@ -338,7 +355,7 @@ class TestMolchanBaseline:
     def test_gain_computed(self):
         now = time.time()
         events = [
-            {"latitude": 17.0, "longitude": -99.5, "magnitude": 5.0,
+            {"latitude": 17.0, "longitude": -99.5, "magnitude": 5.6,
              "time": now - 3600},
         ]
         res = self.baseline.evaluate(
@@ -360,7 +377,7 @@ class TestMolchanBaseline:
         now = time.time()
         # Zona que tiembla en cada slot: la tasa base es 1.0
         events = [
-            {"latitude": 17.0, "longitude": -99.5, "magnitude": 5.0,
+            {"latitude": 17.0, "longitude": -99.5, "magnitude": 5.6,
              "time": now - (s * 72 + 1) * 3600}
             for s in range(10)
         ]
@@ -376,10 +393,10 @@ class TestMolchanBaseline:
         tracker = AssertivityTracker(radius_degrees=5.0, window_days=30)
         tracker.record_prediction(17.0, -99.5, "HIGH", 25.0)
         tracker.ingest_events([
-            {"latitude": 16.5, "longitude": -99.0, "magnitude": 5.2,
+            {"latitude": 16.5, "longitude": -99.0, "magnitude": 5.6,
              "time": time.time()},
         ])
-        result, baseline = tracker.validate_with_baseline()
+        result, baseline = tracker.validate_with_baseline()  # D2: piso 5.5
         assert result.hit_rate == 1.0
         assert baseline.base_rate > 0
         assert baseline.gain is not None
@@ -420,7 +437,7 @@ class TestGeodynamicPrecursorIntegration:
             patch.object(runner.pipeline, "fetch_alfa1_data", return_value=mock_alfa1),
             patch.object(runner.pipeline, "fetch_beta1_data", return_value=mock_beta1),
             patch.object(runner.pipeline, "fetch_delta_data", return_value=mock_delta),
-            patch.object(runner.pipeline, "fetch_jupiter_data", return_value={}),
+            patch.object(runner.pipeline, "fetch_space_weather_attention", return_value={}),
         ):
             consensus = runner.run()
 
@@ -439,7 +456,7 @@ class TestGeodynamicPrecursorIntegration:
             patch.object(runner.pipeline, "fetch_alfa1_data", return_value={}),
             patch.object(runner.pipeline, "fetch_beta1_data", return_value={}),
             patch.object(runner.pipeline, "fetch_delta_data", return_value={}),
-            patch.object(runner.pipeline, "fetch_jupiter_data", return_value={}),
+            patch.object(runner.pipeline, "fetch_space_weather_attention", return_value={}),
         ):
             consensus = runner.run()
 
@@ -474,21 +491,22 @@ class TestPrecursorTypes:
 
 
 class TestBlueJetDetection:
+    """Condición favorable a Blue Jet desde GOES GLM (2026-12-14)."""
 
-    def test_thunderstorm_hot(self):
-        assert detect_blue_jet(temp_c=30.0, weather_id=210) is True
+    def test_densidad_sobre_umbral(self):
+        assert detect_blue_jet(densidad_rayos_s=2.0, umbral_p99=1.5) is True
 
-    def test_thunderstorm_cold(self):
-        assert detect_blue_jet(temp_c=15.0, weather_id=210) is False
+    def test_densidad_bajo_umbral(self):
+        assert detect_blue_jet(densidad_rayos_s=1.0, umbral_p99=1.5) is False
 
-    def test_clear_sky_hot(self):
-        assert detect_blue_jet(temp_c=35.0, weather_id=800) is False
+    def test_sin_umbral_calibrado_no_dispara(self):
+        assert detect_blue_jet(densidad_rayos_s=50.0, umbral_p99=None) is False
 
-    def test_boundary_weather_id(self):
-        assert detect_blue_jet(temp_c=30.0, weather_id=200) is True
-        assert detect_blue_jet(temp_c=30.0, weather_id=232) is True
-        assert detect_blue_jet(temp_c=30.0, weather_id=199) is False
-        assert detect_blue_jet(temp_c=30.0, weather_id=233) is False
+    def test_sin_dato_no_dispara(self):
+        assert detect_blue_jet(densidad_rayos_s=None, umbral_p99=1.5) is False
+
+    def test_densidad_cero_no_dispara_aunque_umbral_sea_cero(self):
+        assert detect_blue_jet(densidad_rayos_s=0.0, umbral_p99=0.0) is False
 
 
 class TestNieblaTuleDetection:
@@ -554,21 +572,17 @@ class TestVolcanicPrecursor:
 
 
 class TestSpriteRojoDetection:
+    """Condición favorable a sprite desde energía GLM (2026-12-14)."""
 
-    def test_severe_storm_hot_low_pressure_cloudy(self):
-        assert detect_sprite_rojo(weather_id=211, temp_c=32.0, pressure_hpa=1000.0, clouds_pct=100) is True
+    def test_energia_sobre_umbral(self):
+        assert detect_sprite_rojo(energia_max_j=3e-12, umbral_p99=1e-12) is True
 
-    def test_no_thunderstorm(self):
-        assert detect_sprite_rojo(weather_id=800, temp_c=32.0, pressure_hpa=1000.0, clouds_pct=100) is False
+    def test_energia_bajo_umbral(self):
+        assert detect_sprite_rojo(energia_max_j=5e-13, umbral_p99=1e-12) is False
 
-    def test_too_cold(self):
-        assert detect_sprite_rojo(weather_id=211, temp_c=25.0, pressure_hpa=1000.0, clouds_pct=100) is False
-
-    def test_pressure_too_high(self):
-        assert detect_sprite_rojo(weather_id=211, temp_c=32.0, pressure_hpa=1010.0, clouds_pct=100) is False
-
-    def test_not_enough_clouds(self):
-        assert detect_sprite_rojo(weather_id=211, temp_c=32.0, pressure_hpa=1000.0, clouds_pct=50) is False
+    def test_sin_umbral_o_sin_dato(self):
+        assert detect_sprite_rojo(energia_max_j=3e-12, umbral_p99=None) is False
+        assert detect_sprite_rojo(energia_max_j=None, umbral_p99=1e-12) is False
 
 
 class TestHurricaneDetection:
@@ -666,7 +680,7 @@ class TestMuroCincoEventos:
         assert result.muro_breach is True
         assert result.risk_label == "CRÍTICO"
 
-    def test_five_walls_all_active(self):
+    def test_four_walls_all_active(self):
         from sentinel_omega.core.precursor.muro_cinco_eventos import MuroCincoEventos
         muro = MuroCincoEventos()
         # Una señal por DOMINIO. Este test usaba FANTASMA para el frente
@@ -675,16 +689,36 @@ class TestMuroCincoEventos:
         # (medido: el 40 % de las veces que el sistema decía «dominio geofísico
         # alterado», lo alterado era el Sol). Aquí va SEISMIC_CLUSTER, que sí
         # es de la Tierra.
+        #
+        # D11 (2026-11-12): el quinto muro (FINANCIERO/SOCIAL) se retiró —
+        # 0 activaciones en 16.031 eventos. Antes este test metía 5 señales
+        # (incluida CORRELACION_FINANCIERA) y exigía walls_active == 5; con
+        # 4 muros, las 4 señales de los 4 dominios dan walls_active == 4 y
+        # CRÍTICO (todos los dominios alterados).
         detections = [
             self._make_detection(PrecursorType.SEISMIC_CLUSTER),
             self._make_detection(PrecursorType.NIEBLA_TULE),
             self._make_detection(PrecursorType.TSUNAMI),
             self._make_detection(PrecursorType.SILENT_TRIGGER),
-            self._make_detection(PrecursorType.CORRELACION_FINANCIERA),
         ]
         result = muro.evaluate(detections)
-        assert result.walls_active == 5
+        assert result.walls_active == 4
+        assert result.total_walls == 4
         assert result.muro_breach is True
+        assert result.risk_label == "CRÍTICO"
+
+    def test_financiero_no_cuenta_tras_d11(self):
+        """D11 (2026-11-12): CORRELACION_FINANCIERA ya no enciende ningún
+        muro. La detección sigue llegando (el scanner la emite) y queda en
+        active_precursor_types; el breach no la cuenta."""
+        from sentinel_omega.core.precursor.muro_cinco_eventos import MuroCincoEventos
+        muro = MuroCincoEventos()
+        result = muro.evaluate([
+            self._make_detection(PrecursorType.CORRELACION_FINANCIERA),
+        ])
+        assert result.walls_active == 0
+        assert result.muro_breach is False
+        assert "CORRELACION_FINANCIERA" in result.active_precursor_types
 
     def test_correlation_score(self):
         from sentinel_omega.core.precursor.muro_cinco_eventos import MuroCincoEventos
@@ -721,7 +755,11 @@ class TestMuroCincoEventos:
         ]
         result = muro.evaluate(detections)
         report = format_muro_report(result)
-        assert "MURO DE LOS 5 EVENTOS" in report
+        # D11 (2026-11-12): el muro es de 4, no de 5 — el título del reporte
+        # dice 4. FINANCIERO/SOCIAL ya no aparece como muro.
+        assert "MURO DE LOS 4 EVENTOS" in report
+        assert "MURO DE LOS 5 EVENTOS" not in report
+        assert "FINANCIERO" not in report
         assert "GEOFÍSICO" in report
         assert "ATMOSFÉRICO" in report
         assert "OCEÁNICO" in report
@@ -747,16 +785,31 @@ class TestPrecursorScanner:
 
     def test_blue_jet_detection(self):
         scanner = self._make_scanner()
+        rayos = {"calibrado": True, "umbral_densidad": 1.0, "umbral_energia": 1e-11,
+                 "nodos": {0: {"densidad": 2.5, "energia_max": 1e-13, "n_archivos": 12,
+                               "lat": 19.3, "lon": -98.2}}}
+        detections = scanner.scan({}, {}, {}, rayos_data=rayos)
+        assert len(detections) == 1
+        assert detections[0].tipo == PrecursorType.BLUE_JET
+        assert detections[0].station == "nodo_0"
+        assert detections[0].values["fuente"] == "GOES GLM L2 LCFA"
+
+    def test_clima_owm_de_tormenta_ya_no_dispara_blue_jet(self):
+        # La regla OWM se retiró (2026-12-14): sin GLM no hay condición.
+        scanner = self._make_scanner()
         delta = {"atmospheric_readings": [
             {"station": "tlaxcala", "lat": 19.31, "lon": -98.24,
              "temp_c": 30.0, "weather_id": 211, "pressure_hpa": 1005.0,
              "humidity_pct": 60.0, "visibility_m": 8000},
         ]}
         detections = scanner.scan({}, {}, delta)
-        assert len(detections) == 1
-        assert detections[0].tipo == PrecursorType.BLUE_JET
-        assert detections[0].station == "tlaxcala"
-        assert detections[0].confidence >= 0.7
+        assert not [d for d in detections if d.tipo == PrecursorType.BLUE_JET]
+
+    def test_sin_calibrar_no_dispara(self):
+        scanner = self._make_scanner()
+        rayos = {"calibrado": False, "motivo": "faltan datos",
+                 "nodos": {0: {"densidad": 99.0, "energia_max": 1.0, "n_archivos": 12}}}
+        assert scanner.scan({}, {}, {}, rayos_data=rayos) == []
 
     def test_niebla_tule_detection(self):
         scanner = self._make_scanner()
@@ -815,7 +868,14 @@ class TestPrecursorScanner:
         assert len(volcanic) == 1
         assert volcanic[0].values["so2_mass"] == 250.0
 
-    def test_schumann_excitation(self):
+    def test_schumann_excitation(self, monkeypatch):
+        # D4/ítem 19 (2026-11-12): la regla Schumann está deshabilitada
+        # por defecto (SCHUMANN_RULE_ENABLED=False); este test prueba la
+        # LÓGICA con Hz sintética, así que la enciende solo aquí.
+        monkeypatch.setattr(
+            "sentinel_omega.core.precursor.scanner.SCHUMANN_RULE_ENABLED", True
+        )
+
         scanner = self._make_scanner()
         beta1 = {"schumann_frequency": 9.5, "schumann_activity": 250.0}
         detections = scanner.scan({}, beta1, {})
@@ -933,7 +993,10 @@ class TestPrecursorScanner:
             "plasma_speed": [400.0] * len(serie_bz),
         })
         alfa1 = {"omni_dataframe": omni_df}
-        beta1 = {"kp_series": np.array([4.0] + [1.0] * 119)}  # Kp alto hace 2 h, no ahora
+        # Ítem 22 (2026-11-12): la serie es GFZ a 3 h; el pico queda 2
+        # bloques atrás (6 h) y el último bloque (3 h, el corte honesto más
+        # cercano al de 2 h) ya está en calma: no es perturbación ACTIVA.
+        beta1 = {"kp_series": np.array([4.0, 1.0, 1.0])}  # Kp alto hace 2 bloques, no ahora
         detections = scanner.scan(alfa1, beta1, {})
         pert = [d for d in detections if d.tipo == PrecursorType.PERTURBACION_GEOMAGNETICA]
         assert len(pert) == 0, "la grieta de ayer NO es perturbación ACTIVA"
@@ -941,7 +1004,14 @@ class TestPrecursorScanner:
         # su compuerta Kp), que es la memoria de días que sí debe existir
         assert float(np.min(serie_bz)) == -8.0
 
-    def test_multiple_simultaneous_precursors(self):
+    def test_multiple_simultaneous_precursors(self, monkeypatch):
+        # D4/ítem 19 (2026-11-12): la regla Schumann está deshabilitada
+        # por defecto (SCHUMANN_RULE_ENABLED=False); este test prueba la
+        # LÓGICA con Hz sintética, así que la enciende solo aquí.
+        monkeypatch.setattr(
+            "sentinel_omega.core.precursor.scanner.SCHUMANN_RULE_ENABLED", True
+        )
+
         scanner = self._make_scanner()
         omni_df = pd.DataFrame({
             "bz_gsm": [-25.0, -22.0],
@@ -958,7 +1028,9 @@ class TestPrecursorScanner:
              "temp_c": 30.0, "weather_id": 211, "pressure_hpa": 1005.0,
              "humidity_pct": 60.0, "visibility_m": 8000},
         ]}
-        detections = scanner.scan(alfa1, beta1, delta)
+        rayos = {"calibrado": True, "umbral_densidad": 1.0, "umbral_energia": 1e-11,
+                 "nodos": {0: {"densidad": 2.5, "energia_max": 1e-13, "n_archivos": 12}}}
+        detections = scanner.scan(alfa1, beta1, delta, rayos_data=rayos)
         types = {d.tipo for d in detections}
         assert PrecursorType.TORMENTA_SOLAR in types
         assert PrecursorType.SCHUMANN in types
@@ -974,24 +1046,19 @@ class TestScannerSpriteRojo:
 
     def test_sprite_rojo_detected(self):
         scanner = self._make_scanner()
-        delta = {"atmospheric_readings": [
-            {"station": "guerrero", "lat": 17.55, "lon": -99.50,
-             "temp_c": 33.0, "weather_id": 211, "pressure_hpa": 998.0,
-             "humidity_pct": 70.0, "visibility_m": 5000, "clouds_pct": 95},
-        ]}
-        detections = scanner.scan({}, {}, delta)
+        rayos = {"calibrado": True, "umbral_densidad": 10.0, "umbral_energia": 1e-12,
+                 "nodos": {88: {"densidad": 0.5, "energia_max": 3e-12, "n_archivos": 12}}}
+        detections = scanner.scan({}, {}, {}, rayos_data=rayos)
         sprites = [d for d in detections if d.tipo == PrecursorType.SPRITE_ROJO]
         assert len(sprites) == 1
-        assert sprites[0].station == "guerrero"
+        assert sprites[0].station == "nodo_88"
+        assert not [d for d in detections if d.tipo == PrecursorType.BLUE_JET]
 
-    def test_sprite_not_detected_clear_sky(self):
+    def test_sprite_not_detected_bajo_umbral(self):
         scanner = self._make_scanner()
-        delta = {"atmospheric_readings": [
-            {"station": "guerrero", "lat": 17.55, "lon": -99.50,
-             "temp_c": 33.0, "weather_id": 211, "pressure_hpa": 998.0,
-             "humidity_pct": 70.0, "visibility_m": 5000, "clouds_pct": 30},
-        ]}
-        detections = scanner.scan({}, {}, delta)
+        rayos = {"calibrado": True, "umbral_densidad": 10.0, "umbral_energia": 1e-12,
+                 "nodos": {88: {"densidad": 0.5, "energia_max": 5e-13, "n_archivos": 12}}}
+        detections = scanner.scan({}, {}, {}, rayos_data=rayos)
         sprites = [d for d in detections if d.tipo == PrecursorType.SPRITE_ROJO]
         assert len(sprites) == 0
 
@@ -1061,12 +1128,16 @@ class TestScannerFinancialCorrelation:
         assert fin[0].values["fear_greed"] == 10
 
     def test_triple_signal(self):
+        # F-DELTA-3 (2026-11-13): market_signal ya no se cuenta — el conteo
+        # es de las 3 señales independientes (FGI, VIX, BTC). Con las 3
+        # activas el conteo es 3, no 4; market_signal sigue en values.
         scanner = self._make_scanner()
         financial = {"fear_greed": 8, "vix": 45.0, "btc_change_pct": -15.0, "market_signal": "bearish"}
         detections = scanner.scan({}, {}, {}, financial_data=financial)
         fin = [d for d in detections if d.tipo == PrecursorType.CORRELACION_FINANCIERA]
         assert len(fin) == 1
-        assert fin[0].values["active_financial_signals"] == 4
+        assert fin[0].values["active_financial_signals"] == 3
+        assert fin[0].values["market_signal"] == "bearish"
 
     def test_calm_market_no_detection(self):
         scanner = self._make_scanner()
@@ -1171,7 +1242,14 @@ class TestScannerPrecipitacion:
     def _beta1_with_schumann(self, hz: float = 8.2) -> dict:
         return {"schumann_frequency": hz, "schumann_activity": 150.0}
 
-    def test_heavy_rain_reading_detected(self):
+    def test_heavy_rain_reading_detected(self, monkeypatch):
+        # D4/ítem 19 (2026-11-12): la regla Schumann está deshabilitada
+        # por defecto (SCHUMANN_RULE_ENABLED=False); este test prueba la
+        # LÓGICA con Hz sintética, así que la enciende solo aquí.
+        monkeypatch.setattr(
+            "sentinel_omega.core.precursor.scanner.SCHUMANN_RULE_ENABLED", True
+        )
+
         scanner = self._make_scanner()
         atm = [{"station": "Xalapa", "lat": 19.5, "lon": -96.9,
                 "humidity_pct": 88.0, "temp_c": 26.0, "clouds_pct": 92.0,
@@ -1203,7 +1281,14 @@ class TestScannerPrecipitacion:
         prec = [d for d in detections if d.tipo == PrecursorType.PRECIPITACION]
         assert len(prec) == 0
 
-    def test_multiple_readings_multiple_detections(self):
+    def test_multiple_readings_multiple_detections(self, monkeypatch):
+        # D4/ítem 19 (2026-11-12): la regla Schumann está deshabilitada
+        # por defecto (SCHUMANN_RULE_ENABLED=False); este test prueba la
+        # LÓGICA con Hz sintética, así que la enciende solo aquí.
+        monkeypatch.setattr(
+            "sentinel_omega.core.precursor.scanner.SCHUMANN_RULE_ENABLED", True
+        )
+
         """Each rainy reading produces its own PrecursorDetection."""
         scanner = self._make_scanner()
         atm = [
@@ -1217,7 +1302,14 @@ class TestScannerPrecipitacion:
         prec = [d for d in detections if d.tipo == PrecursorType.PRECIPITACION]
         assert len(prec) == 2
 
-    def test_high_pi_boosts_confidence(self):
+    def test_high_pi_boosts_confidence(self, monkeypatch):
+        # D4/ítem 19 (2026-11-12): la regla Schumann está deshabilitada
+        # por defecto (SCHUMANN_RULE_ENABLED=False); este test prueba la
+        # LÓGICA con Hz sintética, así que la enciende solo aquí.
+        monkeypatch.setattr(
+            "sentinel_omega.core.precursor.scanner.SCHUMANN_RULE_ENABLED", True
+        )
+
         """A very high Π_i (≥ 45) should push confidence above 0.7."""
         scanner = self._make_scanner()
         atm = [{"station": "Veracruz", "lat": 19.18, "lon": -96.14,
@@ -1384,7 +1476,7 @@ def test_alfa1_no_arrastra_huecos_de_viento():
     with patch(mod + "fetch_mag_field", return_value=mag), \
          patch(mod + "fetch_solar_wind", return_value=wind), \
          patch(mod + "fetch_proton_flux", return_value=None), \
-         patch(mod + "fetch_kp_index", return_value=None):
+         patch(mod + "fetch_kp_history", return_value=None):
         omni = GeodynamicPipeline().fetch_alfa1_data()["omni_dataframe"].set_index("time_tag")
     v = omni["plasma_speed"]
     assert v[t[2]] == 410.0                      # 1 minuto: alineación

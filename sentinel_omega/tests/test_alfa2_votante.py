@@ -84,6 +84,23 @@ def test_alfa2_no_cambio_de_dimension():
         f"{sorted(set(FEATURE_ORDER['alfa2']))}")
 
 
+def test_alfa2_ignora_flujos_goes_de_bandas_incompatibles():
+    """Defensa en profundidad aunque un caller entregue el feed sin filtrar."""
+    import pandas as pd
+    from sentinel_omega.layers.geodynamic.alfa2.agent import Alfa2Agent
+
+    agente = Alfa2Agent()
+    agente.ingest({
+        "zone_coverages": {},
+        "xray_df": pd.DataFrame({
+            "flux": [2e-4, 2e-6],
+            "energy": ["0.05-0.4nm", "0.1-0.8nm"],
+        }),
+    })
+    assert agente._xray_max == pytest.approx(2e-6)
+    assert agente._xray_mean == pytest.approx(2e-6)
+
+
 def test_el_onnx_de_alfa2_esta_apagado_a_proposito():
     """Vota con su regla hasta tener muestras reales. `try_load_onnx` honra
     este flag (onnx_mixin.py:31) y deja la razón en el log."""

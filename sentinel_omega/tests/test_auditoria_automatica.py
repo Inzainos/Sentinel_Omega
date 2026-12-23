@@ -33,6 +33,8 @@ def _base(tmp_path, filas_bot=None, clima_atraso_h=None):
     if clima_atraso_h is not None:
         c.execute("INSERT INTO tbl_clima_espacial_raw VALUES "
                   "(datetime('now', ?), 2.0)", (f"-{clima_atraso_h} hours",))
+    from sentinel_omega.infrastructure.database import clima_espacial as _ce
+    _ce.asegurar(c)  # historia → fact_clima_legado + vista (2026-12-22)
     c.commit()
     return c, db
 
@@ -54,7 +56,7 @@ def test_frescura_caza_una_fuente_parada(tmp_path, monkeypatch):
     monkeypatch.setattr(aud, "DB", db)
     h = aud.chequeo_frescura(aud._conn())
     nombres = [x.titulo for x in h]
-    assert any("tbl_clima_espacial_raw" in n for n in nombres), nombres
+    assert any("view_clima_espacial" in n for n in nombres), nombres
     assert all(x.evidencia for x in h), "un hallazgo sin evidencia no sirve"
 
 

@@ -69,6 +69,8 @@ def base(tmp_path):
          # Fuera de la ventana de 336 h: no debe entrar en ningún promedio.
          ("-400 hours", 9.0, 9.0)],
     )
+    from sentinel_omega.infrastructure.database import clima_espacial as _ce
+    _ce.asegurar(conn)  # historia → fact_clima_legado + vista (2026-12-22)
     conn.commit()
     return conn
 

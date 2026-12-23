@@ -6,7 +6,7 @@ Guía para dejar a Roy corriendo 24/7 en tu servidor (Linux) o en la MSI Katana 
 
 ```bash
 # 1. Clonar (o git pull si ya existe)
-git clone https://github.com/Inzainos/workspaces.git sentinel-omega
+git clone https://github.com/Inzainos/Sentinel_Omega.git sentinel-omega
 cd sentinel-omega
 
 # 2. Instalar (crea venv, dependencias y las units de USUARIO systemd; sin sudo)
@@ -28,7 +28,8 @@ Sentinel corre como **units de usuario** (`~/.config/systemd/user/`,
 `/etc/systemd/system/sentinel-omega{,-watchdog}.service` deben quedar
 **enmascaradas** (`sudo systemctl mask sentinel-omega sentinel-omega-watchdog`);
 `install.sh` avisa y no arranca nada si no lo estan. Los timers
-(mantenimiento 00:00, retrain ONNX) siguen siendo units de sistema.
+(mantenimiento 00:00, retrain ONNX) son units de USUARIO desde el
+2026-10-08 (migrados; ver `install.sh`, `MIGRATED_SYSTEM_UNITS`).
 
 El servicio se reinicia solo si el proceso muere y arranca solo al prender el servidor.
 
@@ -39,13 +40,13 @@ El servicio se reinicia solo si el proceso muere y arranca solo al prender el se
 | Estado | `systemctl --user status sentinel-omega` |
 | Logs en vivo | `journalctl --user -u sentinel-omega -f` |
 | Actualizar versión | `git pull && systemctl --user restart sentinel-omega` |
-| Detener | `systemctl --user stop sentinel-omega` |
+| Detener | `python sentinel_omega/shutdown.py` — orden R-SHUTDOWN-1: watchdog → timers → Sentinel (ver §2026-11-26 abajo). NO señalizar el PID a mano: la unit tiene `Restart=always` y systemd lo revive a los 10 s. |
 | Dashboard | `.venv/bin/streamlit run sentinel_omega/infrastructure/dashboard/app.py` |
 
 ## Windows (MSI Katana)
 
 ```bat
-git clone https://github.com/Inzainos/workspaces.git sentinel-omega
+git clone https://github.com/Inzainos/Sentinel_Omega.git sentinel-omega
 cd sentinel-omega
 python -m venv .venv
 .venv\Scripts\pip install -r sentinel_omega\requirements.txt
@@ -181,3 +182,59 @@ sudo systemctl start sentinel-omega-mantenimiento.timer   # parado desde el 27-s
 
   Hacerlo **antes del 4-oct 03:07** (siguiente reentreno). Detalle y pendientes en
   `estado/OPERACIONES_2026-09-27.md`.
+
+## 2026-11-13 — Correcciones (revisión deploy, grupo C)
+
+- El repo es `Inzainos/Sentinel_Omega` (las dos URLs `workspaces.git`
+  de arriba eran del repo viejo, anterior a la mudanza del 7-nov; el
+  remoto del clon es `https://github.com/Inzainos/Sentinel_Omega`).
+- `mantenimiento` y `onnx-retrain` son timers de USUARIO (migrados
+  30-sep/8-oct); la frase que los dejaba como units de sistema estaba
+  rancia. Verificado en vivo: ambos `active` bajo `systemctl --user`.
+- `dashboard-web` SÍ está en `USER_UNITS` de `install.sh` (la nota del
+  27-sep que lo excluía quedó atrás).
+- Roy Vigilante (`.github/workflows/roy-vigilante.yml`) está
+  DESHABILITADO (D6, 2026-11-12): la sección 'Rutinas 24/7 sin
+  servidor' ya no corre; los ritmos vivos son los de
+  `deploy/rutinas_locales.sh` (timer cada 15 min).
+- El correo como canal de alertas está retirado desde el 2026-09-15;
+  el canal es Telegram (`enviar_correos.py` despacha por Telegram pese
+  al nombre). Ver `sentinel_omega/AGENTS.md` del repo.
+
+## 2026-11-26 — R-SHUTDOWN-1: orden de apagado (orden de Elán 2026-11-26 06:24)
+
+**La regla de apagado es: 1º el watchdog, 2º los timers, 3º Sentinel** — en
+ese orden, por `systemctl --user`, verificando `inactive` antes de darlo
+por apagado. Fuente: orden de Elán 2026-11-26 06:24 ("como viene en la
+documentación" — esta sección es la fuente a partir de ahora; antes la
+regla solo vivía en el plan del Vigía
+`PROYECTO_AUDITORIA_DELTA_2026-11-26.md:321`, `CHANGELOG.md:35` y el
+TABLERO). La implementa `sentinel_omega/shutdown.py` (F-SHUTDOWN-1).
+
+Por qué en ese orden: la unit `sentinel-omega.service` tiene
+`Restart=always` + `RestartSec=10` — señalizar el PID (SIGTERM) **no
+apaga nada**: systemd revive el launcher a los 10 s y el operador cree
+que Sentinel está apagado cuando está vivo. Y el watchdog re-levanta el
+sistema si sigue activo. Apagar solo Sentinel deja además los timers
+disparando (mantenimiento, retrain, rutinas).
+
+Comandos (los ejecuta `shutdown.py`):
+
+```bash
+systemctl --user stop sentinel-omega-watchdog.service
+systemctl --user stop sentinel-omega-autofix-full.timer sentinel-omega-autofix.timer sentinel-omega-d8-snapshots.timer sentinel-omega-mantenimiento.timer sentinel-omega-onnx-retrain.timer sentinel-omega-rebuild-watch.timer sentinel-omega-rutinas.timer
+systemctl --user stop sentinel-omega.service
+# systemctl --user is-active <cada uno> debe decir `inactive` antes de salir 0
+```
+
+Los timers se paran (stop, no disable): dejan de disparar ahora y vuelven
+con el próximo arranque (siguen enabled). El SIGTERM al PID del pidfile
+solo sirve fuera de systemd (launcher manual); bajo systemd no se usa, y
+antes de señalizarlo se verifica que el PID sea el launcher por
+`/proc/<pid>/cmdline` (F-SHUTDOWN-3: un pidfile rancio con un PID
+reciclado no se señaliza).
+
+**Nota:** los comandos de parada de la sección 2026-09-27
+(`systemctl --user stop sentinel-omega.service sentinel-omega-watchdog.service`)
+quedan sustituidos por este orden (paraban Sentinel antes que el watchdog
+y no tocaban los timers).

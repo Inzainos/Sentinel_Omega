@@ -54,10 +54,17 @@ CREATE TABLE IF NOT EXISTS tbl_eventos_sismicos_fuente (
     cdi             REAL,
     felt            INTEGER,
     sig             INTEGER,
-    segmento        TEXT                   -- corteza <70 km, profundo >=70; NULL si no hay depth
+    segmento        TEXT,                  -- corteza <70 km, profundo >=70; NULL si no hay depth
+    duplicado_de    TEXT                   -- usgs_id del evento que lo duplica (gana el recién llegado)
 );
 CREATE INDEX IF NOT EXISTS idx_eventos_sismicos_fuente_time
     ON tbl_eventos_sismicos_fuente(time_utc);
+-- Ventana de cada evento (extraer_features_ventana): sin la fecha en el indice
+-- leia todos los sismos del nodo. 6.65 -> 1.57 ms por evento, mismos valores
+-- (1,500 eventos, 2026-12-15).
+CREATE INDEX IF NOT EXISTS idx_sismos_fuente_nodo_time
+    ON tbl_eventos_sismicos_fuente(id_nodo, time_utc);
+
 CREATE INDEX IF NOT EXISTS idx_eventos_sismicos_fuente_nodo
     ON tbl_eventos_sismicos_fuente(id_nodo);
 CREATE INDEX IF NOT EXISTS idx_eventos_sismicos_fuente_mag

@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # Rutinas locales de Sentinel Omega — corre vía systemd timer cada 15 min.
 #
-# Replica en hora local (el servidor ya está en America/Mexico_City, sin
-# conversión UTC) los mismos ritmos de .github/workflows/roy-vigilante.yml,
-# para que ESTE servidor también mantenga estado/ actualizado sin depender
-# de que Roy Vigilante corra en GitHub Actions ni de disparos manuales.
+# Ritmos en hora local (el servidor ya está en America/Mexico_City, sin
+# conversión UTC). Antes replicaban .github/workflows/roy-vigilante.yml;
+# ese workflow está DESHABILITADO (D6, 2026-11-12) y estos ritmos son ahora
+# la única fuente: el servidor mantiene estado/ actualizado sin depender
+# de GitHub Actions ni de disparos manuales.
 #
-# NO incluye --disciplina/--barrido: esos flags pasan por el PID-check de
-# launcher.py y chocan con el servicio systemd `sentinel-omega` (que corre
-# 24/7) — quedan como paso manual documentado en README (§ Ambientes) hasta
-# que se decida automatizar el stop/restart del servicio para correrlos.
+# NO incluye --disciplina/--barrido AQUÍ: esos flags corren por su propio
+# timer (`sentinel-omega-mantenimiento.timer`, 00:45) — NO son paso manual
+# (F-B-9: el encabezado anterior decía que quedaban como paso manual, y era
+# falso). Pasan por el PID-check de launcher.py y chocan con el servicio
+# systemd `sentinel-omega` (que corre 24/7) — por eso no van en este script
+# de 15 min, sino en el mantenimiento de las 00:45.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 VENV=".venv/bin/python"
@@ -52,8 +55,16 @@ if [ "$DOW" -eq 7 ] && [ "$H" -eq 12 ] && [ "$M" -ge 15 ] && [ "$M" -lt 30 ]; th
     $VENV deploy/reporte_periodico.py --semanal
 fi
 
-# Mensual — día 1 del mes, madrugada (cubre el mes recién terminado)
-if [ "$DIA" -eq 1 ] && [ "$H" -eq 0 ] && [ "$M" -lt 15 ]; then
+# Mensual — día 1 del mes, madrugada (cubre el mes recién terminado).
+# Con recuperación: la ventana era UNA de 15 min al mes, y si la máquina
+# estaba apagada a las 00:00 del día 1 el mensual se perdía hasta que
+# alguien lo corriera a mano (el de diciembre salió el 2026-12-08 04:06;
+# `Persistent=true` del timer recupera el disparo, pero aquí ya no era
+# 00:0x y la condición lo descartaba — auditoría 2026-12-22). Ahora corre
+# en la primera rutina del mes cuyo REPORTE_MENSUAL.md no sea de este mes.
+MENSUAL_MES=$(date -r estado/REPORTE_MENSUAL.md +%Y-%m 2>/dev/null || echo "nunca")
+if [ "$MENSUAL_MES" != "$(date +%Y-%m)" ]; then
+    [ "$DIA" -ne 1 ] || [ "$H" -ne 0 ] && log "mensual atrasado (último: $MENSUAL_MES) — recuperando"
     log "reporte_periodico.py --mensual"
     $VENV deploy/reporte_periodico.py --mensual
 fi

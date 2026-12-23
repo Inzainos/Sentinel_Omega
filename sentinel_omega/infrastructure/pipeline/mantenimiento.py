@@ -20,7 +20,7 @@ import logging
 import sqlite3
 from collections import Counter
 from datetime import datetime, timedelta, timezone
-from typing import Dict
+from typing import Dict, List
 
 # Espera por el candado de SQLite en los trabajos por LOTES.
 #
@@ -43,6 +43,8 @@ ESPERA_CANDADO_S = 120
 # el 2026-10-02: 13.571 commits = 207,6 s de 286,1 s). Ver el docstring de
 # `conexion_de_lote` para la medicion completa y lo que se canjea.
 from sentinel_omega.infrastructure.database.schema import conexion_de_lote
+from sentinel_omega.core.errores_sql import falta_esquema
+from sentinel_omega.infrastructure.api._redact import sin_credenciales
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +73,8 @@ def barrido_diario(db_path: str, dias_full: int = DIAS_RETENCION_FULL,
             "fantasma_media REAL, nivel_max TEXT, breaches INTEGER, alertas INTEGER, "
             "senal_dominante TEXT, creada_at TEXT DEFAULT (datetime('now')))"
         )
+        from sentinel_omega.infrastructure.etl import resumen as _resumen
+        _resumen.asegurar(conn)   # su vista de salida (capa ETL, 2026-12-22)
 
     hoy = datetime.now(timezone.utc).date()
     corte = hoy - timedelta(days=dias_full)
@@ -121,6 +125,14 @@ def barrido_diario(db_path: str, dias_full: int = DIAS_RETENCION_FULL,
         stats["dias_resumidos"] += 1
 
     # ── 2) Botar ciclos de calma anteriores al corte ──
+    # D1 2026-11-12: la purga `fantasma < 15` de TBL_PRECURSORES_COSMICOS
+    # (abajo, dry-run y DELETE) SE DEJA como regla de RETENCIÓN y NO se
+    # sube al HIGH del motor (28.6): cambiarla borraría casi todo el
+    # historial que hoy sobrevive (la purga es lo que mantiene vivos
+    # solo los ciclos con fantasma ≥15) y NO fue ordenado. El 15 aquí
+    # ya no es un umbral de riesgo: es el corte de retención heredado
+    # de V32, documentado como tal. (Los ciclos, en cambio, se purgan
+    # por nivel_riesgo HIGH/CRITICAL, que sí es escala del motor.)
     if dry_run:
         # En seco se cuenta lo que SE BOTARÍA con el mismo WHERE del DELETE.
         stats["ciclos_botados"] = conn.execute(
@@ -201,10 +213,10 @@ def barrido_diario(db_path: str, dias_full: int = DIAS_RETENCION_FULL,
             stats["cimatica_podados"] = poda_cimatica(conn_poda)
             conn_poda.close()
         except Exception as e:
-            logger.warning(f"Poda cimática falló (non-blocking): {e}")
+            logger.warning(f"Poda cimática falló (non-blocking): {sin_credenciales(e)}")
 
     logger.info(f"Barrido diario: {stats}")
-    
+
     # Volcado 24h: telemetría viva → histórico + cascada
     try:
         if dry_run:
@@ -228,7 +240,7 @@ def barrido_diario(db_path: str, dias_full: int = DIAS_RETENCION_FULL,
                 else:
                     logger.info("Vaciado diario del WAL desactivado por configuración")
             except Exception as e:  # noqa: BLE001 — el barrido sigue sin esto
-                logger.warning("Vaciado del WAL falló (non-blocking): %s", e)
+                logger.warning("Vaciado del WAL falló (non-blocking): %s", sin_credenciales(e))
 
             # La foto del perfil de competencia, una por barrido. Sin historia, el
             # Padre solo puede reaccionar al ultimo numero y un bot que empeora
@@ -239,7 +251,97 @@ def barrido_diario(db_path: str, dias_full: int = DIAS_RETENCION_FULL,
                 stats["competencia_guardada"] = guardar_competencia(_c)
                 _c.close()
             except Exception as e:  # noqa: BLE001 — el barrido sigue sin esto
-                logger.warning("No se pudo guardar la competencia: %s", e)
+                logger.warning("No se pudo guardar la competencia: %s", sin_credenciales(e))
+
+            # Castigo contra el azar, EN SOMBRA: se anota cada noche junto al
+            # peso real para compararlos. No cambia ningún voto (2026-12-15).
+            try:
+                from sentinel_omega.core.juez.castigo_azar import guardar_sombra
+                _c = conexion_de_lote(db_path)
+                try:
+                    stats["castigo_sombra"] = guardar_sombra(_c)
+                finally:
+                    _c.close()
+            except Exception as e:  # noqa: BLE001 — el barrido sigue sin esto
+                logger.warning("Castigo en sombra falló: %s", sin_credenciales(e))
+
+        # El catálogo volcánico NASA (MSVOLSO2L4, versión nueva cada pocas
+        # semanas) solo se bajaba en el backcast manual: erupciones nuevas
+        # nunca llegaban a la Fase 1b (hallazgo 2026-12-14). Idempotente.
+        if not dry_run:
+            try:
+                from sentinel_omega.infrastructure.pipeline.backcast import (
+                    extraer_desgasificacion_volcanica,
+                    ingerir_desgasificacion,
+                )
+                _c = conexion_de_lote(db_path)
+                try:
+                    stats["desgasificacion"] = ingerir_desgasificacion(
+                        _c, extraer_desgasificacion_volcanica()
+                    )
+                finally:
+                    _c.close()
+            except Exception as e:  # noqa: BLE001 — el barrido sigue sin esto
+                logger.warning("Ingesta volcánica NASA falló (non-blocking): %s", sin_credenciales(e))
+                stats["desgasificacion"] = {"error": f"{type(e).__name__}: {e}"}
+
+        # La tabla astronómica la sembraba solo el backcast (hasta 2025) y
+        # nadie la extendía: los eventos de 2026 quedaron sin rasgos
+        # astronómicos (hallazgo 2026-12-14). Se extiende antes de aprender.
+        try:
+            from sentinel_omega.core.astronomia_extension import extender_astronomia
+            stats["astronomia"] = extender_astronomia(db_path, dry_run=dry_run)
+        except Exception as e:  # noqa: BLE001 — el barrido sigue sin esto
+            logger.warning("Extensión astronómica falló (non-blocking): %s", sin_credenciales(e))
+            stats["astronomia"] = {"error": f"{type(e).__name__}: {e}"}
+
+        # A2 (2026-12-14): ficha UVG de cada nodo — ideal RTC-62, relieve
+        # ETOPO1 (solo si falta), clase, estado por actividad propia,
+        # intensidad 30 d (reemplaza la saturación congelada desde 2026-08-16)
+        # y enlaces hermano a 48 h. Tablas derivadas; no toca firmas.
+        if not dry_run:
+            try:
+                from sentinel_omega.infrastructure.pipeline.red_uvg import actualizar_red
+                _c = conexion_de_lote(db_path)
+                try:
+                    stats["red_uvg"] = actualizar_red(_c)
+                finally:
+                    _c.close()
+            except Exception as e:  # noqa: BLE001 — el barrido sigue sin esto
+                logger.warning("Red UVG falló (non-blocking): %s", sin_credenciales(e))
+                stats["red_uvg"] = {"error": f"{type(e).__name__}: {e}"}
+
+        # A3 (2026-12-14): deformación volcánica InSAR real (COMET-LiCSAR,
+        # Sentinel-1), pares de ~1 año por volcán con erupción desde 2014-10.
+        # Cadencia semanal interna (`insar_licsar.CADENCIA_DIAS`): LiCSAR
+        # publica con meses de rezago. Estado lento por volcán; no entra al
+        # vector de ningún bot hasta medir su habilidad (`habilidad` en stats).
+        if not dry_run:
+            try:
+                from sentinel_omega.infrastructure.pipeline.insar_licsar import actualizar_insar
+                _c = conexion_de_lote(db_path)
+                try:
+                    stats["insar"] = actualizar_insar(_c)
+                finally:
+                    _c.close()
+            except Exception as e:  # noqa: BLE001 — el barrido sigue sin esto
+                logger.warning("InSAR falló (non-blocking): %s", sin_credenciales(e))
+                stats["insar"] = {"error": f"{type(e).__name__}: {e}"}
+
+        # A4 (2026-12-15): focos térmicos MODIS (NASA FIRMS) en cada cumbre. Solo
+        # los días que falten; la historia 2001→ se carga una vez a mano
+        # (`firms_volcanes --historia`). Tampoco entra al vector de ningún bot.
+        if not dry_run:
+            try:
+                from sentinel_omega.infrastructure.pipeline.firms_volcanes import actualizar_firms
+                _c = conexion_de_lote(db_path)
+                try:
+                    stats["firms"] = actualizar_firms(_c)
+                finally:
+                    _c.close()
+            except Exception as e:  # noqa: BLE001 — el barrido sigue sin esto
+                logger.warning("FIRMS falló (non-blocking): %s", sin_credenciales(e))
+                stats["firms"] = {"error": f"{type(e).__name__}: {sin_credenciales(e)}"}
 
         # Promover en seco cuenta lo que entraría (promover_eventos_vivos ya
         # respeta dry_run y no escribe).
@@ -248,9 +350,11 @@ def barrido_diario(db_path: str, dias_full: int = DIAS_RETENCION_FULL,
         )
         # Y acto seguido, aprenderlos. Promover sin aprender deja los datos en
         # la memoria sin convertirlos en firmas, que es lo que el sistema usa
-        # para reconocer. Medido el 2026-09-25: la corrida COMPLETA tarda 36 h
-        # (186.806 eventos a 1,5/s) y por eso nunca se programó; la incremental
-        # tardó 190 s con 22 días acumulados y dejó 89 firmas nuevas.
+        # para reconocer. Medido el 2026-10-29: la corrida COMPLETA tarda
+        # 3.35 h (186.806 eventos; 12,064 s de entrenamiento, 205 min en
+        # total, en SERIE — estado/REPORTE_REBUILD.md) y por eso nunca se
+        # programó; la incremental tardó 190 s con 22 días acumulados y
+        # dejó 89 firmas nuevas.
         if not dry_run:
             try:
                 from sentinel_omega.infrastructure.pipeline.entrenamiento import (
@@ -258,13 +362,24 @@ def barrido_diario(db_path: str, dias_full: int = DIAS_RETENCION_FULL,
                 )
                 stats["aprendizaje"] = entrenar_incremental(db_path)
             except Exception as e:  # noqa: BLE001 — el barrido sigue sin esto
-                logger.warning("Aprendizaje incremental falló (non-blocking): %s", e)
+                logger.warning("Aprendizaje incremental falló (non-blocking): %s", sin_credenciales(e))
                 stats["aprendizaje"] = {"error": f"{type(e).__name__}: {e}"}
+            # Erupciones y tormentas (Fase 1b): solo corrían en el rebuild
+            # completo y el catálogo se congeló el 2026-10-04 (hallazgo
+            # 2026-12-14).
+            try:
+                from sentinel_omega.infrastructure.pipeline.entrenamiento import (
+                    entrenar_incremental_no_sismico,
+                )
+                stats["aprendizaje_no_sismico"] = entrenar_incremental_no_sismico(db_path)
+            except Exception as e:  # noqa: BLE001 — el barrido sigue sin esto
+                logger.warning("Aprendizaje no sísmico falló (non-blocking): %s", sin_credenciales(e))
+                stats["aprendizaje_no_sismico"] = {"error": f"{type(e).__name__}: {e}"}
         stats["volcado_vivo"] = volcar_telemetria_viva(
             db_path, run_cascada=True, dry_run=dry_run
         )
     except Exception as e:
-        logger.warning(f"Volcado telemetría viva falló (no bloquea barrido): {e}")
+        logger.warning(f"Volcado telemetría viva falló (no bloquea barrido): {sin_credenciales(e)}")
         stats["volcado_vivo"] = {"error": str(e)}
 
     return stats
@@ -313,7 +428,7 @@ def construir_correlaciones_padre(db_path: str, min_n: int = CORRELACION_MIN_N) 
     conteo: Dict[tuple, int] = {}
     for feats_json, clase, rec in conn.execute(
         "SELECT features_json, event_class, recurrencia "
-        "FROM TBL_FIRMAS WHERE bot_name = 'padre'"
+        "FROM view_firmas WHERE bot_name = 'padre'"
     ):
         try:
             patron = _patron_padre(_json.loads(feats_json))
@@ -356,12 +471,18 @@ def _patron_omega(f: dict) -> str:
     kp = max(f.get("kp_max", 0) or 0, f.get("kp_max_72h", 0) or 0)
     bz = f.get("bz_min", 0) or 0
     prot = f.get("proton_max", 0) or 0
-    sch = f.get("schumann_mean", 0) or 0
+    # D4 H1 (2026-11-12): None es "sin dato", no 0. El viejo
+    # `f.get("schumann_mean", 0) or 0` convertía la ausencia en una
+    # medición de 0. La guarda de abajo conserva el comportamiento
+    # (None nunca dispara SCHUMANN, igual que 0.0) sin borrar la
+    # distinción: el único consumidor es construir_correlaciones_omega,
+    # que solo usa la presencia del flag en el patrón, no el valor.
+    sch = f.get("schumann_mean")
     if kp >= 4 or bz <= -8 or prot >= 100:
         flags.append("SOLAR")
     elif kp < 2 and abs(bz) < 3:
         flags.append("CALMA")
-    if sch > 8.5:
+    if sch is not None and sch > 8.5:
         flags.append("SCHUMANN")  # resonancia Schumann elevada
     if (f.get("sismo_count_win", 0) or 0) >= 3 or \
        (f.get("sismo_max_mag_win", 0) or 0) >= 4.5:
@@ -400,7 +521,7 @@ def construir_correlaciones_omega(db_path: str, min_n: int = CORRELACION_OMEGA_M
     conteo: Dict[tuple, int] = {}
     for feats_json, clase, rec in conn.execute(
         "SELECT features_json, event_class, recurrencia "
-        "FROM TBL_FIRMAS WHERE bot_name = 'omega'"
+        "FROM view_firmas WHERE bot_name = 'omega'"
     ):
         try:
             patron = _patron_omega(_json.loads(feats_json))
@@ -502,7 +623,9 @@ def evaluar_sesgo_aprendizaje(
     import json as _json
     from sentinel_omega.core.firmas.signature_engine import (
         SIMILARITY_ALERT, _filtro_exigible, extraer_features_ventana, similitud,
+        umbral_para, evaluar_firma, _tiene_columna_bandas,
     )
+    from sentinel_omega.core.firmas import bandas as _bandas
     from sentinel_omega.infrastructure.pipeline.entrenamiento import BOT_FEATURES
     from sentinel_omega.core.juez.pesos import castigar
 
@@ -527,6 +650,8 @@ def evaluar_sesgo_aprendizaje(
                    ("consolidadas_sin_exigir", "INTEGER")):
         if _c not in _cols:
             conn.execute(f"ALTER TABLE tbl_sesgo_aprendizaje ADD COLUMN {_c} {_t}")
+    from sentinel_omega.infrastructure.database import por_modelo as _pm
+    _pm.asegurar(conn)   # vistas por modelo (2026-12-22)
 
     # Incluye 'omega' en el dominio de evaluación aunque no esté en BOT_FEATURES
     # (Omega usa None como keys → vector completo)
@@ -541,8 +666,15 @@ def evaluar_sesgo_aprendizaje(
     # El t0 (primer avistamiento) sale de MIN(ts_evento) en la tabla hija —
     # antes se parseaba el array eventos_json entero solo para el mínimo.
     firmas: Dict[str, list] = {}
-    for firma_id, bot, feats in conn.execute(
-        "SELECT firma_id, bot_name, features_json FROM TBL_FIRMAS "
+    # Bandas (2026-12-14): misma vara que el aviso. Sin bandas activas la
+    # banda viaja como None y `evaluar_firma` es la similitud relativa contra
+    # `umbral_para(bot)`, exactamente lo de antes.
+    con_b = _bandas.BANDAS_ACTIVAS and _tiene_columna_bandas(conn)
+    if con_b:
+        _bandas.cargar_si_hace_falta(conn)
+    for firma_id, bot, feats, banda_s in conn.execute(
+        "SELECT firma_id, bot_name, features_json, "
+        + ("bandas_json" if con_b else "NULL") + " FROM view_firmas "
         # EXIGIBLES, no solo consolidadas (2026-10-08). Si esta medición usara
         # un conjunto distinto del que el sistema consulta por
         # `consolidadas()`, estaría midiendo ---y castigando por--- una memoria
@@ -554,17 +686,17 @@ def evaluar_sesgo_aprendizaje(
         try:
             f = _json.loads(feats)
             row = conn.execute(
-                "SELECT MIN(ts_evento) FROM tbl_firma_eventos WHERE firma_id = ?",
+                "SELECT MIN(ts_evento) FROM view_firma_eventos WHERE firma_id = ?",
                 (firma_id,),
             ).fetchone()
             t0 = row[0] if row else None
         except Exception:
             continue
-        firmas.setdefault(bot, []).append((f, t0))
+        firmas.setdefault(bot, []).append((f, t0, _bandas.banda_desde_json(banda_s)))
 
     # Muestra de eventos repartida por toda la línea de tiempo
     todos = conn.execute(
-        "SELECT timestamp_blk, id_nodo FROM tbl_historico_sismico_raw "
+        "SELECT timestamp_blk, id_nodo FROM mat_sismicidad_hora_nodo "
         "WHERE sismo_max_mag >= 4.5 ORDER BY timestamp_blk"
     ).fetchall()
     if not todos:
@@ -583,7 +715,7 @@ def evaluar_sesgo_aprendizaje(
     for _ts, _nd in todos:
         por_nodo_ev.setdefault(int(_nd), []).append(str(_ts))
     horas = [r[0] for r in conn.execute(
-        "SELECT timestamp_blk FROM tbl_clima_espacial_raw ORDER BY timestamp_blk")]
+        "SELECT timestamp_blk FROM view_clima_espacial ORDER BY timestamp_blk")]
     from sentinel_omega.core.shared.geometria_uvg import MATRIZ_UVG_125
     nodos_reales = [int(nd["id"]) for nd in MATRIZ_UVG_125 if nd["tipo"] == "real"]
     _rng = _rnd.Random(SESGO_MUESTRA)
@@ -631,15 +763,17 @@ def evaluar_sesgo_aprendizaje(
             sub = feats if keys is None else {k: feats[k] for k in keys if k in feats}
             if not sub:
                 continue
-            best_all = max((similitud(sub, f) for f, _ in fs), default=0.0)
-            best_causal = max(
-                (similitud(sub, f) for f, t0 in fs if t0 and t0 < ts), default=0.0
-            )
+            u_bot = umbral_para(bot)
+
+            def _rec(f, banda):
+                s_, u_ = evaluar_firma(sub, f, banda, bot, u_bot)
+                return s_ >= u_
+
             c = conteo[bot]
             c["n"] += 1
-            if best_all >= SIMILARITY_ALERT:
+            if any(_rec(f, b) for f, _, b in fs):
                 c["insample"] += 1
-            if best_causal >= SIMILARITY_ALERT:
+            if any(_rec(f, b) for f, t0, b in fs if t0 and t0 < ts):
                 c["causal"] += 1
 
     # La misma pregunta, sobre ventanas que NO fueron seguidas de nada. Se usa
@@ -657,8 +791,10 @@ def evaluar_sesgo_aprendizaje(
                 continue
             c = conteo[bot]
             c["n_calma"] += 1
-            if max((similitud(sub, f) for f, t0 in fs if t0 and t0 < ts),
-                   default=0.0) >= SIMILARITY_ALERT:
+            u_bot = umbral_para(bot)
+            if any(s_ >= u_ for s_, u_ in (
+                    evaluar_firma(sub, f, b, bot, u_bot)
+                    for f, t0, b in fs if t0 and t0 < ts)):
                 c["falsa"] += 1
 
     resultado = {}
@@ -681,12 +817,9 @@ def evaluar_sesgo_aprendizaje(
             # El conteo se calcula ANTES del INSERT y VIAJA EN LA FILA: hasta el
             # 2026-10-09 salía solo por el log, y el log no es lo que leen los
             # reportes ni `/api/sesgo`.
-            try:
-                cons = conn.execute(
-                    "SELECT COUNT(*) FROM TBL_FIRMAS WHERE bot_name=? AND "
-                    "estado='consolidada'", (bot,)).fetchone()[0]
-            except sqlite3.Error:
-                cons = 0
+            cons = conn.execute(
+                "SELECT COUNT(*) FROM view_firmas WHERE bot_name=? AND "
+                "estado='consolidada'", (bot,)).fetchone()[0]
             conn.execute(
                 "INSERT OR REPLACE INTO tbl_sesgo_aprendizaje "
                 "(bot, n, recon_insample, recon_causal, sesgo, castigos, "
@@ -858,6 +991,70 @@ DISC_LIFT_MINIMO = 2.0
 DISC_MIN_ACIERTOS = 20
 
 
+def _ventanas_evento_calma(conn, n_evento: int, n_calma: int, horizonte_h: int):
+    """Las ventanas de EVENTO (M ≥ 4,5, repartidas por la línea de tiempo) y de
+    CALMA (ninguna seguida de evento en `horizonte_h`) como vectores
+    `_vector`. Extraída tal cual de `medir_discriminacion_firmas` (2026-12-14)
+    para que la calibración del quórum mida con la MISMA muestra.
+    Devuelve (vent_ev, vent_ca, motivo); motivo ≠ None = no hay con qué medir."""
+    import bisect as _bisect
+    import datetime as _dtm
+    import random as _rnd
+
+    from sentinel_omega.core.firmas.signature_engine import (
+        _vector, extraer_features_ventana,
+    )
+    from sentinel_omega.core.shared.geometria_uvg import MATRIZ_UVG_125
+
+    eventos_nodo = conn.execute(
+        "SELECT timestamp_blk, id_nodo FROM mat_sismicidad_hora_nodo "
+        "WHERE sismo_max_mag >= 4.5 ORDER BY timestamp_blk").fetchall()
+    if not eventos_nodo:
+        return [], [], "sin catálogo sísmico"
+    por_nodo: Dict[int, list] = {}
+    for _ts, _nd in eventos_nodo:
+        por_nodo.setdefault(int(_nd), []).append(str(_ts))
+    horas = [r[0] for r in conn.execute(
+        "SELECT timestamp_blk FROM view_clima_espacial "
+        "ORDER BY timestamp_blk")]
+    reales = [int(nd["id"]) for nd in MATRIZ_UVG_125 if nd["tipo"] == "real"]
+    if not horas or not reales:
+        return [], [], "sin horas de clima o sin nodos"
+
+    # Ventanas de EVENTO, repartidas por toda la línea de tiempo.
+    paso = max(1, len(eventos_nodo) // n_evento)
+    vent_ev = []
+    for ts, nodo in eventos_nodo[::paso][:n_evento]:
+        f = extraer_features_ventana(conn, ts, int(nodo))
+        if f:
+            vent_ev.append(_vector(f))
+
+    # Ventanas de CALMA: ninguna seguida de evento en el horizonte.
+    _rng = _rnd.Random(DISC_MUESTRA_CALMA)
+    vent_ca = []
+    intentos = 0
+    while len(vent_ca) < n_calma and intentos < 15 * n_calma:
+        intentos += 1
+        ts = horas[_rng.randrange(len(horas))]
+        nodo = reales[_rng.randrange(len(reales))]
+        lista = por_nodo.get(nodo)
+        if lista:
+            i = _bisect.bisect_right(lista, ts)
+            if i < len(lista):
+                try:
+                    t0 = _dtm.datetime.strptime(ts[:16], "%Y-%m-%d %H:%M")
+                except ValueError:
+                    continue
+                tope = (t0 + _dtm.timedelta(hours=horizonte_h)
+                        ).strftime("%Y-%m-%d %H:%M")
+                if lista[i] <= tope:
+                    continue
+        f = extraer_features_ventana(conn, ts, nodo)
+        if f:
+            vent_ca.append(_vector(f))
+    return vent_ev, vent_ca, None
+
+
 def medir_discriminacion_firmas(
     db_path: str,
     n_evento: int = DISC_MUESTRA_EVENTO,
@@ -880,10 +1077,11 @@ def medir_discriminacion_firmas(
     import numpy as _np
 
     from sentinel_omega.core.firmas.signature_engine import (
-        SIMILARITY_ALERT, UMBRAL_DISCRIMINACION, _vector,
+        UMBRAL_DISCRIMINACION, _vector, umbral_para,
         asegurar_columnas_discriminacion, extraer_features_ventana,
-        similitudes_contra,
+        similitudes_contra, reconocimientos_contra, _tiene_columna_bandas,
     )
+    from sentinel_omega.core.firmas import bandas as _bandas
     from sentinel_omega.core.shared.geometria_uvg import MATRIZ_UVG_125
 
     conn = conexion_de_lote(db_path)
@@ -891,74 +1089,45 @@ def medir_discriminacion_firmas(
         if aplicar:
             asegurar_columnas_discriminacion(conn)
 
-        eventos_nodo = conn.execute(
-            "SELECT timestamp_blk, id_nodo FROM tbl_historico_sismico_raw "
-            "WHERE sismo_max_mag >= 4.5 ORDER BY timestamp_blk").fetchall()
-        if not eventos_nodo:
-            return {"firmas": 0, "motivo": "sin catálogo sísmico"}
-        por_nodo: Dict[int, list] = {}
-        for _ts, _nd in eventos_nodo:
-            por_nodo.setdefault(int(_nd), []).append(str(_ts))
-        horas = [r[0] for r in conn.execute(
-            "SELECT timestamp_blk FROM tbl_clima_espacial_raw "
-            "ORDER BY timestamp_blk")]
-        reales = [int(nd["id"]) for nd in MATRIZ_UVG_125 if nd["tipo"] == "real"]
-        if not horas or not reales:
-            return {"firmas": 0, "motivo": "sin horas de clima o sin nodos"}
-
-        # Ventanas de EVENTO, repartidas por toda la línea de tiempo.
-        paso = max(1, len(eventos_nodo) // n_evento)
-        vent_ev = []
-        for ts, nodo in eventos_nodo[::paso][:n_evento]:
-            f = extraer_features_ventana(conn, ts, int(nodo))
-            if f:
-                vent_ev.append(_vector(f))
-
-        # Ventanas de CALMA: ninguna seguida de evento en el horizonte.
-        _rng = _rnd.Random(DISC_MUESTRA_CALMA)
-        vent_ca = []
-        intentos = 0
-        while len(vent_ca) < n_calma and intentos < 15 * n_calma:
-            intentos += 1
-            ts = horas[_rng.randrange(len(horas))]
-            nodo = reales[_rng.randrange(len(reales))]
-            lista = por_nodo.get(nodo)
-            if lista:
-                i = _bisect.bisect_right(lista, ts)
-                if i < len(lista):
-                    try:
-                        t0 = _dtm.datetime.strptime(ts[:16], "%Y-%m-%d %H:%M")
-                    except ValueError:
-                        continue
-                    tope = (t0 + _dtm.timedelta(hours=horizonte_h)
-                            ).strftime("%Y-%m-%d %H:%M")
-                    if lista[i] <= tope:
-                        continue
-            f = extraer_features_ventana(conn, ts, nodo)
-            if f:
-                vent_ca.append(_vector(f))
+        vent_ev, vent_ca, motivo = _ventanas_evento_calma(
+            conn, n_evento, n_calma, horizonte_h)
+        if motivo:
+            return {"firmas": 0, "motivo": motivo}
         if len(vent_ev) < 30 or len(vent_ca) < 30:
             return {"firmas": 0,
                     "motivo": f"muestra insuficiente: {len(vent_ev)} eventos, "
                               f"{len(vent_ca)} calmas"}
 
+        con_b = _bandas.BANDAS_ACTIVAS and _tiene_columna_bandas(conn)
+        if con_b:
+            _bandas.cargar_si_hace_falta(conn)
         filas = conn.execute(
-            "SELECT firma_id, bot_name, features_json FROM TBL_FIRMAS "
+            "SELECT firma_id, bot_name, features_json, "
+            + ("bandas_json" if con_b else "NULL") + " FROM view_firmas "
             "WHERE recurrencia >= ?", (min_recurrencia,)).fetchall()
         if not filas:
             return {"firmas": 0, "motivo": "sin firmas con esa recurrencia"}
         ids = [r[0] for r in filas]
         bots = [r[1] for r in filas]
         M = _np.vstack([_vector(_json.loads(r[2])) for r in filas])
+        # Bandas: (N, centro, M2) por firma, alineadas con M. Sin bandas
+        # activas `reconocimientos_contra` es `similitudes_contra >= umbrales`.
+        bandas_arr = None
+        if con_b:
+            _tr = [_bandas.arrays_de_banda(_bandas.banda_desde_json(r[3])) for r in filas]
+            bandas_arr = tuple(_np.vstack([t[j] for t in _tr]) for j in range(3))
+        # Umbrales por bot, alineados con las filas de M: la discriminación
+        # mide cada firma con la banda de SU bot (A.13, 2026-12-05).
+        umbrales = _np.array([umbral_para(b) for b in bots])
 
         # Por VENTANA contra todas las firmas: 600 pasadas sobre una matriz,
         # en vez de 40.000 pasadas sobre 600 filas.
         cuenta_ev = _np.zeros(len(ids), dtype=float)
         cuenta_ca = _np.zeros(len(ids), dtype=float)
         for v in vent_ev:
-            cuenta_ev += (similitudes_contra(v, M) >= SIMILARITY_ALERT)
+            cuenta_ev += reconocimientos_contra(v, M, umbrales, bots, bandas_arr)
         for v in vent_ca:
-            cuenta_ca += (similitudes_contra(v, M) >= SIMILARITY_ALERT)
+            cuenta_ca += reconocimientos_contra(v, M, umbrales, bots, bandas_arr)
         pe = cuenta_ev / len(vent_ev)
         pc = cuenta_ca / len(vent_ca)
         disc = pe - pc
@@ -1026,6 +1195,108 @@ def medir_discriminacion_firmas(
         conn.close()
 
 
+# ── Umbral de AVISO en la escala de quórum (bandas, 2026-12-14) ─────────────
+#
+# El mismo criterio que A.13 (`deploy/calibrar_umbral_similitud.py`), aplicado
+# al quórum: pares (firma consolidada × ventana), 120 firmas por bot en el
+# mismo orden determinista por hash, ventanas de evento y de calma de la
+# muestra compartida (`_ventanas_evento_calma`), y por bot el umbral de la
+# rejilla con MAYOR lift suavizado con pe ≥ 1 %. Solo cuentan los pares donde
+# la firma tiene banda utilizable: lo que no la tiene se juzga con la vara
+# relativa y su umbral calibrado de siempre. Un bot sin umbral medible no
+# guarda fila y avisa con el quórum de emparejamiento (binomial de Z).
+CAL_QUORUM_VENTANAS = 250
+CAL_QUORUM_FIRMAS = 120
+CAL_QUORUM_REJILLA = (0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95, 1.00)
+
+
+def calibrar_umbral_quorum(db_path: str, n_ventanas: int = CAL_QUORUM_VENTANAS,
+                           aplicar: bool = True) -> Dict:
+    import json as _json
+
+    import numpy as _np
+
+    from sentinel_omega.core.firmas import bandas as _bandas
+    from sentinel_omega.core.firmas.signature_engine import (
+        MIN_DIMENSIONES_COMPARABLES, _tiene_columna_bandas,
+    )
+    from sentinel_omega.core.firmas import signature_engine as _se
+
+    conn = conexion_de_lote(db_path)
+    try:
+        if not _tiene_columna_bandas(conn):
+            return {"motivo": "TBL_FIRMAS sin bandas_json"}
+        _bandas.cargar_si_hace_falta(conn)
+        vent_ev, vent_ca, motivo = _ventanas_evento_calma(
+            conn, n_ventanas, n_ventanas, SESGO_HORIZONTE_CALMA_H)
+        if motivo:
+            return {"motivo": motivo}
+        bots = [r[0] for r in conn.execute(
+            "SELECT DISTINCT bot_name FROM view_firmas WHERE estado='consolidada' "
+            "AND bandas_json IS NOT NULL ORDER BY bot_name")]
+        resultado: Dict[str, Dict] = {}
+        for bot in bots:
+            def _olvidar_umbral(bot=bot):
+                # Sin umbral medible: fuera el calibrado viejo (de otra
+                # memoria); avisa con el quórum de emparejamiento.
+                _bandas.UMBRAL_QUORUM.pop(bot, None)
+                if conn.execute("SELECT name FROM sqlite_master WHERE name=?",
+                                (_bandas.TABLA_UMBRAL,)).fetchone():
+                    conn.execute(f"DELETE FROM {_bandas.TABLA_UMBRAL} WHERE bot=?", (bot,))
+                    conn.commit()
+
+            filas = conn.execute(
+                "SELECT bandas_json FROM view_firmas WHERE bot_name=? AND "
+                "estado='consolidada' AND bandas_json IS NOT NULL "
+                "ORDER BY (firma_id * 2654435761) % 1000003 LIMIT ?",
+                (bot, CAL_QUORUM_FIRMAS)).fetchall()
+            arr = [_bandas.arrays_de_banda(_bandas.banda_desde_json(r[0])) for r in filas]
+            N = _np.vstack([a[0] for a in arr]); Mb = _np.vstack([a[1] for a in arr])
+            M2 = _np.vstack([a[2] for a in arr])
+            s2 = _bandas.dominio(bot).sigma2()
+            q_ev: List[float] = []
+            q_ca: List[float] = []
+            for vs, acc in ((vent_ev, q_ev), (vent_ca, q_ca)):
+                for v in vs:
+                    q, cuenta, _ = _bandas.similitudes_bandas_detalle(
+                        _bandas.transformar(v), Mb, N, M2, s2,
+                        _se._PESOS_DISCRIMINACION, MIN_DIMENSIONES_COMPARABLES)
+                    acc.extend(q[cuenta >= MIN_DIMENSIONES_COMPARABLES].tolist())
+            if not q_ev or not q_ca:
+                resultado[bot] = {"umbral": None, "motivo": "sin pares con banda",
+                                  "n_firmas": len(filas)}
+                if aplicar:
+                    _olvidar_umbral()
+                continue
+            a_ev, a_ca = _np.array(q_ev), _np.array(q_ca)
+            mejor = None
+            curva = {}
+            for u in CAL_QUORUM_REJILLA:
+                pe = float((a_ev >= u - 1e-12).mean())
+                pc = float((a_ca >= u - 1e-12).mean())
+                lift = (pe + 1 / len(vent_ev)) / (pc + 1 / len(vent_ca))
+                curva[f"{u:.2f}"] = {"pe": round(pe, 4), "pc": round(pc, 4),
+                                     "lift": round(lift, 3)}
+                if pe >= 0.01 and (mejor is None or lift > mejor[1]):
+                    mejor = (u, lift, pe, pc)
+            resultado[bot] = {"umbral": mejor[0] if mejor else None,
+                              "lift": round(mejor[1], 3) if mejor else None,
+                              "pares_evento": len(q_ev), "pares_calma": len(q_ca),
+                              "n_firmas": len(filas), "curva": curva}
+            logger.info("Quórum %s: umbral %s · lift %s · pares %d/%d",
+                        bot, resultado[bot]["umbral"], resultado[bot]["lift"],
+                        len(q_ev), len(q_ca))
+            if aplicar and mejor:
+                _bandas.guardar_umbral_quorum(conn, bot, mejor[0], mejor[1], mejor[2],
+                                              mejor[3], len(vent_ev), len(vent_ca))
+            elif aplicar:
+                _olvidar_umbral()
+        return {"ventanas_evento": len(vent_ev), "ventanas_calma": len(vent_ca),
+                "por_bot": resultado, "aplicado": aplicar}
+    finally:
+        conn.close()
+
+
 # ── Orden de los precursores — ¿la secuencia importa? ────────────────────────
 # El Padre ahora también ve el ORDEN en que se presentaron los dominios en la
 # víspera de cada evento (p. ej. SOLAR→SISMICO→DESGAS vs DESGAS→SISMICO) y
@@ -1058,14 +1329,15 @@ def _orden_evento(conn, ts_evento: str, id_nodo: int) -> str:
         fin = f"-{336 - (seg + 1) * horas_tramo} hours"
         # SOLAR: tormenta geomagnética en el tramo
         kp = conn.execute(
-            "SELECT MAX(kp_max) FROM tbl_clima_espacial_raw "
+            "SELECT MAX(kp_max) FROM view_clima_espacial "
             "WHERE timestamp_blk >= datetime(?, ?) AND timestamp_blk < datetime(?, ?)",
             (ts_evento, ini, ts_evento, fin)).fetchone()[0]
         if kp is not None and kp >= 4 and "SOLAR" not in activacion:
             activacion["SOLAR"] = seg
-        # SISMICO: actividad en el nodo del evento
+        # SISMICO: actividad en el nodo del evento (solo grandes M>=4.5, comparables con histórico)
         sis = conn.execute(
-            "SELECT COUNT(*) FROM tbl_historico_sismico_raw WHERE id_nodo = ? "
+            "SELECT COUNT(*) FROM mat_sismicidad_hora_nodo WHERE id_nodo = ? "
+            "AND sismo_max_mag >= 4.5 "
             "AND timestamp_blk >= datetime(?, ?) AND timestamp_blk < datetime(?, ?)",
             (id_nodo, ts_evento, ini, ts_evento, fin)).fetchone()[0]
         if sis and "SISMICO" not in activacion:
@@ -1079,7 +1351,7 @@ def _orden_evento(conn, ts_evento: str, id_nodo: int) -> str:
             activacion["DESGAS"] = seg
         # FINANCIERO: volatilidad BTC elevada en el tramo
         vol = conn.execute(
-            "SELECT MAX(volatilidad_24h) FROM tbl_psique_financiera "
+            "SELECT MAX(volatilidad_24h) FROM view_psique_financiera "
             "WHERE timestamp_blk >= datetime(?, ?) AND timestamp_blk < datetime(?, ?)",
             (ts_evento, ini, ts_evento, fin)).fetchone()[0]
         if vol is not None and vol >= 5 and "FINANCIERO" not in activacion:
@@ -1097,13 +1369,14 @@ def _orden_evento(conn, ts_evento: str, id_nodo: int) -> str:
                 (ts_evento, ini, ts_evento, fin)).fetchone()[0]
             if sch is not None and sch >= 30 and "SCHUMANN" not in activacion:
                 activacion["SCHUMANN"] = seg
-        except sqlite3.OperationalError:
-            pass   # serie viva aún no existe
+        except sqlite3.OperationalError as e:
+            if not falta_esquema(e):
+                raise  # si falta, la serie viva aún no existe
         # COSMICO (omega): sicigia (luna nueva/llena alineada) o fase lunar
         # extrema en el tramo — el ritmo cósmico como precursor de marea.
         cos = conn.execute(
             "SELECT MAX(es_sicigia), MIN(fase_lunar_pct), MAX(fase_lunar_pct) "
-            "FROM tbl_astronomia_cinematica "
+            "FROM view_astronomia_cinematica "
             "WHERE timestamp_blk >= datetime(?, ?) AND timestamp_blk < datetime(?, ?)",
             (ts_evento, ini, ts_evento, fin)).fetchone()
         if cos and cos[0] and "COSMICO" not in activacion:
@@ -1235,7 +1508,7 @@ def _catalogo_eventos_energia(conn) -> list:
     eventos: list = []
     for ts, nodo, mag in conn.execute(
         "SELECT timestamp_blk, id_nodo, sismo_max_mag "
-        "FROM tbl_historico_sismico_raw WHERE sismo_max_mag >= 4.5"
+        "FROM mat_sismicidad_hora_nodo WHERE sismo_max_mag >= 4.5"
     ):
         clase = ("SISMO_M7" if mag >= 7 else "SISMO_M6" if mag >= 6
                  else "SISMO_M5" if mag >= 5 else "SISMO_M4")
@@ -1246,8 +1519,9 @@ def _catalogo_eventos_energia(conn) -> list:
             "FROM tbl_eventos_no_sismicos"
         ):
             eventos.append((ts, nodo, clase))
-    except sqlite3.OperationalError:
-        pass   # catálogo no-sísmico aún no derivado
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise  # si falta, el catálogo no-sísmico aún no se deriva
     eventos.sort(key=lambda e: e[0])
     return eventos
 
@@ -1260,7 +1534,7 @@ def _secuencia_nodos_evento(conn, ts_evento: str, id_nodo_evento: int) -> str:
     """
     ini = f"-{SEC_NODOS_VENTANA_H} hours"
     filas = conn.execute(
-        "SELECT id_nodo FROM tbl_historico_sismico_raw "
+        "SELECT id_nodo FROM mat_sismicidad_hora_nodo "
         "WHERE timestamp_blk >= datetime(?, ?) AND timestamp_blk < ? "
         "AND sismo_count > 0 ORDER BY timestamp_blk",
         (ts_evento, ini, ts_evento)).fetchall()
@@ -1365,6 +1639,8 @@ def analizar_secuencia_nodos(db_path: str, muestra: int = SEC_NODOS_MUESTRA) -> 
 #   5) Topología en cascada --solo-recalcular (propaga id_nodo / raw)
 
 HORAS_RETENCION_VIVO = 24
+# Columnas de tbl_delta_cross (H06-3) que también se archivan.
+DELTA_HIST_EXTRA_COLS = ("trends_stress", "spy_close")
 
 
 def _ensure_hist_tables(conn: sqlite3.Connection) -> None:
@@ -1430,6 +1706,16 @@ def _ensure_hist_tables(conn: sqlite3.Connection) -> None:
             conn.execute(
                 f"ALTER TABLE tbl_volcado_vivo_log ADD COLUMN {col} {tipo}"
             )
+    # H06-3 hermano (2026-12-14): tbl_delta_cross ganó trends_stress y
+    # spy_close (H06-3), pero el histórico no, y el volcado de abajo los
+    # perdía a las 24 h — justo lo que H06-3 quería medir (p95 diario).
+    # Migración forward-only; las filas ya archivadas quedan NULL (honesto).
+    cols_hist = {r[1] for r in conn.execute(
+        "PRAGMA table_info(tbl_delta_cross_historico)").fetchall()}
+    for col in DELTA_HIST_EXTRA_COLS:
+        if col not in cols_hist:
+            conn.execute(
+                f"ALTER TABLE tbl_delta_cross_historico ADD COLUMN {col} REAL")
     conn.commit()
 
 
@@ -1441,7 +1727,7 @@ def _ensure_hist_tables(conn: sqlite3.Connection) -> None:
 #
 #   TBL_HISTORICO_SISMICO        (vivo, USGS)          último: hoy      ✅
 #   tbl_eventos_sismicos_fuente  (fuente de topología) último: 15-sep
-#   tbl_historico_sismico_raw    (bloques por hora)    último:  3-sep
+#   mat_sismicidad_hora_nodo    (bloques por hora)    último:  3-sep
 #   tbl_firma_eventos            (de donde salen las firmas) último: 3-sep
 #
 # Dos cortes: la tabla fuente solo se llenaba con `topologia_cascada --refetch`
@@ -1455,26 +1741,229 @@ def _ensure_hist_tables(conn: sqlite3.Connection) -> None:
 # fuente necesita (id, hora, lat, lon, magnitud); el nodo se calcula con la
 # misma geometría que usa la cascada. Es incremental y hacia delante: solo
 # INSERT OR IGNORE y recálculo de los bloques tocados. Nunca borra.
+# El refresco es incremental (solo bloques tocados) porque un DELETE general
+# borraría la historia de bloques que ya no tienen eventos en la fuente pero
+# SÍ la tienen en el histórico (p.ej. sismos previos a 1994 que el backcast
+# no trae). Recuperarlos costaría rehacer el backcast completo.
+
+def _cargar_guardados(conn) -> Dict:
+    """Carga eventos ya guardados en tbl_eventos_sismicos_fuente para comparar en memoria."""
+    cols_fuente_guardados = {r[1] for r in conn.execute("PRAGMA table_info(tbl_eventos_sismicos_fuente)")}
+    select_guardados = ["usgs_id", "time_utc", "lat", "lon", "mag", "id_nodo"]
+    for c in ["depth_km", "mag_type", "event_type", "place", "duplicado_de"]:
+        if c in cols_fuente_guardados:
+            select_guardados.append(c)
+        else:
+            select_guardados.append(f"NULL as {c}")
+    guardados = {}
+    for row in conn.execute(f"SELECT {', '.join(select_guardados)} FROM tbl_eventos_sismicos_fuente"):
+        guardados[row[0]] = {
+            "time_utc": row[1],
+            "lat": row[2],
+            "lon": row[3],
+            "mag": row[4],
+            "id_nodo": row[5],
+            "depth_km": row[6],
+            "mag_type": row[7],
+            "event_type": row[8],
+            "place": row[9],
+            "duplicado_de": row[10],
+        }
+    return guardados
+
+
+def _tiene_cambio_significativo(
+    g: Dict, mag: Optional[float], time_utc: str, lat: float, lon: float, id_nodo_nuevo: int
+) -> Tuple[bool, float, Optional[str]]:
+    """Detecta si hay cambios significativos entre el guardado y el vivo.
+
+    Returns:
+        (hay_cambio, dmag, blk_viejo)
+    """
+    mag_guardada = g["mag"]
+    time_guardada = g["time_utc"]
+    lat_guardada = g["lat"]
+    lon_guardada = g["lon"]
+    id_nodo_guardado = g["id_nodo"]
+
+    # Parsear time_utc guardado para comparar
+    try:
+        t_guardado = datetime.strptime(time_guardada[:26], "%Y-%m-%d %H:%M:%S.%f")
+        t_guardado = t_guardado.replace(tzinfo=timezone.utc)
+        t_nuevo = datetime.strptime(time_utc[:26], "%Y-%m-%d %H:%M:%S.%f")
+        t_nuevo = t_nuevo.replace(tzinfo=timezone.utc)
+        dt_seg = abs(t_nuevo.timestamp() - t_guardado.timestamp())
+        blk_viejo = t_guardado.strftime("%Y-%m-%d %H:00")
+    except Exception as e:
+        logger.warning("Error parseando time_utc guardado para %s: %s", g.get("usgs_id", "?"), e)
+        dt_seg = 9999
+        blk_viejo = None
+
+    # Magnitud viva NULL = sin cambio de magnitud (no es dato, no pisa)
+    # Si la guardada es NULL y la viva no, SÍ es cambio
+    if mag is None:
+        dmag = 0.0  # viva NULL = sin cambio
+    elif mag_guardada is None:
+        dmag = 999.0  # guardada NULL pero viva tiene valor = cambio
+    else:
+        dmag = abs(float(mag) - float(mag_guardada))
+
+    dlat = abs(float(lat) - (lat_guardada or 0.0)) if lat_guardada is not None else 999
+    dlon = abs(float(lon) - (lon_guardada or 0.0)) if lon_guardada is not None else 999
+
+    hay_cambio = (
+        dmag >= 0.05
+        or dt_seg >= 1.0
+        or dlat >= 0.01
+        or dlon >= 0.01
+    )
+
+    return hay_cambio, dmag, blk_viejo
+
+
+def _rellenar_metadatos_existente(
+    conn, event_id: str, g: Dict,
+    depth_vivo: Optional[float], mag_type_vivo: Optional[str], region_vivo: Optional[str],
+    tiene_depth: bool, tiene_mag_type: bool, tiene_region: bool
+) -> None:
+    """Rellena metadatos (depth_km, mag_type, place) en la fuente donde falten."""
+    updates_extra = []
+    params_extra = []
+    if tiene_depth:
+        depth_fuente = g.get("depth_km")
+        if depth_fuente is None or depth_fuente == 0:
+            dv = depth_vivo
+            if dv is not None and dv != 0:
+                updates_extra.append("depth_km=?")
+                params_extra.append(float(dv))
+    if tiene_mag_type:
+        mt_fuente = g.get("mag_type")
+        if not mt_fuente or mt_fuente == "":
+            mtv = mag_type_vivo
+            if mtv is not None and str(mtv).strip() != "":
+                updates_extra.append("mag_type=?")
+                params_extra.append(str(mtv))
+    if tiene_region:
+        place_fuente = g.get("place")
+        if not place_fuente or place_fuente == "":
+            rv = region_vivo
+            if rv is not None and str(rv).strip() != "":
+                updates_extra.append("place=?")
+                params_extra.append(str(rv))
+    if updates_extra:
+        params_extra.append(event_id)
+        conn.execute(
+            f"UPDATE tbl_eventos_sismicos_fuente SET {', '.join(updates_extra)} WHERE usgs_id=?",
+            params_extra,
+        )
+
+
+def _actualizar_evento_existente(
+    conn, event_id: str, time_utc: str, lat: float, lon: float, mag: Optional[float],
+    id_nodo_nuevo: int, version: str, g: Dict,
+    depth_vivo: Optional[float], mag_type_vivo: Optional[str], region_vivo: Optional[str],
+    tiene_depth: bool, tiene_mag_type: bool, tiene_region: bool
+) -> None:
+    """Actualiza un evento existente (mag/lat/lon/time/id_nodo) y rellena metadatos donde falten."""
+    # Magnitud viva NULL nunca pisa una guardada
+    nueva_mag = float(mag) if mag is not None else g["mag"]
+    conn.execute(
+        "UPDATE tbl_eventos_sismicos_fuente SET "
+        "time_utc=?, lat=?, lon=?, mag=?, id_nodo=?, topologia_version=?, updated_at=datetime('now') "
+        "WHERE usgs_id=?",
+        (time_utc, float(lat), float(lon), nueva_mag, id_nodo_nuevo, version, event_id),
+    )
+    # Rellenar metadatos donde la fuente esté NULL
+    _rellenar_metadatos_existente(
+        conn, event_id, g,
+        depth_vivo, mag_type_vivo, region_vivo,
+        tiene_depth, tiene_mag_type, tiene_region
+    )
+
+
+def _insertar_evento_nuevo(
+    conn, event_id: str, time_utc: str, lat: float, lon: float, mag: Optional[float],
+    id_nodo_nuevo: int, version: str,
+    depth_vivo: Optional[float], mag_type_vivo: Optional[str], region_vivo: Optional[str],
+    tiene_depth: bool, tiene_mag_type: bool, tiene_region: bool
+) -> int:
+    """Inserta un evento nuevo con metadatos si existen (vacío y depth 0 → NULL)."""
+    cur = conn.execute(
+        "INSERT OR IGNORE INTO tbl_eventos_sismicos_fuente "
+        "(usgs_id, time_utc, lat, lon, mag, id_nodo, topologia_version, updated_at) "
+        "VALUES (?,?,?,?,?,?,?,datetime('now'))",
+        (event_id, time_utc, float(lat), float(lon),
+         float(mag) if mag is not None else None, id_nodo_nuevo, version),
+    )
+    if not cur.rowcount:
+        return 0
+
+    # Rellenar metadatos del nuevo evento (ya insertado)
+    updates_extra = []
+    params_extra = []
+    if tiene_depth and depth_vivo is not None and depth_vivo != 0:
+        updates_extra.append("depth_km=?")
+        params_extra.append(float(depth_vivo))
+    if tiene_mag_type and mag_type_vivo is not None and str(mag_type_vivo).strip() != "":
+        updates_extra.append("mag_type=?")
+        params_extra.append(str(mag_type_vivo))
+    if tiene_region and region_vivo is not None and str(region_vivo).strip() != "":
+        updates_extra.append("place=?")
+        params_extra.append(str(region_vivo))
+    if updates_extra:
+        params_extra.append(event_id)
+        conn.execute(
+            f"UPDATE tbl_eventos_sismicos_fuente SET {', '.join(updates_extra)} WHERE usgs_id=?",
+            params_extra,
+        )
+    return 1
+
 
 def promover_eventos_vivos(db_path: str, dry_run: bool = False) -> Dict:
     """Pasa los sismos vivos a la tabla fuente y refresca sus bloques.
 
-    Devuelve cuántos entraron y cuántos bloques se recalcularon. Un evento ya
-    presente no se duplica ni se toca: manda el que ya estaba.
+    Devuelve stats con: eventos_nuevos, actualizados, repetidos, bloques_refrescados, omitidos.
+    - Evento nuevo → INSERT + marcar_repetidos + refresca su bloque y los de los marcados.
+    - Evento ya presente con cambios (|Δmag|>=0.05, |Δt|>=1s, |Δlat/lon|>=0.01) → UPDATE
+      mag,lat,lon,time_utc,id_nodo,updated_at + refresca bloque viejo y nuevo.
+    - Evento ya presente y marcado como duplicado_de → se deja como está.
+    - Metadatos (depth_km, mag_type, region) de TBL_HISTORICO_SISMICO rellenan
+      tbl_eventos_sismicos_fuente SIEMPRE que falten (cadena vacía = NULL,
+      depth_km=0 = NULL). Solo si las columnas existen en ambas tablas.
+      El evento nuevo se inserta YA con sus metadatos.
+    - dry_run=True no escribe nada.
     """
     from sentinel_omega.core.shared.geometria_uvg import nodo_mas_cercano
+    from sentinel_omega.core.sismicidad import (
+        asegurar_columnas,
+        refrescar_bloque,
+        REDES_PRELIMINARES,
+        filtro_validos,
+        marcar_repetidos,
+        red_de,
+    )
 
-    stats = {"eventos_nuevos": 0, "bloques_refrescados": 0, "omitidos": 0}
+    stats = {
+        "eventos_nuevos": 0,
+        "actualizados": 0,
+        "repetidos": 0,
+        "bloques_refrescados": 0,
+        "omitidos": 0,
+    }
     conn = conexion_de_lote(db_path)
     try:
-        for tabla in ("TBL_HISTORICO_SISMICO", "tbl_eventos_sismicos_fuente",
-                      "tbl_historico_sismico_raw"):
+        # Las dos fuentes. La materializada (`mat_sismicidad_hora_nodo`) la
+        # crea `asegurar_columnas` desde el catálogo si falta (2026-12-22).
+        for tabla in ("TBL_HISTORICO_SISMICO", "tbl_eventos_sismicos_fuente"):
             existe = conn.execute(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' "
                 "AND name=?)", (tabla,)).fetchone()[0]
             if not existe:
                 logger.info("promover_eventos_vivos: falta %s — se omite", tabla)
                 return stats
+
+        if not dry_run:
+            asegurar_columnas(conn)
 
         version = ""
         try:
@@ -1485,81 +1974,140 @@ def promover_eventos_vivos(db_path: str, dry_run: bool = False) -> Dict:
         except Exception:  # noqa: BLE001 — la versión es informativa
             pass
 
-        desde = conn.execute(
-            "SELECT MAX(time_utc) FROM tbl_eventos_sismicos_fuente"
-        ).fetchone()[0]
+        # Cargar eventos ya guardados en un dict para comparar en memoria
+        # (evita el corte por MAX(time_utc) que hacía perder sismos viejos)
+        guardados = _cargar_guardados(conn)
+
+        # Verificar qué columnas extra existen en ambas tablas
+        cols_fuente = {r[1] for r in conn.execute("PRAGMA table_info(tbl_eventos_sismicos_fuente)")}
+        cols_vivo = {r[1] for r in conn.execute("PRAGMA table_info(TBL_HISTORICO_SISMICO)")}
+        tiene_depth = "depth_km" in cols_fuente and "depth_km" in cols_vivo
+        tiene_mag_type = "mag_type" in cols_fuente and "mag_type" in cols_vivo
+        tiene_region = "place" in cols_fuente and "region" in cols_vivo
+
+        # Construir SELECT dinámico para TBL_HISTORICO_SISMICO
+        select_cols = ["event_id", "timestamp", "lat", "lon", "magnitude"]
+        if tiene_depth:
+            select_cols.append("depth_km")
+        else:
+            select_cols.append("NULL as depth_km")
+        if tiene_mag_type:
+            select_cols.append("mag_type")
+        else:
+            select_cols.append("NULL as mag_type")
+        if tiene_region:
+            select_cols.append("region")
+        else:
+            select_cols.append("NULL as region")
+
+        bloques_refrescar = set()
 
         filas = conn.execute(
-            "SELECT event_id, timestamp, lat, lon, magnitude "
+            f"SELECT {', '.join(select_cols)} "
             "FROM TBL_HISTORICO_SISMICO "
-            "WHERE event_id IS NOT NULL AND lat IS NOT NULL AND lon IS NOT NULL"
+            "WHERE event_id IS NOT NULL AND lat IS NOT NULL AND lon IS NOT NULL "
+            f"AND {filtro_validos(conn, tabla='TBL_HISTORICO_SISMICO')}"
         ).fetchall()
 
-        bloques = set()
-        for event_id, ts, lat, lon, mag in filas:
+        for event_id, ts, lat, lon, mag, depth_vivo, mag_type_vivo, region_vivo in filas:
             try:
                 cuando = datetime.fromtimestamp(float(ts), tz=timezone.utc)
             except (TypeError, ValueError, OSError):
                 stats["omitidos"] += 1
                 continue
+
             time_utc = cuando.strftime("%Y-%m-%d %H:%M:%S.%f")
-            if desde and time_utc <= desde:
-                continue
+            blk_nuevo = cuando.strftime("%Y-%m-%d %H:00")
             nodo = nodo_mas_cercano(float(lat), float(lon))
-            id_nodo = int(nodo["id"])
-            if not dry_run:
-                cur = conn.execute(
-                    "INSERT OR IGNORE INTO tbl_eventos_sismicos_fuente "
-                    "(usgs_id, time_utc, lat, lon, mag, id_nodo, "
-                    " topologia_version, updated_at) "
-                    "VALUES (?,?,?,?,?,?,?,datetime('now'))",
-                    (event_id, time_utc, float(lat), float(lon),
-                     float(mag) if mag is not None else None, id_nodo, version),
+            id_nodo_nuevo = int(nodo["id"])
+
+            # No promover ids de centros de aviso de tsunami (red_de en REDES_PRELIMINARES)
+            # Son avisos preliminares; en 14 años del catálogo oficial no queda ninguno
+            # con ese id, y uno trajo un "M7.0" con la fecha de otro día.
+            red = red_de(event_id)
+            if red in REDES_PRELIMINARES:
+                stats["omitidos"] += 1
+                continue
+
+            if event_id in guardados:
+                g = guardados[event_id]
+                # Si ya está marcado como duplicado, no tocar
+                if g.get("duplicado_de") is not None:
+                    continue
+
+                hay_cambio, _, blk_viejo = _tiene_cambio_significativo(
+                    g, mag, time_utc, float(lat), float(lon), id_nodo_nuevo
                 )
-                if cur.rowcount:
-                    stats["eventos_nuevos"] += 1
-                    bloques.add((cuando.strftime("%Y-%m-%d %H:00"), id_nodo))
+
+                # Rellenar metadatos donde falten (siempre, aunque no haya otro cambio)
+                if not dry_run:
+                    _rellenar_metadatos_existente(
+                        conn, event_id, g,
+                        depth_vivo, mag_type_vivo, region_vivo,
+                        tiene_depth, tiene_mag_type, tiene_region
+                    )
+
+                if not hay_cambio:
+                    # Sin cambios significativos en mag/lat/lon/time: no actualizar, no refrescar
+                    continue
+
+                if not dry_run:
+                    _actualizar_evento_existente(
+                        conn, event_id, time_utc, float(lat), float(lon), mag,
+                        id_nodo_nuevo, version, g,
+                        depth_vivo, mag_type_vivo, region_vivo,
+                        tiene_depth, tiene_mag_type, tiene_region
+                    )
+
+                stats["actualizados"] += 1
+                if blk_viejo:
+                    bloques_refrescar.add((blk_viejo, g["id_nodo"]))
+                bloques_refrescar.add((blk_nuevo, id_nodo_nuevo))
+
             else:
-                stats["eventos_nuevos"] += 1
-                bloques.add((cuando.strftime("%Y-%m-%d %H:00"), id_nodo))
+                # Evento nuevo
+                if not dry_run:
+                    nuevos = _insertar_evento_nuevo(
+                        conn, event_id, time_utc, float(lat), float(lon), mag,
+                        id_nodo_nuevo, version,
+                        depth_vivo, mag_type_vivo, region_vivo,
+                        tiene_depth, tiene_mag_type, tiene_region
+                    )
+                    if nuevos:
+                        stats["eventos_nuevos"] += 1
+                        # Marcar repetidos del recién insertado
+                        marcados = marcar_repetidos(conn, event_id)
+                        if marcados:
+                            stats["repetidos"] += len(marcados)
+                            for _, t_marcado, id_nodo_marcado in marcados:
+                                tm = datetime.strptime(t_marcado[:26], "%Y-%m-%d %H:%M:%S.%f")
+                                tm = tm.replace(tzinfo=timezone.utc)
+                                blk_m = tm.strftime("%Y-%m-%d %H:00")
+                                bloques_refrescar.add((blk_m, id_nodo_marcado))
+                        bloques_refrescar.add((blk_nuevo, id_nodo_nuevo))
+                else:
+                    stats["eventos_nuevos"] += 1
+                    bloques_refrescar.add((blk_nuevo, id_nodo_nuevo))
 
         # Refresco INCREMENTAL de los bloques tocados: se recalcula cada
         # (hora, nodo) desde la tabla fuente, que es la verdad. Nada de DELETE
-        # general --- eso borraría 22 días de histórico para reconstruirlo.
-        for blk, id_nodo in sorted(bloques):
+        # general --- eso borraría el histórico para reconstruirlo.
+        for blk, id_nodo in sorted(bloques_refrescar):
             if dry_run:
-                # En seco la tabla fuente no tiene los eventos nuevos, así que
-                # contar desde ella daría 0. Se informa lo que SE REFRESCARÍA.
                 stats["bloques_refrescados"] += 1
                 continue
-            fila = conn.execute(
-                "SELECT COUNT(*), MAX(mag) FROM tbl_eventos_sismicos_fuente "
-                "WHERE id_nodo = ? AND strftime('%Y-%m-%d %H:00', time_utc) = ?",
-                (id_nodo, blk),
-            ).fetchone()
-            if not fila or not fila[0]:
-                continue
-            if True:
-                conn.execute(
-                    "INSERT INTO tbl_historico_sismico_raw "
-                    "(timestamp_blk, id_nodo, sismo_count, sismo_max_mag) "
-                    "VALUES (?,?,?,?) "
-                    "ON CONFLICT(timestamp_blk, id_nodo) DO UPDATE SET "
-                    "sismo_count = excluded.sismo_count, "
-                    "sismo_max_mag = excluded.sismo_max_mag",
-                    (blk, id_nodo, fila[0], fila[1]),
-                )
+            refrescar_bloque(conn, blk, id_nodo)
             stats["bloques_refrescados"] += 1
 
         if not dry_run:
             conn.commit()
     except sqlite3.Error as e:
-        logger.warning("promover_eventos_vivos falló (non-blocking): %s", e)
+        logger.warning("promover_eventos_vivos falló (non-blocking): %s", sin_credenciales(e))
     finally:
         conn.close()
     logger.info(
-        "Eventos vivos promovidos: %d nuevos, %d bloques refrescados",
-        stats["eventos_nuevos"], stats["bloques_refrescados"],
+        "Eventos vivos promovidos: %d nuevos, %d actualizados, %d repetidos, %d bloques refrescados",
+        stats["eventos_nuevos"], stats["actualizados"], stats["repetidos"], stats["bloques_refrescados"],
     )
     return stats
 
@@ -1642,15 +2190,21 @@ def volcar_telemetria_viva(
         stats["schumann_movidos"] = len(rows)
         logger.info(f"Volcado Schumann: {len(rows)} filas → enjambre (corte={corte_blk})")
     except sqlite3.Error as e:
-        logger.warning(f"Volcado Schumann falló: {e}")
+        logger.warning(f"Volcado Schumann falló: {sin_credenciales(e)}")
 
     # ── 2) delta_cross → histórico ──
     try:
-        cols = (
-            "timestamp_blk, cross_coupling, geomagnetic_coupling, schumann_coupling, "
-            "sentiment_coupling, composite_score, regime_label, confidence, "
-            "data_completeness, geo_kp_max_3d, geo_storm_active, geo_schumann_deviation"
-        )
+        cols_lista = [
+            "timestamp_blk", "cross_coupling", "geomagnetic_coupling", "schumann_coupling",
+            "sentiment_coupling", "composite_score", "regime_label", "confidence",
+            "data_completeness", "geo_kp_max_3d", "geo_storm_active", "geo_schumann_deviation",
+        ]
+        # H06-3 hermano: archivar también trends_stress/spy_close si la
+        # tabla viva los tiene (una DB vieja sin H06-3 no los trae).
+        _vivas = {r[1] for r in conn.execute("PRAGMA table_info(tbl_delta_cross)").fetchall()}
+        cols_lista += [c for c in DELTA_HIST_EXTRA_COLS if c in _vivas]
+        cols = ", ".join(cols_lista)
+        marcas = ",".join("?" * len(cols_lista))
         rows = conn.execute(
             f"SELECT {cols} FROM tbl_delta_cross WHERE timestamp_blk < ?",
             (corte_blk,),
@@ -1658,7 +2212,7 @@ def volcar_telemetria_viva(
         if rows and not dry_run:
             conn.executemany(
                 f"""INSERT OR IGNORE INTO tbl_delta_cross_historico
-                    ({cols}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    ({cols}) VALUES ({marcas})""",
                 rows,
             )
             conn.execute(
@@ -1669,7 +2223,7 @@ def volcar_telemetria_viva(
         stats["delta_movidos"] = len(rows)
         logger.info(f"Volcado delta_cross: {len(rows)} filas → histórico")
     except sqlite3.Error as e:
-        logger.warning(f"Volcado delta_cross falló: {e}")
+        logger.warning(f"Volcado delta_cross falló: {sin_credenciales(e)}")
 
     # ── 3) cobertura satelital → histórico (alfa2 sigue leyendo vivo reciente) ──
     try:
@@ -1695,7 +2249,7 @@ def volcar_telemetria_viva(
         stats["cobertura_movidos"] = len(rows)
         logger.info(f"Volcado cobertura: {len(rows)} filas → histórico")
     except sqlite3.Error as e:
-        logger.warning(f"Volcado cobertura falló: {e}")
+        logger.warning(f"Volcado cobertura falló: {sin_credenciales(e)}")
 
     # ── 4) Log ──
     if not dry_run:
@@ -1784,7 +2338,7 @@ def volcar_telemetria_viva(
             else:
                 logger.warning("topologia_cascada.py no encontrado — cascada omitida")
         except Exception as e:
-            logger.warning(f"Cascada tras volcado falló: {e}")
+            logger.warning(f"Cascada tras volcado falló: {sin_credenciales(e)}")
             stats["cascada_ok"] = 0
 
     logger.info(f"Volcado telemetría 24h completo: {stats}")

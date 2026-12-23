@@ -25,7 +25,7 @@ import random
 import statistics as st
 import sys
 
-sys.path.insert(0, "/home/deamon/workspaces")
+sys.path.insert(0, "/home/deamon/Sentinel_Omega")
 
 from sentinel_omega.core.firmas.signature_engine import (  # noqa: E402
     SIMILARITY_ALERT, extraer_features_ventana, similitud,
@@ -35,7 +35,7 @@ from sentinel_omega.infrastructure.pipeline.mantenimiento import (  # noqa: E402
     conexion_de_lote,
 )
 
-DB = "/home/deamon/workspaces/sentinel_omega/data/SENTINEL_OMEGA_PRO.db"
+DB = "/home/deamon/Sentinel_Omega/sentinel_omega/data/SENTINEL_OMEGA_PRO.db"
 HORIZONTE_H = 190
 N_VENT = 250
 N_FIRMAS = 120
@@ -44,13 +44,13 @@ SEMILLA = 23
 
 def muestras(conn):
     ev = conn.execute(
-        "SELECT timestamp_blk, id_nodo FROM tbl_historico_sismico_raw "
+        "SELECT timestamp_blk, id_nodo FROM mat_sismicidad_hora_nodo "
         "WHERE sismo_max_mag >= 4.5 ORDER BY timestamp_blk").fetchall()
     por_nodo: dict[int, list[str]] = {}
     for ts, nd in ev:
         por_nodo.setdefault(int(nd), []).append(str(ts))
     horas = [r[0] for r in conn.execute(
-        "SELECT timestamp_blk FROM tbl_clima_espacial_raw ORDER BY timestamp_blk")]
+        "SELECT timestamp_blk FROM view_clima_espacial ORDER BY timestamp_blk")]
     reales = [int(n["id"]) for n in MATRIZ_UVG_125 if n["tipo"] == "real"]
     rng = random.Random(SEMILLA)
 
@@ -89,7 +89,7 @@ def main():
     conn = conexion_de_lote(DB)
     v_ev, v_ca = muestras(conn)
     firmas = [json.loads(r[0]) for r in conn.execute(
-        "SELECT features_json FROM TBL_FIRMAS WHERE bot_name='padre' "
+        "SELECT features_json FROM view_firmas WHERE bot_name='padre' "
         "AND estado='consolidada' ORDER BY RANDOM() LIMIT ?", (N_FIRMAS,))]
     print(f"evento={len(v_ev)} calma={len(v_ca)} firmas={len(firmas)}")
 

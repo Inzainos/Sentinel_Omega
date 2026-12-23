@@ -12,20 +12,48 @@ Historial de confounds que esto corrige, todos mios:
 Canales: solo clima espacial. Luna y LOD fuera (periodicos -> aliasing); la
 familia sismica fuera (Omori); Schumann no existe (880 filas, 76 % iguales).
 """
+import argparse
 import sys, sqlite3, random, bisect, datetime as dt, statistics as st
-sys.path.insert(0,"/home/deamon/workspaces")
-sys.path.insert(0,"/home/deamon/workspaces")
+sys.path.insert(0,"/home/deamon/Sentinel_Omega")
+sys.path.insert(0,"/home/deamon/Sentinel_Omega")
 import numpy as np
 from sentinel_omega.core.firmas import figura as F
 F.CANALES_ASTRO = ()
 from sentinel_omega.core.firmas.figura import figura, parecido
 
-DB=sys.argv[1]; SEP_H=672; N=140; HOR=190; EPOCA_D=180
+# F-A-9: patrón P3 — argparse + --output (antes: DB=sys.argv[1], sin ayuda
+# ni salida a archivo). Los valores por defecto son los históricos.
+ap = argparse.ArgumentParser(description="La figura, con muestreo EMPAREJADO POR EPOCA.")
+ap.add_argument("db", help="Ruta a la base SQLite (se abre en modo lectura)")
+ap.add_argument("--output", default=None, help="Archivo donde escribir el reporte (además de stdout)")
+ap.add_argument("--sep-h", type=int, default=672, help="Separación mínima entre ventanas en horas")
+ap.add_argument("--n", type=int, default=140, help="Número de parejas a buscar")
+ap.add_argument("--hor", type=int, default=190, help="Horizonte de calma en horas")
+ap.add_argument("--epoca-d", type=int, default=180, help="Ventana de emparejamiento por época en días")
+args = ap.parse_args()
+
+class _Tee:
+    """Escribe a stdout y, si se pidió --output, también al archivo."""
+    def __init__(self, path):
+        self._f = open(path, "w", encoding="utf-8") if path else None
+    def write(self, s):
+        sys.__stdout__.write(s)
+        if self._f is not None:
+            self._f.write(s)
+    def flush(self):
+        sys.__stdout__.flush()
+        if self._f is not None:
+            self._f.flush()
+
+if args.output:
+    sys.stdout = _Tee(args.output)
+
+DB=args.db; SEP_H=args.sep_h; N=args.n; HOR=args.hor; EPOCA_D=args.epoca_d
 c=sqlite3.connect(f"file:{DB}?mode=ro",uri=True,timeout=30)
-ev=c.execute("SELECT timestamp_blk,id_nodo FROM tbl_historico_sismico_raw WHERE sismo_max_mag>=4.5 ORDER BY timestamp_blk").fetchall()
+ev=c.execute("SELECT timestamp_blk,id_nodo FROM mat_sismicidad_hora_nodo WHERE sismo_max_mag>=4.5 ORDER BY timestamp_blk").fetchall()
 pn={}
 for ts,nd in ev: pn.setdefault(int(nd),[]).append(str(ts))
-horas=[r[0] for r in c.execute("SELECT timestamp_blk FROM tbl_clima_espacial_raw ORDER BY timestamp_blk")]
+horas=[r[0] for r in c.execute("SELECT timestamp_blk FROM view_clima_espacial ORDER BY timestamp_blk")]
 hset=[dt.datetime.strptime(str(h)[:16],"%Y-%m-%d %H:%M") for h in horas]
 reales=sorted(pn); rng=random.Random(97)
 

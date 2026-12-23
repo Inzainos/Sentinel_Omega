@@ -9,12 +9,15 @@ from typing import Dict, List, Optional
 
 import pandas as pd
 from sentinel_omega.infrastructure.api._http import get_session
+from sentinel_omega.infrastructure.api._redact import sin_credenciales
+from sentinel_omega.infrastructure.api.circuit_breaker import circuit
 
 logger = logging.getLogger(__name__)
 
 TIMEOUT = 15
 
 
+@circuit("bolsa")
 def fetch_yahoo_quote(
     symbol: str,
     days: int = 365,
@@ -52,7 +55,7 @@ def fetch_yahoo_quote(
         logger.info(f"Yahoo: {symbol} — {len(df)} records")
         return df
     except Exception as e:
-        logger.error(f"Yahoo fetch failed for {symbol}: {e}")
+        logger.error(f"Yahoo fetch failed for {symbol}: {sin_credenciales(e)}")
     return None
 
 
@@ -77,18 +80,28 @@ def fetch_sector_etfs(
     return results
 
 
-def fetch_yield_spread() -> Optional[float]:
-    """Fetch 10Y-2Y Treasury yield spread (proxy via Yahoo Finance)."""
-    tnx = fetch_yahoo_quote("^TNX", days=5)
-    twx = fetch_yahoo_quote("^IRX", days=5)
+def fetch_tasas_yahoo() -> Optional[dict]:
+    """Rendimientos CRUDOS de Yahoo: ^TNX (10 años) y ^IRX (13 semanas).
 
-    if tnx is not None and twx is not None:
-        try:
-            y10 = tnx["close"].iloc[-1]
-            y3m = twx["close"].iloc[-1]
-            spread = y10 - y3m
-            logger.info(f"Yield spread (10Y-3M): {spread:.2f}")
-            return float(spread)
-        except (IndexError, KeyError):
-            pass
-    return None
+    Desde el 2026-12-22 se guardan los dos (tabla `fact_fin_tasas_vivo`) y el
+    diferencial 10A−3M lo calcula la vista: guardar solo la resta perdía las
+    dos mediciones. None si falta cualquiera de las dos."""
+    tnx = fetch_yahoo_quote("^TNX", days=5)
+    irx = fetch_yahoo_quote("^IRX", days=5)
+    if tnx is None or irx is None:
+        return None
+    try:
+        return {"tnx_10y": float(tnx["close"].iloc[-1]),
+                "irx_3m": float(irx["close"].iloc[-1])}
+    except (IndexError, KeyError):
+        return None
+
+
+def fetch_yield_spread() -> Optional[float]:
+    """Fetch 10Y-3M Treasury yield spread (proxy via Yahoo Finance)."""
+    tasas = fetch_tasas_yahoo()
+    if tasas is None:
+        return None
+    spread = tasas["tnx_10y"] - tasas["irx_3m"]
+    logger.info(f"Yield spread (10Y-3M): {spread:.2f}")
+    return float(spread)

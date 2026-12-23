@@ -14,14 +14,14 @@ __pycache__/
 .streamlit/
 
 # secrets ? never commit
-.env
-.env.*
+.env*
 !.env.example
 
 # --- añadido 2026-09-20: ruido de salida y árbol duplicado ---
 .venv/
 estado/historial/
 estado/graficas/
+estado/snapshots/  # D8 (2026-11-26): snapshots del publicador, nunca al repo
 # Reportes generados: el de cada corte se archiva en estado/historial/ (ignorado).
 # Volvieron a entrar en a0b82e1 y ensuciaban el diff de cada ciclo; los archivos
 # se quedan en disco, solo salen del índice (2026-09-28).
@@ -67,6 +67,7 @@ sentinel_omega/data/backups/
 # operador hasta una hora sin reporte --- justo el silencio que ese arreglo
 # venía a evitar.
 sentinel_omega/data/estado_digesto.json
+sentinel_omega/data/entrenamiento_incompleto.json
 sentinel_omega/data/auto_fix_estado.json
 sentinel_omega/data/schumann_sos70/
 sentinel_omega/data/reporte_padre_*.txt
@@ -99,3 +100,26 @@ sentinel_omega/data/schumann_eskdalemuir/
 # Son 5,6 MB de un momento concreto; el modelo bueno es el que está en
 # `models/`, y si la compuerta niega, el anterior ya se queda solo.
 sentinel_omega/models_pre_retrain_*/
+
+# --- barrido de secretos D5, 2026-11-12: huecos medidos ---
+*.DB
+*.bak
+*.~1~
+*.t2c-bak
+*.bak-p0c
+*2026-11-10-t2
+sentinel_omega/data/estado_inmediato.json
+sentinel_omega/data/sentinel_omega_heartbeat.json
+sentinel_experto/
+sentinel_omega/infrastructure/dashboard/web/storybook-static/
+skills/
+respaldos-p0a-20261110/
+06_DASHBOARD_WEB.txt
+Untitled-1.html
+test_dashboard.html
+deploy/.env - copia.bak:Zone.Identifier
+
+# --- D5, 2026-11-12/13: patrones insensibles a mayusculas (condicion de Elan) ---
+*.[dD][bB]
+*.[dD][bB]-wal
+*.[dD][bB]-shm

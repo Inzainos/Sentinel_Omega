@@ -12,9 +12,12 @@
 # la lección de la UGR (bitácora 2026-10-09) es que un exit 0 con HTTP 200
 # no es un archivo completo. El server soporta Range (verificado: HTTP 206),
 # así que cada intento reanuda donde quedó. Velocidad medida: ~180 KB/s por
-# conexión (el paralelismo no ayuda: 4 conexiones dieron 256 KB/s agregados)
-# --- ETA ~30 h; el servicio de usuario que corre esto lo relanza tras caídas
-# y tras reinicios (enabled).
+# conexión (el paralelismo no ayuda: 4 conexiones dieron 256 KB/s agregados).
+# --- ETA ~15 h (medido: la re-descarga completa 2026-11-13 21:31 ->
+# 2026-11-14 12:53 CST tomo 15 h 22 min; velocidad media ~385 KB/s).
+# El H-1 (~97 KB/s sostenido en el tramo lento) no representa el total.
+# El servicio de usuario que corre esto lo relanza tras caídas y tras
+# reinicios (enabled).
 #
 # Destino: sentinel_omega/data/schumann_eskdalemuir/ (gitignored).
 set -u
@@ -29,10 +32,11 @@ for i in $(seq 1 400); do
   S=$(stat -c%s "$F" 2>/dev/null || echo 0)
   if [ "$S" -ge "$ESPERADO" ]; then
     echo "COMPLETO: $S bytes tras $i intentos --- $(date -u +%FT%TZ)"
-    # El tamaño puede coincidir por casualidad; el directorio central del zip
-    # es la prueba real de integridad (lectura barata, no descomprime).
-    if unzip -l "$F" >/dev/null 2>&1; then
-      echo "ZIP INTEGRO: unzip -l OK"
+    # El tamaño puede coincidir por casualidad; la prueba real de integridad
+    # es verificar los CRCs de cada entrada (unzip -t lee el archivo completo;
+    # -l solo lista el directorio central y NO verifica CRCs — nota R-2).
+    if unzip -t "$F" >/dev/null 2>&1; then
+      echo "ZIP INTEGRO: unzip -t OK (CRCs verificados)"
       exit 0
     fi
     echo "ZIP CORRUPTO pese al tamaño: se re-descarga desde cero"

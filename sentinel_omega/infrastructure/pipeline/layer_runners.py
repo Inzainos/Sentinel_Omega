@@ -1,17 +1,24 @@
 """
 Layer Runner — orchestrates fetch → ingest → analyze → consensus.
-Agents: Alfa-1, Alfa-2, Beta-1, Beta-2, Delta, Jupiter, Omega, Loki, Padre.
+Agents: Alfa-1, Alfa-2, Beta-1, Beta-2, Delta, Omega, Loki, Padre.
+(H-JUPITER 2026-11-13: Júpiter retirado el 2026-10-18 — ya no hay
+agente Júpiter; su fetch de atención sigue como
+`fetch_space_weather_attention()` en data_pipeline.py.)
 
 Hierarchical validation:
   1. All agents fetch and analyze independently
   2. #2 agents report to #1 agents for validation
-  3. Padre cross-validates across families (+ Omega dual-ask)
-  4. Everything correlates against Schumann (Beta-1)
-  5. Loki provides Bayesian probability collapse (Act 3)
+  3. Padre cross-validates across families (+ Omega confidence ceiling)
+  4. Beta-1/Beta-2 corroborate as schumann_cymatics family (no direct gate on SR)
+  5. Loki confirms only solar-rotation resonance (Kp≥5, 26–29 days later)
 """
 
+import json
 import logging
 import math
+import signal
+import threading
+import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -41,6 +48,51 @@ from sentinel_omega.layers.geodynamic.loki.agent import LokiAgent
 from sentinel_omega.infrastructure.pipeline.data_pipeline import GeodynamicPipeline
 
 logger = logging.getLogger(__name__)
+
+# ─── Etapas del ciclo con timeout (corrección 2026-12-19) ─────────────
+# El 2026-12-18 un fetch colgado bloqueó el ciclo entero: la guarda
+# CYCLE_TIMEOUT_S (420 s) mató el proceso y cada instancia nueva se
+# colgó igual en su primer fetch — 93 reinicios entre 10:32 y 21:21 CST,
+# 10 h de filas perdidas. Cada etapa de red/DB corre ahora en un hilo
+# daemon con timeout propio (el patrón que alfa2 ya usaba): si se
+# cuelga, se corta, queda registrada por nombre y el ciclo sigue con el
+# default fail-soft de siempre. La duración de cada etapa se registra
+# en el log y en el resumen de tiempos del ciclo.
+def _etapa(nombre, fn, timeout_s, default, tiempos):
+    """Ejecuta fn() en hilo daemon con timeout; nunca bloquea el ciclo.
+
+    Devuelve el resultado de fn() o `default` si revienta o se cuelga.
+    Registra tiempos[nombre] = duración en s, o None si hubo timeout.
+    """
+    caja = {}
+
+    def _correr():
+        try:
+            caja["valor"] = fn()
+        except Exception as exc:  # noqa: BLE001 — fail-soft por etapa
+            caja["error"] = exc
+
+    hilo = threading.Thread(target=_correr, daemon=True, name=f"etapa-{nombre}")
+    inicio = time.monotonic()
+    hilo.start()
+    hilo.join(timeout=timeout_s)
+    dur = time.monotonic() - inicio
+    if hilo.is_alive():
+        tiempos[nombre] = None
+        logger.warning(
+            "ETAPA %s TIMEOUT (>%ss) — se continúa sin ella; "
+            "el hilo colgado queda daemon y no bloquea el ciclo",
+            nombre, timeout_s,
+        )
+        return default
+    tiempos[nombre] = round(dur, 2)
+    if "error" in caja:
+        logger.warning("ETAPA %s falló en %.2fs (non-blocking): %s",
+                       nombre, dur, caja["error"])
+        return default
+    logger.info("ETAPA %s %.2fs", nombre, dur)
+    return caja.get("valor", default)
+
 
 
 # ─── Modelos callados por FUGA de presencia ──────────────────────────────────
@@ -148,7 +200,7 @@ def estado_resonancia(execute) -> Optional[Dict]:
         # (acceso posicional: la conexión no garantiza sqlite3.Row)
         fila = execute(
             "SELECT MAX(substr(timestamp_blk,1,10)), MAX(kp_max) "
-            "FROM tbl_clima_espacial_raw "
+            "FROM view_clima_espacial "
             "WHERE timestamp_blk >= date('now','-29 days') "
             "AND timestamp_blk <  date('now','-26 days') "
             "AND kp_max >= 5.0"
@@ -156,7 +208,7 @@ def estado_resonancia(execute) -> Optional[Dict]:
         # Última tormenta en general (contexto para el reasoning)
         fila_ult = execute(
             "SELECT MAX(substr(timestamp_blk,1,10)) "
-            "FROM tbl_clima_espacial_raw WHERE kp_max >= 5.0"
+            "FROM view_clima_espacial WHERE kp_max >= 5.0"
         ).fetchone()
     except Exception as e:
         logger.warning(f"resonancia_rotacion: consulta falló ({e}); sin estado")
@@ -182,6 +234,64 @@ def estado_resonancia(execute) -> Optional[Dict]:
         except ValueError:
             res["activa"] = False
     return res
+
+
+def cargar_patrones_cimatica(conn, limite: int = 10000) -> List[Dict]:
+    """Lee el catalogo de patrones cimaticos (item 23, solo lectura).
+
+    Devuelve los patrones con frecuencia>=3 de
+    ``tbl_cimatica_patrones``, primero los del mínimo de los bots para arriba
+    (los `*_obs` solo llenan lo que sobre del límite) y luego por frecuencia
+    DESC: 6.662
+    filas en vivo (2026-11-13), 7,13 MB de telemetria, ~0,1 s por
+    ciclo con la DB caliente (medido en copia: frio 3,94 s, tibio
+    3,58/1,78 s, caliente 0,08 s). El umbral frecuencia>=3 es el
+    mismo de ``FRECUENCIA_CONSISTENTE`` (cimatica.py): por debajo de
+    3 el patron es anecdota, no catalogo.
+
+    Cada fila: ``{patron_id, event_class, frecuencia, telemetria}``
+    donde ``telemetria`` es el dict de ``telemetria_json`` en el
+    espacio FEATURE_KEYS. Filas con JSON roto se saltan (se cuentan
+    en el warning) — nunca se inventa un patron. Sin conexion o con
+    fallo de consulta devuelve [] (fail-soft: el ciclo sigue, beta2
+    registra no-match honesto).
+    """
+    if conn is None:
+        return []
+    try:
+        cur = conn.execute(
+            "SELECT patron_id, event_class, frecuencia, telemetria_json "
+            "FROM tbl_cimatica_patrones WHERE frecuencia >= 3 "
+            "ORDER BY (COALESCE(event_class, '') LIKE '%\\_obs' ESCAPE '\\'), "
+            "frecuencia DESC LIMIT ?",
+            (int(limite),),
+        )
+        filas = cur.fetchall()
+    except Exception as exc:  # noqa: BLE001 — fail-soft por diseño
+        logger.warning("cargar_patrones_cimatica: consulta falló (%s)", exc)
+        return []
+    patrones: List[Dict] = []
+    rotas = 0
+    for fila in filas:
+        try:
+            telemetria = json.loads(fila[3]) if fila[3] else {}
+        except (TypeError, ValueError):
+            rotas += 1
+            continue
+        if not isinstance(telemetria, dict):
+            rotas += 1
+            continue
+        patrones.append({
+            "patron_id": fila[0],
+            "event_class": fila[1],
+            "frecuencia": fila[2],
+            "telemetria": telemetria,
+        })
+    if rotas:
+        logger.warning(
+            "cargar_patrones_cimatica: %d filas con telemetria_json roto, saltadas", rotas
+        )
+    return patrones
 
 
 class GeodynamicLayerRunner:
@@ -256,6 +366,39 @@ class GeodynamicLayerRunner:
         except Exception as exc:  # noqa: BLE001 — fail-soft
             logger.warning("No se pudo enlazar LOCF al repo: %s", exc)
 
+    def _preparar_beta2(self, beta1_signal, beta2_data: Dict) -> Dict:
+        """Cablea la figura beta1 y el catalogo de patrones a beta2.
+
+        Item 23 (decisiones 17+23 de Elan): el cable estaba muerto en
+        el extremo del runner — beta2 leia ``data.get("beta1_figure")``
+        pero nada se lo pasaba. Aqui se inyecta la figura que genera
+        ``Beta1Agent._generate_cymatic_figure()`` (Hann+detrend,
+        ventana 56, item 18) y los patrones de tbl_cimatica_patrones
+        (frecuencia>=3) para que ``Beta2Agent._compare_figures`` los
+        compare como EVIDENCIA peso 0.
+
+        Devuelve una COPIA de beta2_data (nunca muta el dict del
+        fetch). Fail-soft: sin figura, o si la carga de patrones
+        falla, beta2 recibe lo que haya y registra no-match honesto;
+        el ciclo nunca se bloquea por esto.
+        """
+        datos = dict(beta2_data) if isinstance(beta2_data, dict) else {}
+        figura = None
+        try:
+            figura = beta1_signal.data.get("cymatic_figure") if beta1_signal is not None else None
+        except Exception:  # noqa: BLE001 — fail-soft
+            figura = None
+        if isinstance(figura, dict):
+            datos["beta1_figure"] = figura
+        try:
+            datos["cimatica_patterns"] = cargar_patrones_cimatica(
+                self._get_repo()._conn
+            )
+        except Exception as exc:  # noqa: BLE001 — fail-soft por diseño
+            logger.warning("Patrones cimaticos no cargados (beta2 sin catalogo): %s", exc)
+            datos["cimatica_patterns"] = []
+        return datos
+
     def _persist_sismos(self, beta1_data: Dict) -> None:
         """Persiste el catálogo sísmico vivo en TBL_HISTORICO_SISMICO (Juez).
 
@@ -275,9 +418,9 @@ class GeodynamicLayerRunner:
     def _persist_xray_trends(self, atencion_data: Dict) -> None:
         """Persiste rayos X GOES e interés de búsqueda (2026-10-18: jupiter
         retirado; los datos SIGUEN — alimentan la memoria de alfa2 (xray_*)
-        y delta (trends_mean) vía tbl_xray_vivo / tbl_trends_vivo).
+        y delta (trends_mean) vía tbl_xray_vivo / fact_atencion_trends).
 
-        Hasta ahora `fetch_jupiter_data()` bajaba `xray_df` y `trends_df` cada
+        Hasta ahora `fetch_space_weather_attention()` bajaba `xray_df` y `trends_df` cada
         ciclo, se los pasaba al agente y los tiraba: no había escritor ni
         tabla. Por eso no había histórico que entrenar --- el mismo patrón
         del catálogo sísmico, no un problema de nombres de features.
@@ -294,58 +437,61 @@ class GeodynamicLayerRunner:
                 " timestamp_blk TEXT PRIMARY KEY,"
                 " flux_max REAL, flux_avg REAL, banda TEXT)"
             )
-            repo._execute(
-                "CREATE TABLE IF NOT EXISTS tbl_trends_vivo ("
-                " fecha TEXT PRIMARY KEY, solar_interest REAL)"
-            )
-            # Forward-only (2026-10-19): la fuente se marca para que la
-            # columna no mezcle escalas en silencio — Trends es 0-100,
-            # Wikipedia pageviews crudos (cientos+). try/except porque la
-            # tabla ya existe en producción y ADD COLUMN falla si repite.
+
+            # Forward-only (2026-12-14): minutos que respaldan cada hora.
+            # Con INSERT OR IGNORE la hora EN CURSO se guardaba con los
+            # minutos que llevaba al primer ciclo y nunca se completaba:
+            # contra GOES científico (NCEI, 278 h en común) el vivo decía B
+            # donde hubo C en 37 h y perdió 2 llamaradas M. Ahora la hora se
+            # reescribe solo si la lectura nueva trae MÁS minutos; las filas
+            # viejas quedan con n_min NULL (no se sabe cuántos tenían).
             try:
-                repo._execute(
-                    "ALTER TABLE tbl_trends_vivo ADD COLUMN fuente TEXT"
-                )
+                repo._execute("ALTER TABLE tbl_xray_vivo ADD COLUMN n_min INTEGER")
             except Exception:  # noqa: BLE001 — columna ya presente
                 pass
-            # Los días históricos (pre-2026-10-19) son todos de Trends.
-            repo._execute(
-                "UPDATE tbl_trends_vivo SET fuente='trends' "
-                "WHERE fuente IS NULL"
-            )
-
-            fuente = atencion_data.get("trends_fuente") or "trends"
             xray = atencion_data.get("xray_df")
             if xray is not None and len(xray) and "time_tag" in xray.columns:
                 x = xray.copy()
                 x["blk"] = x["time_tag"].dt.strftime("%Y-%m-%d %H:00")
-                agg = x.groupby("blk")["flux"].agg(["max", "mean"]).reset_index()
+                agg = (x.dropna(subset=["flux"]).groupby("blk")["flux"]
+                       .agg(["max", "mean", "count"]).reset_index())
                 banda = str(x["energy"].iloc[0]) if "energy" in x.columns else ""
                 repo._executemany(
-                    "INSERT OR IGNORE INTO tbl_xray_vivo "
-                    "(timestamp_blk, flux_max, flux_avg, banda) VALUES (?,?,?,?)",
-                    [(r["blk"], float(r["max"]), float(r["mean"]), banda)
+                    "INSERT INTO tbl_xray_vivo "
+                    "(timestamp_blk, flux_max, flux_avg, banda, n_min) "
+                    "VALUES (?,?,?,?,?) "
+                    "ON CONFLICT(timestamp_blk) DO UPDATE SET "
+                    " flux_max=excluded.flux_max, flux_avg=excluded.flux_avg,"
+                    " banda=excluded.banda, n_min=excluded.n_min "
+                    "WHERE excluded.banda = tbl_xray_vivo.banda "
+                    "  AND excluded.n_min > COALESCE(tbl_xray_vivo.n_min, 0)",
+                    [(r["blk"], float(r["max"]), float(r["mean"]), banda,
+                      int(r["count"]))
                      for _, r in agg.iterrows()
                      if pd.notna(r["max"]) and pd.notna(r["mean"])],
                 )
 
-            trends = atencion_data.get("trends_df")
-            if (trends is not None and len(trends)
-                    and {"date", "solar_interest"}.issubset(trends.columns)):
-                repo._executemany(
-                    "INSERT OR IGNORE INTO tbl_trends_vivo "
-                    "(fecha, solar_interest, fuente) VALUES (?,?,?)",
-                    [(pd.Timestamp(r["date"]).strftime("%Y-%m-%d"),
-                      float(r["solar_interest"]),
-                      fuente)
-                     for _, r in trends.iterrows()
-                     if pd.notna(r["solar_interest"])],
-                )
+            # Cada fuente a SU tabla, con id y una fila por día; la vista
+            # `view_atencion_diaria` las junta por fecha (2026-12-22, decisión
+            # del Capitán). `tbl_trends_vivo` ya no recibe filas: con `fecha`
+            # como PRIMARY KEY la fila de Wikipedia tapaba la de Trends.
+            from sentinel_omega.infrastructure.database import atencion
+            atencion.asegurar_atencion(repo._conn)
+            for fuente, clave in (("trends", "trends_df"), ("wiki", "wiki_df")):
+                filas = atencion.filas_de(atencion_data.get(clave))
+                if filas:
+                    repo._executemany(atencion.sql_guardar(fuente), filas)
+            # Sin esto, con GOES/Trends vacíos solo corrían `_execute`
+            # (CREATE/ALTER/UPDATE) y la transacción de escritura quedaba
+            # ABIERTA: otra conexión esperaba el candado ESPERA_CANDADO_S
+            # (120 s medidos en test_runner_risk_with_empty_data, 2026-12-14).
+            # `_commit` respeta defer_commit: dentro del ciclo no adelanta nada.
+            repo._commit()
         except Exception as e:  # noqa: BLE001
             logger.warning("No se pudo persistir la telemetría GOES/Trends: %s", e)
 
     def _persist_clima(self, alfa1_data: Dict) -> None:
-        """Persiste la telemetría horaria en tbl_clima_espacial_raw.
+        """Persiste la telemetría horaria, una tabla por API (2026-12-22).
 
         Antes solo la llenaban el backcast y un gapfill manual, así que la
         tabla llevaba parada desde 2026-09-11 aunque el ciclo bajara estos
@@ -358,44 +504,28 @@ class GeodynamicLayerRunner:
         filas = alfa1_data.get("clima_horas") if isinstance(alfa1_data, dict) else None
         if not filas:
             return
-        _HUECOS = ("SELECT COUNT(*) FROM tbl_clima_espacial_raw WHERE "
+        # Normalizado (2026-12-22, opción A del Capitán): cada API a su tabla
+        # (NOAA RTSW mag y viento, GFZ Kp por bloque, GOES protones; la
+        # derivada de Bz a su tabla de cálculo). El UPSERT sigue RELLENANDO
+        # sin pisar (regla del 2026-10-01: Kp de horas viejas que llega en el
+        # ciclo siguiente). `tbl_clima_espacial_raw` ya no recibe filas; la
+        # historia vive en `fact_clima_legado` y se lee por
+        # `view_clima_espacial`.
+        _HUECOS = ("SELECT COUNT(*) FROM view_clima_espacial WHERE "
                    "kp_promedio IS NULL OR kp_max IS NULL "
                    "OR proton_flux_10mev IS NULL")
         try:
+            from sentinel_omega.infrastructure.database import clima_espacial
             repo = self._get_repo()
-            antes = repo._execute(
-                "SELECT COUNT(*) FROM tbl_clima_espacial_raw"
-            ).fetchone()[0]
-            huecos_antes = repo._execute(_HUECOS).fetchone()[0]
-            # UPSERT que RELLENA HUECOS, no `INSERT OR IGNORE` (2026-10-01).
-            #
-            # El Kp de NOAA cubre ~6 h (endpoint de 1 min) mientras el omni
-            # window llega mucho más atrás, así que las horas viejas del lote se
-            # escribían con `kp_promedio`/`kp_max` en NULL --- correcto, cero
-            # sintético --- y el OR IGNORE las dejaba así PARA SIEMPRE: el ciclo
-            # siguiente traía el Kp de esas horas y se descartaba por tener ya
-            # la clave. Medido ese día: 23 horas con Bz real y Kp nulo, el 6,6 %
-            # del periodo vivo, y 170 de 347 horas sin flujo de protones.
-            #
-            # `COALESCE(col, excluded.col)` solo escribe donde había NULL: un
-            # valor ya medido nunca se pisa, y un NULL que llega después nunca
-            # borra un dato bueno. Así la tabla se cura de cualquier fallo
-            # transitorio de fuente, no solo del Kp.
-            cols = ("bz_promedio", "bz_derivada", "bz_min", "bz_max",
-                    "viento_solar_avg", "viento_solar_max", "kp_max",
-                    "kp_promedio", "proton_flux_10mev", "densidad_protones")
-            repo._executemany(
-                "INSERT INTO tbl_clima_espacial_raw "
-                "(timestamp_blk, " + ", ".join(cols) + ") "
-                "VALUES (" + ",".join("?" * (len(cols) + 1)) + ") "
-                "ON CONFLICT(timestamp_blk) DO UPDATE SET "
-                + ", ".join(f"{c} = COALESCE({c}, excluded.{c})" for c in cols),
-                filas,
-            )
-            despues = repo._execute(
-                "SELECT COUNT(*) FROM tbl_clima_espacial_raw"
-            ).fetchone()[0]
-            huecos_despues = repo._execute(_HUECOS).fetchone()[0]
+            conn = repo._conn
+            clima_espacial.asegurar(conn)
+            antes = conn.execute("SELECT COUNT(*) FROM view_clima_espacial").fetchone()[0]
+            huecos_antes = conn.execute(_HUECOS).fetchone()[0]
+            escritas = clima_espacial.guardar_por_api(
+                conn, clima_espacial.dividir_filas(filas))
+            repo._commit()
+            despues = conn.execute("SELECT COUNT(*) FROM view_clima_espacial").fetchone()[0]
+            huecos_despues = conn.execute(_HUECOS).fetchone()[0]
             nuevas = despues - antes
             # Las reparaciones se cuentan aparte: sin esto, un ciclo que no trae
             # horas nuevas pero rellena diez huecos no dejaba rastro, y el
@@ -404,8 +534,8 @@ class GeodynamicLayerRunner:
             if nuevas or reparadas:
                 logger.info(
                     "Clima espacial → DB: +%d horas nuevas, %d huecos "
-                    "rellenados, de %d filas del lote",
-                    nuevas, reparadas, len(filas),
+                    "rellenados, de %d filas del lote (%s)",
+                    nuevas, reparadas, len(filas), escritas,
                 )
         except Exception as exc:  # noqa: BLE001 — fail-soft por diseño
             logger.warning("Persistencia de clima falló (no bloqueante): %s", exc)
@@ -465,13 +595,22 @@ class GeodynamicLayerRunner:
         kp_series = beta1_data.get("kp_series")
         # Sin serie de Kp → None (regla 7/8): el modificador se salta, igual
         # que con 0.0, pero components['kp'] lleva el NULL honesto.
-        kp = float(np.nanmean(kp_series)) if kp_series is not None and len(kp_series) > 0 else None
+        # Ítem 22 (2026-11-12): la serie ya es GFZ a 3 h (56 muestras = 7 d),
+        # no el entero NOAA de 1 min (~6 h). El Fantasma calibra su
+        # modificador de tormenta (Kp >= 5) sobre el Kp RECIENTE: los
+        # últimos 2 bloques = 6 h, la misma ventana que cubría la serie
+        # vieja. La media o el máximo sobre los 7 días diluirían la
+        # tormenta, y el máximo de 7 días reeditaría el bug del 2026-10-08
+        # de omega (un máximo de ventana larga contra un umbral instantáneo).
+        kp = None
         kp_max = None
         if kp_series is not None and len(kp_series) > 0:
             _ks = np.asarray(kp_series, dtype=float)
             _ks = _ks[np.isfinite(_ks)]
             if _ks.size:
-                kp_max = float(_ks.max())
+                _reciente = _ks[-2:]
+                kp = float(_reciente.mean())
+                kp_max = float(_reciente.max())
 
         lod_series = beta1_data.get("lod_ms")
         lod_ms = float(np.nanmean(lod_series)) if lod_series is not None and len(lod_series) > 0 else None
@@ -511,6 +650,45 @@ class GeodynamicLayerRunner:
         logger.info(f"Precursor risk: fantasma={risk.fantasma:.2f} level={risk.risk_level}")
         return risk
 
+    def _rayos_glm(self) -> Optional[Dict]:
+        """Rayos GOES GLM: muestra de 20 s por satélite, persistida y calibrada.
+
+        Fuente nueva del 2026-12-14 (decisión del Capitán: un archivo por
+        ciclo por satélite). Fail-soft: sin GLM el escáner no evalúa las
+        condiciones TLE, y lo dice el log. `SENTINEL_GLM_ENABLED=0` lo apaga
+        (la suite de tests lo hace: un test unitario no sale a la red).
+        """
+        import os
+
+        if os.environ.get("SENTINEL_GLM_ENABLED", "1") == "0":
+            logger.info("GLM deshabilitado (SENTINEL_GLM_ENABLED=0): sin condiciones TLE")
+            return None
+        try:
+            from sentinel_omega.core.shared.geometria_uvg import MATRIZ_UVG_125
+            from sentinel_omega.infrastructure.api.goes_glm import fetch_glm
+            from sentinel_omega.infrastructure.pipeline import rayos_glm
+
+            repo = self._get_repo()
+            conn = repo._conn
+            resultados = fetch_glm()
+            nuevos = rayos_glm.persistir(conn, resultados)
+            repo._commit()  # respeta defer_commit; fuera del ciclo no deja candado
+            cal = rayos_glm.umbrales(conn)
+            coords = {int(n["id"]): (n["lat"], n["lon"]) for n in MATRIZ_UVG_125}
+            nodos = rayos_glm.densidad_reciente(conn)
+            for nodo, d in nodos.items():
+                d["lat"], d["lon"] = coords.get(int(nodo), (None, None))
+            logger.info(
+                "GLM: %d archivo(s) nuevo(s), %d rayos en la muestra, %d nodos con dato; %s",
+                nuevos, sum(r["n_flashes"] for r in resultados), len(nodos),
+                (f"umbral P99 densidad={cal['umbral_densidad']} energía={cal['umbral_energia']}"
+                 if cal.get("calibrado") else f"sin calibrar ({cal.get('motivo')})"),
+            )
+            return {**cal, "nodos": nodos}
+        except Exception as e:  # noqa: BLE001 — fail-soft, el ciclo sigue
+            logger.warning("GLM falló (non-blocking): %s", e)
+            return None
+
     def _fetch_hurricane_data(self) -> Dict:
         try:
             from sentinel_omega.infrastructure.api.noaa_hazards import (
@@ -518,10 +696,13 @@ class GeodynamicLayerRunner:
                 compute_hurricane_proximity,
             )
             cyclones = fetch_active_hurricanes()
+            if cyclones is None:
+                return {"status": "unavailable"}
             if not cyclones:
-                return {}
+                return {"status": "no_active_storms", "active_cyclones": []}
             nearby = compute_hurricane_proximity(cyclones, 19.0, -99.0, max_distance_deg=15.0)
             return {
+                "status": "measured",
                 "active_cyclones": [
                     {
                         "name": c.name, "category": c.category,
@@ -535,7 +716,7 @@ class GeodynamicLayerRunner:
             }
         except Exception as e:
             logger.warning(f"Hurricane data fetch failed (non-blocking): {e}")
-            return {}
+            return {"status": "unavailable"}
 
     def _aplicar_modelos(self, signals) -> None:
         """Pasa los rasgos del ciclo por el modelo de cada bot.
@@ -558,6 +739,10 @@ class GeodynamicLayerRunner:
             return
         if not rasgos:
             return
+        # Para el meta-modelo del Padre en sombra (`_sombra_padre`): los
+        # rasgos del ciclo y los hijos callados por una guarda del vector.
+        self._sombra_rasgos = rasgos
+        self._sombra_callados = set()
 
         SIN_ALERTA = {"delta"}     # su techo es WATCH, por diseño
         for sig in signals:
@@ -577,7 +762,33 @@ class GeodynamicLayerRunner:
                         "fuga:" + ETIQUETA_FUGA.get(bot, fuga[0]) if fuga
                         else "falta:" + falta)
                 logger.debug("%s: modelo callado (fuga=%s, falta=%s)", bot, fuga, falta)
+                self._sombra_callados.add(bot)
                 continue
+            # ── Sombra (GO del Capitán 2026-12-14): el modelo SIEMPRE opina ──
+            # Su opinión se anota en la fila del Juez para que la califique;
+            # vota solo con el peso que le da su ganancia medida en vivo
+            # (core/sombra.py: 1 − 1/G con G > 1 significativa; si no, 0).
+            sombra, peso_s = None, 0.0
+            try:
+                from sentinel_omega.core.sombra import peso_sombra, senal_sombra
+                sombra = senal_sombra(bot, rasgos,
+                                      permitir_alerta=bot not in SIN_ALERTA)
+                if sombra is not None:
+                    try:
+                        conn_s = self._get_repo()._conn
+                    except Exception:  # noqa: BLE001 — sin base, peso 0
+                        conn_s = None
+                    peso_s, _ = peso_sombra(conn_s, bot)
+                    datos_s = getattr(sig, "data", None)
+                    if isinstance(datos_s, dict):
+                        datos_s.update({
+                            "sombra_senal": sombra[2],
+                            "sombra_conf": round(float(sombra[1]), 4),
+                            "sombra_peso": peso_s,
+                        })
+            except Exception as e:  # noqa: BLE001 — la sombra no tumba el ciclo
+                logger.debug("%s: sombra no utilizable (%s)", bot, e)
+                sombra, peso_s = None, 0.0
             try:
                 salida = senal_desde_rasgos(
                     bot, rasgos, permitir_alerta=bot not in SIN_ALERTA)
@@ -587,6 +798,11 @@ class GeodynamicLayerRunner:
             datos = getattr(sig, "data", None)
             if not isinstance(datos, dict):
                 continue
+            if salida is None and sombra is not None and peso_s > 0:
+                # Producción calla y la sombra se ganó voto en vivo: compite
+                # con la regla con su confianza escalada por el peso medido.
+                salida = (sombra[0], float(sombra[1]) * peso_s, sombra[2])
+                datos["onnx_origen"] = "sombra"
             if salida is None:
                 datos["onnx"] = False
                 continue
@@ -656,6 +872,63 @@ class GeodynamicLayerRunner:
                 f"modelo ONNX: {nombre} ({conf:.0%}) "
                 f"[regla: {regla_senal} ({regla_conf:.0%}) — {regla_texto}]"
             )
+
+    def _sombra_padre(self, consensus) -> None:
+        """Meta-modelo del Padre en sombra: opina, se registra y vota con lo ganado.
+
+        El Padre ES el Árbitro / Meta-Core (doc. de diseño «8 pasos», paso 8, y
+        «sentinel Omega 2»: «Padre produce el consenso final y encuentra
+        patrones dentro de patrones»): recibe la salida de los hijos y emite el
+        veredicto. Mismo trato que los hijos (GO del Capitán 2026-12-14, «no
+        discriminar los modelos»): su voto pesa 1 − 1/G con G su ganancia
+        medida en vivo por el Juez (`core/sombra.peso_sombra(conn, "padre")`),
+        0 mientras no sea significativa. Con peso > 0 compite con el consenso de
+        reglas por confianza (conf × peso), simétrico como en
+        `_aplicar_modelos`. Un veto del Padre («exigir mayor evidencia») no se
+        pisa. Todo queda en `consensus.metadata["sombra_padre"]` y en la fila
+        del Juez del Padre (`juez_cycle_register`).
+        """
+        rasgos = getattr(self, "_sombra_rasgos", None)
+        if not rasgos:
+            return
+        try:
+            from sentinel_omega.core.sombra import senal_padre_meta
+            try:
+                conn_s = self._get_repo()._conn
+            except Exception:  # noqa: BLE001 — sin base, peso 0
+                conn_s = None
+            opinion = senal_padre_meta(
+                rasgos, getattr(self, "_sombra_callados", set()), conn_s)
+        except Exception as e:  # noqa: BLE001 — la sombra no tumba el ciclo
+            logger.debug("padre_meta: sombra no utilizable (%s)", e)
+            return
+        finally:
+            self._sombra_rasgos = None
+        if opinion is None:
+            return
+        if not isinstance(getattr(consensus, "metadata", None), dict):
+            consensus.metadata = {}
+        peso = float(opinion.get("sombra_peso") or 0.0)
+        if peso > 0:
+            conf_meta = float(opinion["sombra_conf"]) * peso
+            if getattr(consensus, "veto_active", False):
+                opinion["sombra_gano"] = "veto"
+            elif conf_meta >= float(consensus.confidence or 0.0):
+                opinion["consenso_senal"] = consensus.final_signal.value
+                opinion["consenso_conf"] = round(float(consensus.confidence or 0.0), 4)
+                consensus.final_signal = SignalType(str(opinion["sombra_senal"]).lower())
+                consensus.confidence = round(conf_meta, 4)
+                opinion["sombra_gano"] = "meta"
+                logger.info("padre_meta: MANDA el meta %s (%.2f × peso %.3f) sobre "
+                            "el consenso %s (%.2f)", opinion["sombra_senal"],
+                            opinion["sombra_conf"], peso, opinion["consenso_senal"],
+                            opinion["consenso_conf"])
+            else:
+                opinion["sombra_gano"] = "consenso"
+        consensus.metadata["sombra_padre"] = opinion
+        logger.info("padre_meta (sombra): %s %.2f con hijos %s",
+                    opinion["sombra_senal"], opinion["sombra_conf"],
+                    ",".join(opinion["sombra_hijos"]))
 
     def _rasgos_del_ciclo(self) -> Dict[str, float]:
         """Los rasgos con los nombres canónicos, desde la misma función que
@@ -727,9 +1000,10 @@ class GeodynamicLayerRunner:
         # agregados de ventana, porque añadió los rasgos canónicos enteros.
         #
         # Se le pasa el Kp reciente con nombre PROPIO e inequívoco, y es la
-        # MISMA cantidad con la que se calcula el Fantasma (media de la serie
-        # viva de Kp, ~6 h a resolución de minuto), para que las dos ramas no
-        # midan cosas distintas. Sin serie va None: la regla nombra la ausencia
+        # MISMA cantidad con la que se calcula el Fantasma (media de los
+        # últimos 2 bloques GFZ = 6 h; antes, media de la serie viva de Kp
+        # NOAA ~6 h a 1 min), para que las dos ramas no midan cosas
+        # distintas. Sin serie va None: la regla nombra la ausencia
         # en vez de caer al máximo de la ventana, que es lo que la rompió.
         kp_reciente = None
         serie_kp = (beta1_data or {}).get("kp_series")
@@ -738,7 +1012,7 @@ class GeodynamicLayerRunner:
             v = _np.asarray(serie_kp, dtype=float)
             v = v[_np.isfinite(v)]
             if v.size:
-                kp_reciente = float(v.mean())
+                kp_reciente = float(v[-2:].mean())
         omega_data["kp_reciente"] = kp_reciente
         return omega_data
 
@@ -835,49 +1109,91 @@ class GeodynamicLayerRunner:
 
     def run(self, financial_data: Optional[Dict] = None) -> ConsensusResult:
         logger.info("=== Sentinel Omega Cycle ===")
+        # Corrección 2026-12-19: tiempos por etapa del ciclo. Cada etapa
+        # de red/DB va en hilo con timeout (_etapa); el resumen se
+        # registra al cerrar el ciclo para identificar la etapa lenta
+        # sin adivinar (bucle CYCLE TIMEOUT del 2026-12-18).
+        tiempos: Dict[str, Optional[float]] = {}
+        self._tiempos_ciclo = tiempos
 
         self._bind_locf()
 
-        alfa1_data = self.pipeline.fetch_alfa1_data()
-        beta1_data = self.pipeline.fetch_beta1_data()
-        beta2_data = self.pipeline.fetch_beta2_data()
-        delta_data = self.pipeline.fetch_delta_data()
+        # T-4 (2026-11-10): fail-soft simetrico — un fetch que revienta
+        # no aborta el ciclo entero. Corrección 2026-12-19: tampoco uno
+        # que se cuelga; cada fetch tiene timeout propio de 45 s.
+        alfa1_data = _etapa("fetch_alfa1", self.pipeline.fetch_alfa1_data,
+                            45, {}, tiempos)
+        beta1_data = _etapa("fetch_beta1", self.pipeline.fetch_beta1_data,
+                            45, {}, tiempos)
+        beta2_data = _etapa("fetch_beta2", self.pipeline.fetch_beta2_data,
+                            45, {}, tiempos)
+        delta_data = _etapa("fetch_delta", self.pipeline.fetch_delta_data,
+                            45, {}, tiempos)
 
-        # GOES X-ray + Google Trends (2026-10-18: jupiter RETIRADO; el fetch
+        # GOES X-ray + Google Trends (2026-10-18: el bot Júpiter está
+        # RETIRADO; el fetch — ahora `fetch_space_weather_attention()` —
         # y la persistencia SIGUEN porque alimentan la memoria de alfa2
         # (xray_*) y delta (trends_mean) vía tbl_xray_vivo / tbl_trends_vivo).
-        atencion_data: Optional[Dict] = None
-        try:
-            atencion_data = self.pipeline.fetch_jupiter_data()
-        except Exception as e:
-            logger.warning(f"GOES/Trends fetch failed (non-blocking): {e}")
+        atencion_data: Optional[Dict] = _etapa(
+            "fetch_atencion", self.pipeline.fetch_space_weather_attention,
+            45, None, tiempos)
 
         # Frontera única de persistencia (antes: cuatro try/except dispersos,
         # cada uno con su propio formato de silencio).
-        self._persistir_operativa(alfa1_data, beta1_data, atencion_data)
+        _etapa("persistir_operativa",
+               lambda: self._persistir_operativa(alfa1_data, beta1_data,
+                                                 atencion_data),
+               45, None, tiempos)
 
+        _t0 = time.monotonic()
         risk = self._compute_precursor_risk(alfa1_data, beta1_data, beta2_data)
+        tiempos["riesgo"] = round(time.monotonic() - _t0, 2)
+        logger.info("ETAPA riesgo %.2fs", tiempos["riesgo"])
 
-        hurricane_data = self._fetch_hurricane_data()
-        detections = self.scanner.scan(
-            alfa1_data, beta1_data, beta2_data,
-            hurricane_data=hurricane_data,
-            financial_data=delta_data,
-            risk=risk,
-        )
+        hurricane_data = _etapa("huracanes", self._fetch_hurricane_data,
+                                30, {"status": "unavailable"}, tiempos)
+        rayos_data = _etapa("rayos_glm", self._rayos_glm,
+                            30, None, tiempos)
+        # D-01 (bloque B): fail-soft — el scanner es el único paso del
+        # ciclo sin try/except (todos los fetch de arriba lo tienen). Si
+        # scan revienta (p. ej. el TypeError del clon: detect_silent_trigger
+        # sin sample_hours), el ciclo entero moría y ni los agentes ni el
+        # muro corrían. En vivo el detector SÍ acepta sample_hours
+        # (core/precursor/precursor_types.py:233) y el journal lleva 0
+        # TypeError — el endurecimiento es preventivo, no un fix de un
+        # error vivo. Sin detecciones el muro evalúa 0 paredes activas.
+        detections = _etapa(
+            "scanner",
+            lambda: self.scanner.scan(
+                alfa1_data, beta1_data, beta2_data,
+                hurricane_data=hurricane_data,
+                financial_data=delta_data,
+                risk=risk,
+                rayos_data=rayos_data,
+            ),
+            45, [], tiempos)
         self.last_detections = detections
 
-        muro_result = self.muro.evaluate(detections)
+        muro_default = self.last_muro or MuroResult(
+            timestamp=time.time(), walls_active=0, total_walls=4,
+            correlation_score=0.0, muro_breach=False)
+        muro_result = _etapa("muro", lambda: self.muro.evaluate(detections),
+                             30, muro_default, tiempos)
         self.last_muro = muro_result
 
         self.alfa1.ingest(alfa1_data)
         self.beta1.ingest(beta1_data)
+        # Cable figura beta1 -> beta2 (item 23): beta1 se analiza
+        # PRIMERO y su figura + el catalogo de patrones entran a beta2
+        # antes de su ingest. El orden de `signals` no cambia.
+        beta1_signal = self.beta1.analyze()
+        beta2_data = self._preparar_beta2(beta1_signal, beta2_data)
         self.beta2.ingest(beta2_data)
         self.delta.ingest(delta_data)
 
         signals: List[AgentSignal] = [
             self.alfa1.analyze(),
-            self.beta1.analyze(),
+            beta1_signal,
             self.beta2.analyze(),
             self.delta.analyze(),
         ]
@@ -906,7 +1222,31 @@ class GeodynamicLayerRunner:
                 zonas = zonas_a_medir(conn_z)
                 logger.info("Alfa-2: midiendo %d zonas de la rotación: %s",
                             len(zonas), ", ".join(zonas))
-                alfa2_data = self.pipeline.fetch_alfa2_data(zones=zonas)
+                # EODAG/ESA Sentinel puede colgarse sin timeout; acotar a 180s
+                # (múltiples búsquedas S1/S2/FRP por zona × 3 zonas = 6-9 llamadas API secuenciales,
+                # cada una 15-20s → total típico 90-180s). Usar thread-based timeout
+                # para evitar conflicto SIGALRM con launcher.
+                import threading
+                alfa2_exception = []
+                alfa2_result = {}
+
+                def _alfa2_fetch():
+                    try:
+                        alfa2_result['data'] = self.pipeline.fetch_alfa2_data(zones=zonas)
+                    except Exception as e:
+                        alfa2_exception.append(e)
+
+                alfa2_thread = threading.Thread(target=_alfa2_fetch, daemon=True)
+                alfa2_thread.start()
+                alfa2_thread.join(timeout=180)
+
+                if alfa2_thread.is_alive():
+                    logger.warning("Alfa-2 timeout (180s) — eodag colgado, continuando sin datos satelitales")
+                    alfa2_data = {}
+                elif alfa2_exception:
+                    raise alfa2_exception[0]
+                else:
+                    alfa2_data = alfa2_result.get('data', {})
                 # El X-ray de GOES viaja con alfa2 (decisión del operador,
                 # 2026-10-18): el bot satelital decide con la señal satelital.
                 if isinstance(alfa2_data, dict) and atencion_data:
@@ -974,11 +1314,25 @@ class GeodynamicLayerRunner:
         # que no opina no aporta, y tampoco se puede corregir.
         self._aplicar_modelos(signals)
 
-        consensus = self.padre.evaluate_consensus(signals)
+        try:
+            consensus = self.padre.evaluate_consensus(signals)
+        except Exception as e:
+            # T-4 (2026-11-10): el consenso no puede tumbar el ciclo — el
+            # Padre ya devuelve este mismo NO_SIGNAL cuando no hay senales.
+            logger.warning(f"Padre consensus failed (non-blocking): {e}")
+            consensus = ConsensusResult(
+                consensus_reached=False,
+                final_signal=SignalType.NO_SIGNAL,
+                confidence=0.0,
+                agent_signals=signals,
+                veto_active=True,
+                veto_reason=f"evaluate_consensus failed: {type(e).__name__}",
+            )
         consensus.precursor_risk = risk
         consensus.precursor_detections = detections
         # Exponer señales por bot para registrar_prediccion en launcher
         consensus.agent_signals = signals
+        self._sombra_padre(consensus)
 
         logger.info(
             f"Consensus: {consensus.final_signal.value} "
@@ -986,4 +1340,5 @@ class GeodynamicLayerRunner:
             f"fantasma={risk.fantasma:.2f}, precursors={len(detections)}, "
             f"muro={muro_result.walls_active}/{muro_result.total_walls})"
         )
+        logger.info("TIEMPOS CICLO %s", tiempos)
         return consensus

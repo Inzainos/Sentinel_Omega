@@ -309,7 +309,7 @@ def _seed_backcast(conn, n_eventos=6):
             ts = ts_evento - timedelta(hours=336 - h)
             blk = ts.strftime("%Y-%m-%d %H:%M")
             conn.execute(
-                "INSERT OR IGNORE INTO tbl_clima_espacial_raw "
+                "INSERT OR IGNORE INTO fact_clima_legado "
                 "(timestamp_blk, bz_promedio, bz_min, bz_derivada, "
                 " viento_solar_avg, viento_solar_max, kp_max, kp_promedio, "
                 " proton_flux_10mev) VALUES (?,?,?,?,?,?,?,?,?)",
@@ -317,9 +317,9 @@ def _seed_backcast(conn, n_eventos=6):
             )
         blk_evento = ts_evento.strftime("%Y-%m-%d %H:%M")
         conn.execute(
-            "INSERT OR IGNORE INTO tbl_historico_sismico_raw "
-            "(timestamp_blk, id_nodo, sismo_count, sismo_max_mag) "
-            "VALUES (?, 45, 1, 6.4)",
+            "INSERT OR IGNORE INTO mat_sismicidad_hora_nodo "
+            "(timestamp_blk, id_nodo, sismo_count, chicos_count, sismo_max_mag) "
+            "VALUES (?, 45, 1, 0, 6.4)",
             (blk_evento,),
         )
     conn.commit()
@@ -328,10 +328,13 @@ def _seed_backcast(conn, n_eventos=6):
 class TestEntrenamiento:
 
     def test_event_class(self):
-        assert _event_class(5.2) == "SISMO_M5"
+        # New enforceable floor: M>=5.5
+        assert _event_class(5.7) == "SISMO_M5"      # enforceable (Molchan gain > 1)
         assert _event_class(6.4) == "SISMO_M6"
         assert _event_class(7.8) == "SISMO_M7"
-        # enforcement floor: M4.5 is still "SISMO_M4" (exigible)
+        # 5.0-5.49: observed, not enforceable
+        assert _event_class(5.2) == "SISMO_M5_low"
+        # 4.5-4.99: observed, not enforceable
         assert _event_class(4.5) == "SISMO_M4"
         assert _event_class(4.9) == "SISMO_M4"
         # sub-threshold observation classes (non-exigible)
@@ -1072,7 +1075,7 @@ class TestOrdenPrecursores:
                 ts = tse - timedelta(hours=336 - h)
                 kp = 6.0 if h < 84 else 1.0   # tramo 1 tormentoso, luego calma
                 conn.execute(
-                    "INSERT OR IGNORE INTO tbl_clima_espacial_raw "
+                    "INSERT OR IGNORE INTO fact_clima_legado "
                     "(timestamp_blk, bz_promedio, bz_min, kp_max, kp_promedio) "
                     "VALUES (?,?,?,?,?)",
                     (ts.strftime("%Y-%m-%d %H:%M"), -2.0, -5.0, kp, kp * 0.6),
@@ -1080,13 +1083,13 @@ class TestOrdenPrecursores:
             # actividad sísmica solo en el último tramo (h>=252)
             previo = tse - timedelta(hours=40)
             conn.execute(
-                "INSERT OR IGNORE INTO tbl_historico_sismico_raw "
-                "(timestamp_blk, id_nodo, sismo_count, sismo_max_mag) "
-                "VALUES (?, 45, 1, 3.0)", (previo.strftime("%Y-%m-%d %H:%M"),))
+                "INSERT OR IGNORE INTO mat_sismicidad_hora_nodo "
+                "(timestamp_blk, id_nodo, sismo_count, chicos_count, sismo_max_mag) "
+                "VALUES (?, 45, 1, 0, 3.0)", (previo.strftime("%Y-%m-%d %H:%M"),))
             conn.execute(
-                "INSERT OR IGNORE INTO tbl_historico_sismico_raw "
-                "(timestamp_blk, id_nodo, sismo_count, sismo_max_mag) "
-                "VALUES (?, 45, 1, 5.5)", (tse.strftime("%Y-%m-%d %H:%M"),))
+                "INSERT OR IGNORE INTO mat_sismicidad_hora_nodo "
+                "(timestamp_blk, id_nodo, sismo_count, chicos_count, sismo_max_mag) "
+                "VALUES (?, 45, 1, 0, 5.5)", (tse.strftime("%Y-%m-%d %H:%M"),))
         conn.commit()
         res = analizar_orden_precursores(path, muestra=100)
         assert res["eventos"] > 0 and res["secuencias"] >= 1
@@ -1116,9 +1119,9 @@ class TestOrdenPrecursores:
                     "(timestamp_blk, schumann_hz, schumann_activity) "
                     "VALUES (?, 7.9, 45.0)", (ts.strftime("%Y-%m-%d %H:00"),))
             conn.execute(
-                "INSERT OR IGNORE INTO tbl_historico_sismico_raw "
-                "(timestamp_blk, id_nodo, sismo_count, sismo_max_mag) "
-                "VALUES (?, 45, 1, 5.5)", (tse.strftime("%Y-%m-%d %H:%M"),))
+                "INSERT OR IGNORE INTO mat_sismicidad_hora_nodo "
+                "(timestamp_blk, id_nodo, sismo_count, chicos_count, sismo_max_mag) "
+                "VALUES (?, 45, 1, 0, 5.5)", (tse.strftime("%Y-%m-%d %H:%M"),))
         conn.commit()
         res = analizar_orden_precursores(path, muestra=100)
         # algún orden debe incluir SCHUMANN
@@ -1137,13 +1140,13 @@ class TestSecuenciaNodos:
         for i, nodo in enumerate(nodos_ruta[:-1]):
             t = tse - timedelta(hours=60 - i * 12)
             conn.execute(
-                "INSERT OR IGNORE INTO tbl_historico_sismico_raw "
-                "(timestamp_blk, id_nodo, sismo_count, sismo_max_mag) "
-                "VALUES (?, ?, 1, 3.2)", (t.strftime("%Y-%m-%d %H:%M"), nodo))
+                "INSERT OR IGNORE INTO mat_sismicidad_hora_nodo "
+                "(timestamp_blk, id_nodo, sismo_count, chicos_count, sismo_max_mag) "
+                "VALUES (?, ?, 1, 0, 3.2)", (t.strftime("%Y-%m-%d %H:%M"), nodo))
         conn.execute(
-            "INSERT OR IGNORE INTO tbl_historico_sismico_raw "
-            "(timestamp_blk, id_nodo, sismo_count, sismo_max_mag) "
-            "VALUES (?, ?, 1, ?)",
+            "INSERT OR IGNORE INTO mat_sismicidad_hora_nodo "
+            "(timestamp_blk, id_nodo, sismo_count, chicos_count, sismo_max_mag) "
+            "VALUES (?, ?, 1, 0, ?)",
             (tse.strftime("%Y-%m-%d %H:%M"), nodos_ruta[-1], mag))
 
     def test_ruta_global_vs_local(self, db):
@@ -1199,9 +1202,9 @@ class TestSecuenciaNodos:
             for i, nodo in enumerate([12]):
                 t = tse - timedelta(hours=60 - i * 12)
                 conn.execute(
-                    "INSERT OR IGNORE INTO tbl_historico_sismico_raw "
-                    "(timestamp_blk, id_nodo, sismo_count, sismo_max_mag) "
-                    "VALUES (?, ?, 1, 3.1)", (t.strftime("%Y-%m-%d %H:%M"), nodo))
+                    "INSERT OR IGNORE INTO mat_sismicidad_hora_nodo "
+                    "(timestamp_blk, id_nodo, sismo_count, chicos_count, sismo_max_mag) "
+                    "VALUES (?, ?, 1, 0, 3.1)", (t.strftime("%Y-%m-%d %H:%M"), nodo))
             conn.execute(
                 "INSERT OR IGNORE INTO tbl_eventos_no_sismicos "
                 "(timestamp_blk, id_nodo, event_class, fuente, intensidad) "
@@ -1335,7 +1338,7 @@ def test_features_excluyen_schumann_congelado(db):
     for _cid, name, _typ, notnull, dflt, _pk in info:
         if notnull and dflt is None and name not in vals:
             vals[name] = 0
-    conn.execute(f"INSERT INTO tbl_clima_espacial_raw ({','.join(vals)}) "
+    conn.execute(f"INSERT INTO fact_clima_legado ({','.join(vals)}) "
                  f"VALUES ({','.join('?' * len(vals))})", list(vals.values()))
     conn.executemany("INSERT INTO tbl_enjambre_telemetria VALUES (?,0,?,?)", [
         ("2026-09-20 08:00", 7.9, 1), ("2026-09-20 09:00", 7.9, 1),

@@ -47,6 +47,18 @@ class Alfa1Agent(BaseAgent):
                 ONNXBotInference, ONNXModelLoader,
             )
             cfg = onnx_config.alfa1
+            if not cfg.enabled:
+                # Decisión D9 (2026-11-12): alfa1 apagado por Elán (AUC 0.478,
+                # WATCH 0.69 en calma). La compuerta compartida `try_load_onnx`
+                # honra `enabled`, pero este cargador propio NO la honraba:
+                # cargaba la sesión y el log decía "rama ML activa" con el
+                # modelo ya apagado en el voto. Sin este retorno, el flag no
+                # es la única fuente de verdad. Con él, el agente no carga
+                # el modelo y vota solo la regla de umbral de Bz.
+                self.logger.info(
+                    "Alfa-1: ONNX apagado por config (D9) — rama de umbral de Bz activa"
+                )
+                return
             loader = ONNXModelLoader(onnx_config.runtime,
                                      models_dir=onnx_config.models_dir)
             session = loader.load_model(cfg)
@@ -93,7 +105,11 @@ class Alfa1Agent(BaseAgent):
         if self._latest_features is None or "bz_gsm" not in self._available:
             return None
         idx = self._available.index("bz_gsm")
-        return float(np.nanmean(self._latest_features[:, idx]))
+        valores = np.asarray(self._latest_features[:, idx], dtype=float)
+        validos = valores[np.isfinite(valores)]
+        if validos.size == 0:
+            return None
+        return float(np.mean(validos))
 
     # ─── Por qué alfa1 ya NO pregunta a su modelo desde aquí ──────────────
     #
@@ -136,11 +152,12 @@ class Alfa1Agent(BaseAgent):
         # canónico del ciclo y una sola vez (ver el bloque de arriba).
         bz_mean = self._bz_mean()
         if bz_mean is None:
-            # Sin columna bz_gsm no hay regla de Bz que aplicar — se dice.
+            # Columna ausente o íntegramente NaN: no hay regla que aplicar y
+            # tampoco evidencia para declarar «rango normal».
             return self.emit_signal(
-                SignalType.NEUTRAL, 0.2,
+                SignalType.NO_SIGNAL, 0.0,
                 data={"onnx": False, "bz_mean": None},
-                reasoning="No bz_gsm column ingested — Bz threshold rule not applicable",
+                reasoning="No measured bz_gsm — Bz threshold rule not applicable",
             )
 
         if bz_mean < -10:

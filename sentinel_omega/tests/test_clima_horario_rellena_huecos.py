@@ -52,7 +52,9 @@ CREATE TABLE tbl_clima_espacial_raw (
 # desde el ciclo vivo.
 #            ts      bz_prom bz_der bz_min bz_max v_avg v_max kp_max kp_prom prot dens
 FILA_SIN_KP = ["2026-09-23 15:00", 5.04, 0.1, 1.0, 9.0, 420.0, 500.0, None, None, None, None]
-FILA_CON_KP = ["2026-09-23 15:00", 5.04, 0.1, 1.0, 9.0, 420.0, 500.0, 4.0, 2.33, 0.29, 6.2]
+# Kp de GFZ (decisión 2026-11-12): un valor por bloque de 3 h, así que en una
+# hora kp_max == kp_promedio. Normalizado el 2026-12-22: cada API a su tabla.
+FILA_CON_KP = ["2026-09-23 15:00", 5.04, 0.1, 1.0, 9.0, 420.0, 500.0, 2.33, 2.33, 0.29, 6.2]
 
 
 class _RepoFalso:
@@ -60,6 +62,10 @@ class _RepoFalso:
 
     def __init__(self, conn):
         self.conn = conn
+        self._conn = conn          # el escritor normalizado usa la conexión
+
+    def _commit(self):
+        self.conn.commit()
 
     def _execute(self, sql, params=()):
         return self.conn.execute(sql, params)
@@ -83,6 +89,8 @@ def runner_y_base(tmp_path):
 
     conn = sqlite3.connect(tmp_path / "clima.db")
     conn.execute(DDL)
+    from sentinel_omega.infrastructure.database import clima_espacial
+    clima_espacial.asegurar(conn)
     conn.commit()
     runner = object.__new__(GeodynamicLayerRunner)
     runner._repo = _RepoFalso(conn)
@@ -93,7 +101,7 @@ def _fila(conn, ts="2026-09-23 15:00"):
     return conn.execute(
         "SELECT kp_promedio, kp_max, proton_flux_10mev, bz_promedio, "
         "densidad_protones "
-        "FROM tbl_clima_espacial_raw WHERE timestamp_blk = ?", (ts,)
+        "FROM view_clima_espacial WHERE timestamp_blk = ?", (ts,)
     ).fetchone()
 
 
@@ -106,7 +114,7 @@ def test_el_hueco_de_kp_se_rellena_en_el_ciclo_siguiente(runner_y_base):
 
     runner._persist_clima({"clima_horas": [list(FILA_CON_KP)]})
     kp_prom, kp_max, prot, _, dens = _fila(conn)
-    assert (kp_prom, kp_max, prot) == (2.33, 4.0, 0.29), (
+    assert (kp_prom, kp_max, prot) == (2.33, 2.33, 0.29), (
         "el hueco no se rellenó: el UPSERT volvió a ser un OR IGNORE")
     assert dens == 6.2, "la densidad de protones no se rellenó"
 
@@ -117,7 +125,7 @@ def test_no_se_pisa_un_valor_ya_medido(runner_y_base):
     runner, conn = runner_y_base
     runner._persist_clima({"clima_horas": [list(FILA_CON_KP)]})
     otro = list(FILA_CON_KP)
-    otro[8] = 9.99   # kp_promedio distinto
+    otro[7] = otro[8] = 9.99   # Kp distinto (mismo bloque GFZ)
     otro[1] = 111.0  # bz_promedio distinto
     runner._persist_clima({"clima_horas": [otro]})
     kp_prom, _, _, bz, dens = _fila(conn)
@@ -133,7 +141,7 @@ def test_un_nulo_posterior_no_borra_un_dato_bueno(runner_y_base):
     runner._persist_clima({"clima_horas": [list(FILA_CON_KP)]})
     runner._persist_clima({"clima_horas": [list(FILA_SIN_KP)]})
     kp_prom, kp_max, prot, _, dens = _fila(conn)
-    assert (kp_prom, kp_max, prot) == (2.33, 4.0, 0.29), (
+    assert (kp_prom, kp_max, prot) == (2.33, 2.33, 0.29), (
         "un NULL posterior borró dato real")
     assert dens == 6.2, "un NULL posterior borró la densidad"
 
@@ -146,7 +154,7 @@ def test_una_hora_nueva_sigue_entrando(runner_y_base):
     nueva[0] = "2026-09-23 16:00"
     runner._persist_clima({"clima_horas": [nueva]})
     assert conn.execute(
-        "SELECT COUNT(*) FROM tbl_clima_espacial_raw").fetchone()[0] == 2
+        "SELECT COUNT(*) FROM view_clima_espacial").fetchone()[0] == 2
 
 
 def test_fetch_kp_index_ya_no_finge_aceptar_una_ventana():

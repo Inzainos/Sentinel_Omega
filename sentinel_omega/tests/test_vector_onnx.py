@@ -222,7 +222,9 @@ def test_el_ciclo_guarda_todos_los_rasgos_de_alfa1():
 def test_el_ciclo_usa_el_mismo_agregador_que_la_inferencia():
     import inspect
     from sentinel_omega import launcher
-    fuente = inspect.getsource(launcher._build_live_features)
+    # El ciclo pregunta con el extractor del entrenamiento; esto es su respaldo
+    # (la paridad, en test_vivo_igual_que_entrenamiento).
+    fuente = inspect.getsource(launcher._rasgos_del_feed)
     assert "agregados_omni(" in fuente
     # La regresión: calcularlos a mano aquí y olvidar la mitad.
     assert 'features["bz_mean"] = float(bz.mean())' not in fuente

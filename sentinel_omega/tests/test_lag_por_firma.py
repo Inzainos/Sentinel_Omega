@@ -165,8 +165,8 @@ def test_el_lag_de_la_firma_gana_al_promedio_de_su_clase():
     pasado podremos intuir que tiene cierto tiempo de vida». El promedio de la
     clase es el respaldo, no la respuesta."""
     b = _bloque_matches()
-    i_firma = b.index("FROM TBL_FIRMAS")
-    i_clase = b.index("tbl_lag_anticipacion")
+    i_firma = b.index("FROM view_firmas")
+    i_clase = b.index("view_lag_anticipacion")
     assert i_firma < i_clase, "el promedio de clase se consulta antes que la firma"
     assert "else:" in b[i_firma:i_clase], "no es un respaldo, se consultan las dos"
 
@@ -205,7 +205,7 @@ def test_una_firma_MEDIDA_SIN_anticipacion_no_hereda_la_ventana_de_su_clase():
         "el aviso no distingue «medida sin anticipación» de «sin medir», así "
         "que vuelve a caer al promedio de la clase")
     i_marca = b.index("lag_medido_at IS NOT NULL")
-    i_clase = b.index("tbl_lag_anticipacion")
+    i_clase = b.index("view_lag_anticipacion")
     assert i_marca < i_clase, (
         "la comprobación tiene que ir ANTES de consultar el promedio de clase")
     assert "SIN anticipación" in b

@@ -1,6 +1,6 @@
 """
 Base Agent Architecture for Sentinel Omega
-All 6 agents inherit from this base.
+All 8 agents inherit from this base.
 Implements the hierarchical consensus pattern from the master architecture.
 """
 

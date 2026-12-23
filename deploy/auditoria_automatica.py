@@ -52,10 +52,11 @@ CICLOS_VARIANZA = 12
 # 6 h es holgado para tablas que se escriben cada hora; las que se alimentan por
 # volcado diario se declaran aparte.
 FRESCURA_H = {
-    "tbl_clima_espacial_raw": 6,
-    "tbl_historico_sismico_raw": 24,
+    "view_clima_espacial": 6,
+    "mat_sismicidad_hora_nodo": 24,
     "tbl_xray_vivo": 6,
-    "tbl_trends_vivo": 48,
+    "fact_atencion_trends": 72,   # Google publica el día con ~1-2 d de retraso
+    "fact_atencion_wiki": 48,
     "TBL_PRECURSORES_COSMICOS": 1,
 }
 
@@ -63,9 +64,13 @@ FRESCURA_H = {
 # reportar como novedad; aparecen en el informe como deuda conocida. Sacar una
 # de aquí exige la medición de que volvió a alimentarse.
 PARADAS_CONOCIDAS = {
-    "tbl_psique_financiera": "2026-01-01 (BTC/VIX)",
+    # Normalizada el 2026-12-22: la tabla vieja ya no recibe filas; la psique
+    # vive en fact_fin_* y se lee por view_psique_financiera.
+    "tbl_psique_financiera": "2026-12-22 (reemplazada por las tablas por API)",
     "tbl_desgasificacion_raw": "2026-07-31 (SO2 volcánico)",
-    "tbl_astronomia_cinematica": "2025-12-31 (LOD, fase lunar)",
+    "tbl_astronomia_cinematica": "2026-12-22 (reemplazada por fact_iers_lod_diario + calc_luna_hora)",
+    "tbl_historico_sismico_raw": "2026-12-22 (reemplazada por mat_sismicidad_hora_nodo, ETL desde el catálogo)",
+    "tbl_lag_anticipacion": "2026-12-22 (reemplazada por view_lag_anticipacion sobre calc_lag_sondeo)",
 }
 
 
@@ -181,7 +186,10 @@ def chequeo_frescura(c: sqlite3.Connection) -> List[Hallazgo]:
         if not cols:
             continue
         if col not in cols:
-            col = "timestamp" if "timestamp" in cols else cols[0]
+            # `fecha` antes que la primera columna: las tablas de atención
+            # (2026-12-22) empiezan por `id`, y MAX(id) no es una fecha.
+            col = ("timestamp" if "timestamp" in cols
+                   else "fecha" if "fecha" in cols else cols[0])
         try:
             if col == "timestamp":   # epoch Unix en varias tablas de este repo
                 fila = c.execute(
@@ -252,7 +260,7 @@ def chequeo_escrituras_perdidas(horas: int = 2) -> List[Hallazgo]:
 def chequeo_fugas() -> List[Hallazgo]:
     """Fuga de etiqueta por procedencia, y su variante silenciosa."""
     try:
-        from sentinel_omega.core.features_onnx import FEATURE_ORDER
+        from sentinel_omega.core.features_onnx import FEATURE_ORDER, SOLO_MODELO
         from sentinel_omega.core.firmas.signature_engine import FEATURE_KEYS
         from sentinel_omega.infrastructure.pipeline.entrenamiento import (
             BOT_FEATURES,
@@ -264,7 +272,8 @@ def chequeo_fugas() -> List[Hallazgo]:
         declarados = BOT_FEATURES.get(bot)
         if declarados is None:
             continue
-        fugas = sorted(set(orden) - set(declarados))
+        # SOLO_MODELO: su bot no se entrena con firmas, no hay mitad en cero.
+        fugas = sorted(set(orden) - set(declarados) - SOLO_MODELO.get(bot, frozenset()))
         if fugas:
             fuera.append(Hallazgo(
                 chequeo="fuga_procedencia",

@@ -1,0 +1,163 @@
+/* Espacio D8 — tokens del sistema v3, COPIADOS de
+   sentinel_omega/infrastructure/dashboard/web/src/index.css
+   (no importados: el espacio es estático y no depende de npm ni de
+   fuentes externas; las fuentes usan pilas locales con fallback).
+   Reglas: color saturado = riesgo y nada más; WATCH moderado = ámbar,
+   nunca rojo; series azules/teales desaturados; .dato-ausente gris;
+   cifras tabulares (.tnum). */
+
+:root {
+  --color-base-100: #e8e8ea;
+  --color-base-300: #a0a8b8;
+  --color-base-500: #77777f;
+  --color-base-600: #4a4a52;
+  --color-base-700: #2a2a31;
+  --color-base-750: #242429;
+  --color-base-800: #1a1a21;
+  --color-base-900: #101014;
+  --color-serie-1: #4db8ff;
+  --color-serie-2: #9b8cff;
+  --color-serie-3: #e0a7f4;
+  --color-serie-4: #4dd0a0;
+  --color-faint: #6b7280;
+  --color-border: rgba(255, 255, 255, 0.06);
+  --color-fuente-desvanecido: #6b7280;
+  --color-aviso: #ff9100;
+  --color-calma: #10b981;
+  --color-atencion: #ffc107;
+  --color-critico: #ff1744;
+  --color-acento: #9b8cff;
+  --color-accent-cyan: #4db8ff;
+  --color-accent-violet: #9b8cff;
+  --color-accent-magenta: #e0a7f4;
+  --color-foreground: #f0f4f8;
+  --color-calma-dim: rgba(16, 185, 129, 0.12);
+  --color-atencion-dim: rgba(255, 193, 7, 0.12);
+  --color-aviso-dim: rgba(255, 145, 0, 0.12);
+  --color-critico-dim: rgba(255, 23, 68, 0.12);
+  --color-surface: #111214;
+  --color-surface-sunken: #0b0c0d;
+  --color-superficie: #111214;
+  --color-superficie-sunido: #0b0c0d;
+  --color-fondo-superficie-sunido: #0b0c0d;
+  --color-borde: rgba(255, 255, 255, 0.06);
+  --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+}
+
+* { box-sizing: border-box; }
+
+html, body { min-height: 100%; }
+
+body {
+  margin: 0;
+  background: #050607;
+  color: var(--color-foreground);
+  font-family: "Space Grotesk", "Inter", ui-sans-serif, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  background-image:
+    radial-gradient(ellipse 80% 50% at 50% -20%, rgba(0, 212, 255, 0.04), transparent),
+    radial-gradient(ellipse 60% 40% at 100% 100%, rgba(124, 77, 255, 0.03), transparent);
+}
+
+a { color: var(--color-accent-cyan); }
+
+header {
+  padding: 16px 24px 0;
+  border-bottom: 1px solid var(--color-borde);
+}
+
+.marca { font-size: 20px; font-weight: 700; letter-spacing: 0.02em; }
+
+nav { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 12px; }
+
+nav a {
+  color: var(--color-base-300);
+  text-decoration: none;
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: 6px 6px 0 0;
+}
+
+nav a:hover { color: var(--color-foreground); border-color: var(--color-borde); }
+nav a.activo { color: var(--color-foreground); background: var(--color-surface); border-color: var(--color-borde); border-bottom-color: var(--color-surface); }
+
+main { padding: 24px; max-width: 1200px; margin: 0 auto; }
+
+footer { padding: 0 24px 24px; max-width: 1200px; margin: 0 auto; }
+
+h1 { font-size: 26px; margin: 0 0 8px; }
+h2 { font-size: 19px; margin: 28px 0 10px; border-bottom: 1px solid var(--color-borde); padding-bottom: 6px; }
+h3 { font-size: 16px; margin: 20px 0 8px; }
+h4 { font-size: 15px; margin: 14px 0 6px; }
+
+section { margin-bottom: 8px; }
+
+table { width: 100%; border-collapse: collapse; margin: 8px 0 16px; font-size: 14px; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--color-borde); vertical-align: top; }
+th { color: var(--color-base-300); font-weight: 600; }
+table.kv { width: auto; min-width: 420px; }
+table.kv th { width: 220px; }
+
+.tnum, .grande { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.grande { font-size: 28px; font-weight: 700; }
+.muted { color: var(--color-faint); }
+.dato-ausente { color: var(--color-fuente-desvanecido); font-style: italic; }
+
+.pastilla {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.pastilla-ambar { background: var(--color-atencion-dim); color: var(--color-atencion); border: 1px solid rgba(255, 193, 7, 0.35); }
+.pastilla-verde { background: var(--color-calma-dim); color: var(--color-calma); border: 1px solid rgba(16, 185, 129, 0.35); }
+.pastilla-gris { background: rgba(107, 114, 128, 0.12); color: var(--color-base-300); border: 1px solid rgba(107, 114, 128, 0.35); }
+.pastilla-roja { background: var(--color-critico-dim); color: var(--color-critico); border: 1px solid rgba(255, 23, 68, 0.35); }
+
+.frescura { color: var(--color-base-300); font-size: 14px; }
+
+.tira {
+  border: 1px solid var(--color-borde);
+  border-radius: 8px;
+  background: var(--color-surface);
+  padding: 12px 16px;
+  margin: 16px 0;
+}
+.tira h2 { margin: 0 0 6px; border: none; padding: 0; }
+.tira p { margin: 4px 0; }
+
+.sindatos {
+  border: 1px dashed var(--color-base-500);
+  border-radius: 8px;
+  padding: 16px;
+  margin: 16px 0;
+  color: var(--color-base-300);
+}
+
+.banner-retirado {
+  border: 1px solid var(--color-borde);
+  border-left: 4px solid var(--color-calma);
+  border-radius: 6px;
+  background: var(--color-surface);
+  padding: 12px 16px;
+  margin: 12px 0;
+}
+
+.fase {
+  border: 1px solid var(--color-borde);
+  border-radius: 8px;
+  background: var(--color-surface);
+  padding: 12px 16px;
+  margin: 12px 0;
+}
+
+.barras { margin: 12px 0; }
+.barra { display: flex; align-items: center; gap: 12px; margin: 6px 0; }
+.barra-etiqueta { width: 110px; font-size: 14px; color: var(--color-base-300); }
+.barra-fondo { flex: 1; height: 12px; background: var(--color-surface-sunken); border-radius: 6px; overflow: hidden; }
+.barra-lleno { display: block; height: 100%; background: var(--color-serie-1); }
+
+code { font-family: var(--font-mono); font-size: 13px; }
+ul { line-height: 1.6; }

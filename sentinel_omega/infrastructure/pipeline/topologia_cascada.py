@@ -1,4 +1,5 @@
 """
+from sentinel_omega.infrastructure.api._redact import sin_credenciales
 Topologia en Cascada — ETL reusable para Sentinel Omega
 v1.0 — 13 ago 2026
 
@@ -10,7 +11,7 @@ relacion con geografia real; confirmado con el sismo M7.4 de Choco,
 Colombia, asignado erroneamente a Chiapas, Mexico, ~1700km de error).
 
 El primer fix (geometria_uvg.py v2.5.2) corrigio las coordenadas de los
-nodos, pero dejo un problema de fondo: tbl_historico_sismico_raw y
+nodos, pero dejo un problema de fondo: tbl_historico_sismico_raw (hoy mat_sismicidad_hora_nodo) y
 tbl_desgasificacion_raw solo guardan id_nodo YA RESUELTO, sin el lat/lon
 original del evento — asi que cada vez que la topologia cambiara, habria
 que volver a descargar TODO de la fuente (USGS / NASA MSVOLSO2L4) y
@@ -35,7 +36,7 @@ Este script resuelve eso de raiz, de una vez:
    este mismo script con --solo-recalcular basta.
 
 3. Reconstruye las tablas agregadas existentes
-   (tbl_historico_sismico_raw, tbl_desgasificacion_raw) desde las
+   (mat_sismicidad_hora_nodo, tbl_desgasificacion_raw) desde las
    tablas fuente, SIN cambiar su estructura — el resto del sistema
    (Fase 1/1b de entrenamiento) las sigue leyendo exactamente igual,
    no hay que tocar esa logica.
@@ -179,7 +180,7 @@ def fetch_sismos_usgs(year: int) -> pd.DataFrame:
         logger.info(f"  {year}: {len(df)} sismos M{MIN_MAGNITUD_USGS}+")
         return df[keep].copy()
     except Exception as e:
-        logger.error(f"  Fallo al descargar USGS {year}: {e}")
+        logger.error(f"  Fallo al descargar USGS {year}: {sin_credenciales(e)}")
         return pd.DataFrame()
 
 
@@ -210,7 +211,7 @@ def fetch_volcanes_nasa() -> pd.DataFrame:
         logger.info(f"  MSVOLSO2L4: {len(df)} eventos volcanicos ({latest})")
         return df[["volcano", "lat", "lon", "fecha", "type", "vei", "so2_kt"]]
     except Exception as e:
-        logger.error(f"Fallo al descargar catalogo volcanico: {e}")
+        logger.error(f"Fallo al descargar catalogo volcanico: {sin_credenciales(e)}")
         return pd.DataFrame()
 
 
@@ -316,7 +317,8 @@ def poblar_eventos_volcanicos_fuente(conn: sqlite3.Connection, dry_run: bool) ->
                 (evento_id, str(row["volcano"]), fecha_str, float(row["lat"]),
                  float(row["lon"]), str(row.get("type", "")),
                  float(row["vei"]) if pd.notna(row.get("vei")) else None,
-                 float(row.get("so2_kt", 0.0)), nodo["id"], version),
+                 float(row["so2_kt"]) if pd.notna(row.get("so2_kt")) else None,
+                 nodo["id"], version),
             )
         total += 1
     if not dry_run:
@@ -414,24 +416,18 @@ def recalcular_id_nodo_volcanico(conn: sqlite3.Connection, dry_run: bool) -> int
 # ── Paso 3: reconstruir tablas agregadas desde las fuente ───────────
 
 def reconstruir_tabla_sismica_agregada(conn: sqlite3.Connection, dry_run: bool) -> None:
-    logger.info("Reconstruyendo tbl_historico_sismico_raw desde tbl_eventos_sismicos_fuente")
+    logger.info("Reconstruyendo mat_sismicidad_hora_nodo desde tbl_eventos_sismicos_fuente")
     if dry_run:
         logger.info("[DRY-RUN] No se reconstruye la tabla real")
         return
-    conn.execute("DELETE FROM tbl_historico_sismico_raw")
-    conn.execute(
-        """INSERT INTO tbl_historico_sismico_raw
-           (timestamp_blk, id_nodo, sismo_count, sismo_max_mag)
-           SELECT strftime('%Y-%m-%d %H:00', time_utc) AS timestamp_blk,
-                  id_nodo,
-                  COUNT(*) AS sismo_count,
-                  MAX(mag) AS sismo_max_mag
-           FROM tbl_eventos_sismicos_fuente
-           GROUP BY timestamp_blk, id_nodo"""
+    from sentinel_omega.core.sismicidad import (
+        asegurar_columnas, asegurar_indices, reconstruir_todo,
     )
+    asegurar_columnas(conn)
+    asegurar_indices(conn)
+    n = reconstruir_todo(conn)
     conn.commit()
-    n = conn.execute("SELECT COUNT(*) FROM tbl_historico_sismico_raw").fetchone()[0]
-    logger.info(f"tbl_historico_sismico_raw reconstruida: {n} filas (hora x nodo)")
+    logger.info(f"mat_sismicidad_hora_nodo reconstruida: {n} filas (hora x nodo)")
 
 
 def reconstruir_tabla_volcanica_agregada(conn: sqlite3.Connection, dry_run: bool) -> None:
@@ -503,7 +499,19 @@ def relanzar_entrenamiento(db_path: str, dry_run: bool) -> None:
     if dry_run:
         logger.info("[DRY-RUN] No se relanza el entrenamiento real")
         return
+    from sentinel_omega.core.memoria_aprendida import vaciar
     from sentinel_omega.infrastructure.pipeline.entrenamiento import entrenar
+    # La purga de arriba solo quita lo que depende del nodo. Los pesos y los
+    # patrones generales también son de la corrida anterior (caso A2,
+    # 2026-12-14): se respaldan en tabla y se vacía todo antes de entrenar.
+    sufijo = f"pre_entreno_{_ts_run}"
+    conn = sqlite3.connect(db_path, timeout=60)
+    try:
+        for tabla in ("TBL_PESOS_BOTS", "tbl_cimatica_patrones"):
+            respaldar_y_purgar_tabla(conn, tabla, sufijo, "", dry_run)
+        vaciar(conn)
+    finally:
+        conn.close()
     logger.info("=== Relanzando entrenamiento completo ===")
     resultado = entrenar(db_path)
     logger.info(f"Entrenamiento completo: {resultado}")

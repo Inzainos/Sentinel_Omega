@@ -29,13 +29,13 @@ class _Runner:
 def base(tmp_path):
     conn = sqlite3.connect(tmp_path / "sismos.db")
     conn.execute(
-        "CREATE TABLE tbl_historico_sismico_raw (timestamp_blk TEXT, "
+        "CREATE TABLE mat_sismicidad_hora_nodo (timestamp_blk TEXT, "
         "id_nodo INTEGER, sismo_count INTEGER, sismo_max_mag REAL)"
     )
     # Nodo 61 enjambrado, nodo 19 tranquilo. Dentro de las 72 h el 61 aporta
     # menos, para que las dos ventanas NO puedan salir iguales.
     conn.executemany(
-        "INSERT INTO tbl_historico_sismico_raw VALUES "
+        "INSERT INTO mat_sismicidad_hora_nodo VALUES "
         "(datetime('now', ?), ?, ?, ?)",
         [("-10 hours", 61, 7, 4.1), ("-200 hours", 61, 92, 6.5),
          ("-10 hours", 19, 2, 3.0), ("-200 hours", 19, 9, 3.8)],

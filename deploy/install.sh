@@ -59,7 +59,12 @@ if [ ! -f deploy/.env ]; then
     echo ""
 fi
 
-# Units de usuario que corren en vivo (instaladas en $USER_UNIT_DIR)
+# Units de usuario que instala este script (BOOTSTRAP INICIAL — F-B-11).
+# NO es el inventario vivo completo (65 units: 44 service + 21 timer a
+# 2026-11-26): son las 5 units núcleo que levanta una instalación nueva;
+# el resto (MNT, timers, experto, Concilio...) se instala por sus propios
+# medios y vive en ~/.config/systemd/user/. No ampliar esta lista a mano:
+# se desincronizaría otra vez; si hace falta, generarla desde el vivo.
 USER_UNITS=(
     sentinel-omega.service
     sentinel-omega-watchdog.service
@@ -110,6 +115,7 @@ ARRANQUE=(
     sentinel-omega-rutinas.timer
     sentinel-omega-mantenimiento.timer
     sentinel-omega-onnx-retrain.timer
+    sentinel-omega-aprendizaje.timer
 )
 
 # --- Guardia: las units de sistema deben seguir enmascaradas ---------------
@@ -259,6 +265,16 @@ else
         && echo "   enable sentinel-omega-onnx-retrain.timer (sin arrancar)" \
         || echo "!! fallo enable sentinel-omega-onnx-retrain.timer"
 fi
+
+# --- Aprendizaje semanal en sombra: hijos + Padre (GO del Capitán 2026-12-16) ---
+for u in sentinel-omega-aprendizaje.service sentinel-omega-aprendizaje.timer; do
+    install_user_unit "$u"
+done
+systemctl --user daemon-reload
+if [ "$DO_START" -eq 1 ]; then APRENDE=(enable --now); else APRENDE=(enable); fi
+systemctl --user "${APRENDE[@]}" sentinel-omega-aprendizaje.timer \
+    && echo "   ${APRENDE[*]} sentinel-omega-aprendizaje.timer (domingos 05:00)" \
+    || echo "!! fallo ${APRENDE[*]} sentinel-omega-aprendizaje.timer"
 
 # --- Guardia: las units de SISTEMA ya migradas deben desaparecer ------------
 # Cada una que siga viva en /etc duplica trabajo con su gemela de usuario. No

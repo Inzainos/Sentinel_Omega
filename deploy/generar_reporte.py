@@ -13,6 +13,7 @@ llano y barras visuales donde ayuda.
 import json
 import sqlite3
 import sys
+import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,6 +34,9 @@ from sentinel_omega.core.precursor.baseline import (
 # cuatro sitios de este archivo, así que recalibrarlos no habría llegado al
 # texto: la misma familia de fallo que todo lo de hoy.
 from sentinel_omega.core.precursor.risk_calculator import RISK_THRESHOLDS as _UMB
+# F1-2 P2 (2026-11-25): la conexion de lote vive en schema; generar_reporte
+# es el otro escritor del lock de las 00:26 (ver Fase 3, seccion 1.2).
+from sentinel_omega.infrastructure.database.schema import conexion_de_lote
 
 try:
     from sentinel_omega.core.juez.juez import (
@@ -85,6 +89,69 @@ NOMBRES_LLANOS = {
 }
 
 
+def _seccion_cobertura_schumann(conn, ahora) -> list:
+    """Cobertura Schumann (D4 H3, 2026-11-12): días con dato vs NULL, último
+    día con dato, fuente del corte. Fail-soft: si la tabla no existe, lo dice
+    en vez de romper el reporte. NULL es ausencia, no cero (D4)."""
+    from datetime import timedelta as _td
+    hoy = (ahora - _td(hours=6)).strftime("%Y-%m-%d")
+    try:
+        tot, con_dato, sin_dato = conn.execute(
+            "SELECT COUNT(*), "
+            "SUM(CASE WHEN actividad IS NOT NULL THEN 1 ELSE 0 END), "
+            "SUM(CASE WHEN actividad IS NULL THEN 1 ELSE 0 END) "
+            "FROM view_schumann_diario"
+        ).fetchone()
+        ult = conn.execute(
+            "SELECT fecha, actividad, fuente FROM view_schumann_diario "
+            "WHERE actividad IS NOT NULL ORDER BY fecha DESC LIMIT 1"
+        ).fetchone()
+        ult_corte = conn.execute(
+            "SELECT fecha, actividad, fuente FROM view_schumann_diario "
+            "ORDER BY fecha DESC LIMIT 1"
+        ).fetchone()
+        n_hz, n_prec = conn.execute(
+            "SELECT SUM(CASE WHEN schumann_hz IS NOT NULL THEN 1 ELSE 0 END), "
+            "COUNT(*) FROM TBL_PRECURSORES_COSMICOS"
+        ).fetchone()
+    except Exception:
+        return ["## 📻 Cobertura Schumann", "",
+                "Sin datos de cobertura (tabla `view_schumann_diario` no "
+                "disponible en esta DB).", ""]
+    tot = tot or 0
+    con_dato = con_dato or 0
+    sin_dato = sin_dato or 0
+    out = ["## 📻 Cobertura Schumann — días con dato vs NULL (D4)", ""]
+    out.append(
+        f"Corte diario (`view_schumann_diario`): **{tot} días** registrados, "
+        f"**{con_dato} con dato** / **{sin_dato} NULL**.")
+    if ult:
+        try:
+            dias_sin = (datetime.strptime(hoy, "%Y-%m-%d").date()
+                        - datetime.strptime(ult[0], "%Y-%m-%d").date()).days
+        except Exception:
+            dias_sin = None
+        estado = ("🟢 LIVE — el corte es de hoy" if ult[0] == hoy else
+                  f"sin dato desde hace {dias_sin} días" if dias_sin is not None else
+                  "sin dato reciente")
+        out.append(
+            f"Último día con dato: **{ult[0]}** ({ult[1]:.2f} %, fuente "
+            f"`{ult[2] or '—'}`) — {estado}.")
+    else:
+        out.append("Último día con dato: — (ningún día con dato registrado).")
+    if ult_corte:
+        act = f"{ult_corte[1]:.2f} %" if ult_corte[1] is not None else "NULL"
+        out.append(
+            f"Último corte registrado: **{ult_corte[0]}** (fuente "
+            f"`{ult_corte[2] or '—'}`, actividad {act}).")
+    out.append(
+        f"`schumann_hz` en `TBL_PRECURSORES_COSMICOS`: **{n_hz or 0} no-nulos "
+        f"de {n_prec or 0}** — la regla Schumann sigue deshabilitada "
+        f"(ítem 19) mientras no haya Hz calibrada.")
+    out.append("")
+    return out
+
+
 def _barra(pct: float, ancho: int = 10) -> str:
     """Barra visual ▓▓▓░░ para porcentajes en Markdown."""
     if pct is None:
@@ -94,7 +161,9 @@ def _barra(pct: float, ancho: int = 10) -> str:
 
 
 def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
-    conn = sqlite3.connect(db_path)
+    # F1-2 P2: conexion_de_lote (busy_timeout 120 s + WAL + synchronous=NORMAL)
+    # en vez de sqlite3.connect pelado (timeout 5 s, sin PRAGMA).
+    conn = conexion_de_lote(db_path)
     ahora = datetime.now(timezone.utc)
     lineas = [
         "# 🌍 Sentinel Omega — Estado del Sistema",
@@ -121,35 +190,36 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     ).fetchone()
     if ciclo:
         ts = datetime.fromtimestamp(ciclo[0], tz=timezone.utc)
-        emoji = {"LOW": "🟢", "MODERATE": "🟡", "HIGH": "🟠", "CRITICAL": "🔴"}.get(
-            ciclo[4], "⚪"
-        )
-        # Escala visual del fantasma: CRITICAL arranca en 30
-        fant_pct = min(1.0, ciclo[3] / 60.0)
+        # Escala visual del fantasma 0–100 (D1 2026-11-12): CRITICAL
+        # del motor arranca en 77.7; el viejo /60 con CRITICAL en 30
+        # era V32 y saturaba la barra antes de tiempo.
+        fant_pct = min(1.0, ciclo[3] / 100.0)
         lineas += [
             "## 📡 Último ciclo — lo que el sistema midió hace un momento",
             "",
             "> El **Fantasma** es el termómetro principal: combina en un solo "
             "número la agitación del campo magnético, el viento solar y la "
-            f"resonancia de la Tierra. Verde 🟢 <{_UMB['MODERATE']:.0f} = calma · "
-            f"Amarillo 🟡 {_UMB['MODERATE']:.0f}-{_UMB['HIGH']:.0f} · "
-            f"Naranja 🟠 {_UMB['HIGH']:.0f}-{_UMB['CRITICAL']:.0f} · "
-            f"Rojo 🔴 ≥{_UMB['CRITICAL']:.0f} = condiciones muy cargadas. "
+            f"resonancia de la Tierra. Bajo <{_UMB['MODERATE']:.0f} · "
+            f"medio {_UMB['MODERATE']:.0f}-{_UMB['HIGH']:.0f} · "
+            f"alto {_UMB['HIGH']:.0f}-{_UMB['CRITICAL']:.0f} · "
+            f"muy alto ≥{_UMB['CRITICAL']:.0f}. No trae color propio: el color "
+            "del sistema lo da el semáforo, que de amarillo para arriba exige "
+            "al menos un muro activo. "
             "Umbrales recalibrados el 25-sep sobre 280.942 lecturas (percentiles "
             "50/90/98): los de antes dejaban el 69,8 % en amarillo y el verde "
             "era inalcanzable. "
-            "El **Muro de los 5** son cinco frentes de vigilancia "
-            "(tierra, atmósfera, océano, sol, mercados); si 3 o más se activan "
+            "El **Muro de los 4** son cuatro frentes de vigilancia "
+            "(tierra, atmósfera, océano, sol); si 3 o más se activan "
             "a la vez, distintos dominios físicos están alterados al mismo "
             "tiempo — eso casi nunca es coincidencia.",
             "",
             f"| Métrica | Valor | Lectura |",
             f"|---|---|---|",
-            f"| Fantasma | {emoji} **{ciclo[3]:.1f}** `{_barra(fant_pct)}` | "
+            f"| Fantasma | **{ciclo[3]:.1f}** `{_barra(fant_pct)}` | "
             f"{ {'LOW': 'calma', 'MODERATE': 'actividad moderada', 'HIGH': 'actividad alta', 'CRITICAL': 'condiciones muy cargadas'}.get(ciclo[4], ciclo[4]) } |",
-            f"| Consenso de los 6 bots | {ciclo[1].upper()} ({ciclo[2]:.0%}) | "
+            f"| Consenso de los 8 bots | {ciclo[1].upper()} ({ciclo[2]:.0%}) | "
             f"{'los bots coinciden en que hay señal' if ciclo[1].upper() == 'ALERT' else 'sin acuerdo suficiente para alertar' if ciclo[1].upper() in ('WATCH', 'NORMAL') else 'evaluando'} |",
-            f"| Muro de los 5 frentes | {ciclo[7]}/5 activos | "
+            f"| Muro de los 4 frentes | {ciclo[7]}/4 activos | "
             f"{'🚨 **BREACH** — varios dominios alterados a la vez' if ciclo[8] else 'estable — sin convergencia crítica'} |",
             f"| Precursores detectados | {ciclo[5]} | {ciclo[6] or '—'} |",
             f"| Hora de la medición | {ts.strftime('%Y-%m-%d %H:%M')} UTC | |",
@@ -170,7 +240,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
         # el desglose se muestra para que nadie lea el número a ciegas.
         try:
             fila_bz = conn.execute(
-                "SELECT bz_promedio, viento_solar_avg FROM tbl_clima_espacial_raw "
+                "SELECT bz_promedio, viento_solar_avg FROM view_clima_espacial "
                 "ORDER BY timestamp_blk DESC LIMIT 1"
             ).fetchone()
         except sqlite3.OperationalError:
@@ -234,16 +304,12 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     if ciclo:
         f_, m_, b_ = ciclo[3] or 0, ciclo[7] or 0, bool(ciclo[8])
         s_ = mejor_sim or 0
-        if b_ and f_ >= _UMB["CRITICAL"]:
-            nivel_sem = "🔴 ROJO"
-        elif b_ or (f_ >= _UMB["HIGH"] and s_ >= 0.85):
-            nivel_sem = "🟠 NARANJA"
-        elif f_ >= 5 or s_ >= 0.80:
-            nivel_sem = "🟡 AMARILLO"
-        elif f_ > 0 or m_ > 0:
-            nivel_sem = "🔵 AZUL"
-        else:
-            nivel_sem = "🟢 VERDE"
+        from sentinel_omega.core.precursor.semaforo import color_sistema, reglas_txt
+        _emoji_sem = {"ROJO": "🔴", "NARANJA": "🟠", "AMARILLO": "🟡",
+                      "AZUL": "🔵", "VERDE": "🟢"}
+        _reglas = reglas_txt()
+        _color = color_sistema(f_, m_, b_, s_)
+        nivel_sem = f"{_emoji_sem[_color]} {_color}"
         lineas += [
             "## 🚦 Semáforo — reglas fijas del nivel de riesgo",
             "",
@@ -252,22 +318,15 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
             "puede inferir el nivel sin interpretación subjetiva. La fila "
             "marcada ➡ es la que dispara hoy.",
             "",
-            "| Nivel | Regla (se evalúa de abajo hacia arriba) | Acción interna |",
+            "| Nivel | Regla (gana la más alta que se cumpla) | Acción interna |",
             "|---|---|---|",
         ]
         filas_sem = [
-            ("🔴 ROJO", f"Muro ≥3/5 (breach) **y** Fantasma ≥{_UMB['CRITICAL']:.0f}",
-             "Escalamiento interno"),
-            ("🟠 NARANJA",
-             f"Muro ≥3/5 (breach) **o** (Fantasma ≥{_UMB['HIGH']:.0f} y firma ≥85%)",
-             "Revisión manual inmediata"),
-            ("🟡 AMARILLO",
-             f"Fantasma {_UMB['MODERATE']:.0f}–{_UMB['HIGH']:.0f} **o** firma ≥80%",
-             "Vigilancia reforzada"),
-            ("🔵 AZUL", f"Fantasma <{_UMB['MODERATE']:.0f} con detecciones o muros 1–2",
-             "Seguimiento ampliado"),
-            ("🟢 VERDE", f"Fantasma <{_UMB['MODERATE']:.0f}, muro 0/5, sin firmas ≥80%",
-             "Monitoreo base"),
+            ("🔴 ROJO", _reglas["ROJO"], "Escalamiento interno"),
+            ("🟠 NARANJA", _reglas["NARANJA"], "Revisión manual inmediata"),
+            ("🟡 AMARILLO", _reglas["AMARILLO"], "Vigilancia reforzada"),
+            ("🔵 AZUL", _reglas["AZUL"], "Seguimiento ampliado"),
+            ("🟢 VERDE", _reglas["VERDE"], "Monitoreo base"),
         ]
         for nombre, regla, accion in filas_sem:
             marca = "➡ " if nombre == nivel_sem else ""
@@ -275,10 +334,68 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
         lineas += [
             "",
             f"**Nivel del corte: {nivel_sem}** — con Fantasma {f_:.1f}, "
-            f"muro {m_}/5{' (breach)' if b_ else ''} y firma máxima "
+            f"muro {m_}/4{' (breach)' if b_ else ''} y firma máxima "
             f"{f'{s_:.0%}' if mejor_sim else '—'}.",
             "",
         ]
+
+    # ── 🧱 Muro de los 4 frentes — detalle por pared ──
+    # Cada pared se enciende si al menos una de sus señales está activa.
+    # FANTASMA (en pared SOLAR) necesita ≥28.6 (HIGH del motor, D1
+    # 2026-11-12) para encenderse; el ≥15 anterior era el HIGH de V32.
+    try:
+        muro_walls = {
+            "GEOFÍSICO": {
+                "señales": ["SEISMIC_CLUSTER", "VOLCANICO"],
+                "activo": False,
+                "detalle": [],
+            },
+            "ATMOSFÉRICO": {
+                "señales": ["BLUE_JET", "SPRITE_ROJO", "NIEBLA_TULE"],
+                "activo": False,
+                "detalle": [],
+            },
+            "OCEÁNICO": {
+                "señales": ["TSUNAMI", "HURACAN"],
+                "activo": False,
+                "detalle": [],
+            },
+            "SOLAR/GEOMAGNÉTICO": {
+                "señales": ["TORMENTA_SOLAR", "PERTURBACION_GEOMAGNETICA", "SCHUMANN", "SILENT_TRIGGER", "GRB", "FANTASMA"],
+                "activo": False,
+                "detalle": [],
+            },
+        }
+
+                # Check muro status from latest TBL_MURO_EVENTOS
+        muro_row = conn.execute(
+            "SELECT wall_geofisico, wall_atmosferico, wall_oceanico, wall_solar "
+            "FROM v_out_muro_ultimo"
+        ).fetchone()
+
+        if muro_row:
+            muro_walls_list = ["GEOFÍSICO", "ATMOSFÉRICO", "OCEÁNICO", "SOLAR/GEOMAGNÉTICO"]
+            for i, wall_name in enumerate(muro_walls_list):
+                if muro_row[i]:
+                    muro_walls[wall_name]["activo"] = True
+                    muro_walls[wall_name]["detalle"].append(f"BD: {muro_row[i]}")
+
+        lineas += ["## 🧱 Muro de los 4 frentes — detalle", ""]
+
+        for wall_name, info in muro_walls.items():
+            estado = "✅ ACTIVO" if info["activo"] else "⬜ INACTIVO"
+            lineas.append(f"### {wall_name} {estado}")
+            if info["detalle"]:
+                for d in info["detalle"]:
+                    lineas.append(f"- `{d}`")
+            else:
+                lineas.append("- Sin señales activas (calma actual)")
+            lineas.append("")
+
+        lineas += ["", "---", ""]
+
+    except sqlite3.OperationalError:
+        pass
 
     # ── 📈 Operación reciente: hoy vs cómo solía estar ──
     # No solo la foto: la posición contra las últimas semanas del propio
@@ -351,7 +468,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
                 f"{max(fmax30):.1f} | {_pctl(f_act, f30)} |"
                 if fmax30 else
                 f"| Fantasma | {f_act:.1f} | {_prom(f7)} | — | — | — |",
-                f"| Muro de los 5 | {ciclo[7]} | {_prom(m7)} | {_prom(m30)} | "
+                f"| Muro de los 4 | {ciclo[7]} | {_prom(m7)} | {_prom(m30)} | "
                 f"{max(m30) if m30 else '—'} | {_pctl(ciclo[7], m30)} |",
                 f"| Silent Trigger | {'activo' if st_act else 'inactivo'} | "
                 f"{_prom([x*100 for x in st7], 0)}% ciclos | "
@@ -510,16 +627,17 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
                 f"Ese es el blanco objetivo para reportes nuevos. La vara vieja "
                 f"(M4.5 en 72 h, 50 nodos, radio de 5°) es cierta casi siempre "
                 f"y no mide habilidad. El umbral del muro no se toca: el breach "
-                f"sigue en ≥3 de 5.*",
+                f"sigue en ≥3 de 4.*",
                 "",
             ]
     except sqlite3.OperationalError:
         pass
 
-    # ── Detecciones recientes ──
+    # ── Detecciones recientes (últimas 6h) ──
     dets = conn.execute(
-        "SELECT tipo, display_name, confidence, station FROM TBL_DETECCIONES "
-        "ORDER BY id DESC LIMIT 8"
+        "SELECT tipo, display_name, confidence, station, timestamp FROM TBL_DETECCIONES "
+        "WHERE timestamp >= ? ORDER BY id DESC LIMIT 8",
+        (time.time() - 6 * 3600,)
     ).fetchall()
     if dets:
         lineas += [
@@ -545,7 +663,8 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     try:
         goes_row = conn.execute(
             "SELECT MAX(flux_max), MAX(timestamp_blk) FROM tbl_xray_vivo "
-            "WHERE timestamp_blk >= datetime('now', '-24 hours')"
+            "WHERE banda='0.1-0.8nm' "
+            "AND timestamp_blk >= datetime('now', '-24 hours')"
         ).fetchone()
         if goes_row and goes_row[0] is not None:
             flux_max = float(goes_row[0])
@@ -657,7 +776,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
                 if fid is not None:
                     try:
                         r = conn.execute(
-                            "SELECT lag_promedio_h, lag_n FROM TBL_FIRMAS "
+                            "SELECT lag_promedio_h, lag_n FROM view_firmas "
                             "WHERE id = ?",
                             (fid,),
                         ).fetchone()
@@ -670,7 +789,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
                 if lag_dias is None:
                     try:
                         r = conn.execute(
-                            "SELECT lag_promedio_h FROM tbl_lag_anticipacion "
+                            "SELECT lag_promedio_h FROM view_lag_anticipacion "
                             "WHERE event_class = ?",
                             (m.get("event_class"),),
                         ).fetchone()
@@ -712,11 +831,12 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
         try:
             dini = _dtn.strptime(ml[1], "%Y-%m-%d").date()
             dfin = _dtn.strptime(ml[2], "%Y-%m-%d").date()
-            hoy = _dtn.utcnow().date()
+            hoy = _dtn.now(timezone.utc).date()  # P2 2026-11-10: utcnow() deprecado
             rini = max(0, (dini - hoy).days)
             rfin = max(0, (dfin - hoy).days)
             t0 = _dtn.strptime(ml[3], "%Y-%m-%d %H:%M")
-            transc = max(0, (_dtn.utcnow() - t0).days)
+            # P2 2026-11-10: utcnow() deprecado; t0 es naive -> se compara naive-equivalente
+            transc = max(0, (_dtn.now(timezone.utc).replace(tzinfo=None) - t0).days)
             clases_ml = ", ".join(_json.loads(ml[0] or "[]"))
             lineas += [
                 "## 🕐 Ventana temporal activa (muro de lags)",
@@ -736,7 +856,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     try:
         lags = conn.execute(
             "SELECT event_class, lag_promedio_h, lag_max_h, lag_min_h, "
-            "n_eventos FROM tbl_lag_anticipacion ORDER BY event_class"
+            "n_eventos FROM view_lag_anticipacion ORDER BY event_class"
         ).fetchall()
         if lags:
             # El nulo primero: sin él estas horas pueden ser la duración del
@@ -839,12 +959,12 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
 
     # ── Memoria y disciplina ──
     firmas = conn.execute(
-        "SELECT bot_name, COUNT(*), SUM(recurrencia) FROM TBL_FIRMAS "
+        "SELECT bot_name, COUNT(*), SUM(recurrencia) FROM view_firmas "
         "GROUP BY bot_name ORDER BY bot_name"
     ).fetchall()
     pesos = {
         r[0]: r[1]
-        for r in conn.execute("SELECT bot_name, peso FROM TBL_PESOS_BOTS").fetchall()
+        for r in conn.execute("SELECT bot_name, peso FROM view_pesos_bots").fetchall()
     }
     if firmas:
         lineas += [
@@ -904,7 +1024,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
         hist = {
             r[0]: (r[1], r[2])
             for r in conn.execute(
-                "SELECT bot_name, aciertos, fallos FROM TBL_PESOS_BOTS"
+                "SELECT bot_name, aciertos, fallos FROM view_pesos_bots"
             ).fetchall()
         }
         # Viva (operación): SOLO filas fase='viva' — vara canónica viva_real
@@ -977,7 +1097,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
         pesos_tbl = {
             r[0]: r[1]
             for r in conn.execute(
-                "SELECT bot_name, peso FROM TBL_PESOS_BOTS"
+                "SELECT bot_name, peso FROM view_pesos_bots"
             ).fetchall()
         }
         # ── El MARCADOR no es el VOTO, y «Credibilidad» era el marcador ──────
@@ -1016,7 +1136,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
                     " SUM(CASE WHEN estado='consolidada' THEN 1 ELSE 0 END), "
                     " SUM(CASE WHEN estado='consolidada' AND "
                     "          COALESCE(exigible,1)=1 THEN 1 ELSE 0 END) "
-                    "FROM TBL_FIRMAS GROUP BY bot_name"
+                    "FROM view_firmas GROUP BY bot_name"
                 ).fetchall():
                     exig_tbl[str(r[0]).lower()] = (int(r[1] or 0), int(r[2] or 0))
         except sqlite3.OperationalError:
@@ -1077,7 +1197,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
         if _hay_g:
             _campos += ", falsa_alarma, ganancia, castigos"
         sesgo = conn.execute(
-            f"SELECT {_campos} FROM tbl_sesgo_aprendizaje "
+            f"SELECT {_campos} FROM view_sesgo_aprendizaje "
             f"ORDER BY {'ganancia' if _hay_g else 'sesgo'} DESC"
         ).fetchall()
         if sesgo and _hay_g:
@@ -1232,7 +1352,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     try:
         top_firmas = conn.execute(
             "SELECT firma_id, bot_name, event_class, id_nodo, recurrencia, "
-            "estado, lag_promedio_h FROM TBL_FIRMAS "
+            "estado, lag_promedio_h FROM view_firmas "
             "WHERE estado IN ('consolidada','recurrente') "
             "ORDER BY recurrencia DESC LIMIT 10"
         ).fetchall()
@@ -1281,7 +1401,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     try:
         event_classes_all = [
             r[0] for r in conn.execute(
-                "SELECT DISTINCT event_class FROM TBL_FIRMAS ORDER BY event_class"
+                "SELECT DISTINCT event_class FROM view_firmas ORDER BY event_class"
             ).fetchall()
         ]
         if event_classes_all:
@@ -1308,7 +1428,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
             for ec in event_classes_all:
                 firmas_ec = conn.execute(
                     "SELECT bot_name, id_nodo, recurrencia, estado, lag_promedio_h "
-                    "FROM TBL_FIRMAS WHERE event_class = ? "
+                    "FROM view_firmas WHERE event_class = ? "
                     "ORDER BY recurrencia DESC LIMIT 5",
                     (ec,),
                 ).fetchall()
@@ -1477,7 +1597,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
             pass
 
         pesos_now = dict(conn.execute(
-            "SELECT bot_name, peso FROM TBL_PESOS_BOTS").fetchall())
+            "SELECT bot_name, peso FROM view_pesos_bots").fetchall())
         juez_now = dict(conn.execute(
             "SELECT resultado, COUNT(*) FROM viva_real "
             "GROUP BY resultado").fetchall())
@@ -1690,6 +1810,9 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
         pass
 
     total_ciclos = conn.execute("SELECT COUNT(*) FROM TBL_CICLOS").fetchone()[0]
+
+    # ── Cobertura Schumann (D4 H3) ──
+    lineas += _seccion_cobertura_schumann(conn, ahora)
 
     # ── Sección de aciertos ──
     try:

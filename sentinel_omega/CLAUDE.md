@@ -3,6 +3,20 @@
 **Plataforma de Detección de Anomalías Multi-Dominio** (pivote estratégico, 2026-10-11).
 Author: Elan Zainos Corona (Fractal Core Research)
 
+> **Estado 2026-12-13 (leer antes de auditar):** paquetes Delta 1–6 cerrados
+> en cadena el 2026-12-09 (H11 desplegado después, el 2026-12-14 —README—; H12 NO-GO / GO
+> CONDICIONAL; compuerta H10 negando, AUC 0.4630, ONNX de Delta apagado —
+> su REGLA sigue votando: WATCH en 71 de 71 rondas vivas a 30 días, medido
+> 2026-12-22); ingesta
+> sísmica recuperada el 2026-12-10 (timer de mantenimiento 00:45 diario);
+> fix H-FETCH D1–D6 desplegado el 2026-12-11 10:13 CST (dato faltante = NULL;
+> hallazgo grave D-FIX-AUD-1 corregido: el artefacto de migración original
+> recreaba la tabla con 3 columnas, la viva tiene 8 — no usar el artefacto
+> anterior); vigilancia de 24 h firmada cumplida el 2026-12-13 (0 filas con
+> la firma); reinicios del servicio por diseño (guarda CYCLE TIMEOUT 420 s).
+> Detalle completo: `CHANGELOG.md` de la raíz, entrada 2026-12-13, y
+> `AGENTS.md` de la raíz, sección "Estado medido 2026-12-13".
+
 ## ⛔ REGLA #0 — nunca asumas, siempre revisa
 
 No des nada por hecho ni por "conectado" sin verificarlo contra el código y,
@@ -19,9 +33,9 @@ Esta regla manda sobre todo lo demás.
 | Dominio | Qué detecta | Señal | Estado |
 |---|---|---|---|
 | **Espacio** | Tormentas geomagnéticas, grietas de escudo, viento solar | Kp, Bz, GOES | 8.439 tormentas en 30 años · scanner vivo |
-| **Tierra** | Enjambres sísmicos, actividad volcánica | USGS, SO2 | 191.592 eventos · 979 firmas de erupciones |
+| **Tierra** | Enjambres sísmicos, actividad volcánica | USGS, SO2 | 503.227 eventos (`tbl_eventos_sismicos_fuente`) · 1.011 firmas de erupciones (medido 2026-12-22) |
 | **Atmósfera** | Presión anómala, química, niebla | OWM (4 estaciones + 6 volcanes, campos NULL honestos + pronóstico 5d/3h observacional) | Vivo cada ciclo |
-| **Financiero** | Estrés de mercado (contexto, no predicción) | VIX, FGI, BTC, atención pública (Trends→Wikipedia) | Vivo, techo WATCH |
+| **Financiero** | Estrés de mercado (contexto, no predicción) | VIX, FGI, BTC, atención pública (solo Google Trends en el rasgo, `fact_atencion_trends`; Wikipedia en `fact_atencion_wiki`, NO entra a `trends_mean`; las une por día `view_atencion_diaria`) | Vivo, techo WATCH |
 
 **Lo que NO hace** (medido, no especulado):
 - NO predice sismos M4.5+ vía Schumann (cerrado en negativo en dos estaciones)
@@ -46,18 +60,19 @@ Orchestrator → GeodynamicLayerRunner → 8 Agents (SNT×5 + Omega + Loki) → 
 ├── Beta-2 (The Analyst — réplica histórica + gas/presión OWM con NULLs
 │           honestos + forecast 5d/3h observacional, sin regla aún) — 14yr training
 │
-├── Delta  (Fin stress — WATCH si combined>0.6; NUNCA ALERT; atención pública
-│           trends_mean: Trends→Wikipedia fallback con `fuente` marcada) — 10yr training
+├── Delta  (Fin stress — WATCH moderado si combined>0.35, fuerte si combined≥0.6; NUNCA ALERT; atención pública
+│           trends_mean: solo fuente='trends'; las filas 'wiki' se guardan pero no
+│           entran al rasgo, escalas no comparables — medido 2026-12-22) — 10yr training
 │
 ├── Loki  (Resonancia de rotación solar: tormenta Kp≥5 hace 26–29 d,
 │           ganancia 3,4× medida; el Gauss-Jordan→φ murió por ~1e-112)
 ├── Omega  (Memoria/correlación: ritmo cósmico — luna, Schumann, envolvente
-│           solar, acoplamiento Schumann↔mercado) — 30yr, NO es agente en vivo
+│           solar, acoplamiento Schumann↔mercado) — 30yr, ejecuta en cada ciclo
 │
 └── Padre  (Hierarchical cross-family validator)
         ├── TITAN V32 Fantasma Risk Index
         ├── Precursor Scanner (15 types)
-        └── Muro de los 5 Eventos
+        └── Muro de los 4 Frentes
 ```
 
 **Hierarchy**: #2 agents → report to #1 → Padre cross-validates across families.
@@ -74,13 +89,33 @@ WPC de Tomsk).
 - `space_weather`: Alfa-1, Alfa-2
 - `schumann_cymatics`: Beta-1, Beta-2
 - `financial_sentiment`: Delta
-- ` Correlation Alpha's Telemetry, Schumann Resonance, Delta and Beta's Patterns':Omega
+- `cosmic_correlation`: Omega
+- `unified_field`: Loki
+
+En el cómputo, 3 familias SNT (`space_weather`, `schumann_cymatics`, `financial_sentiment`); omega y loki son 2 familias de referencia (`cosmic_correlation`, `unified_field`), fuera del conteo familiar pero con efecto en techo y confianza (B-13, MEDIDO: pop omega/loki antes de `_cross_family_check`, `padre/agent.py:248-252`; `active_families` máx 3).
 
 **Consensus requires**: >= 2 families active + >= 2 alerts + corroboration
 de la familia schumann_cymatics > 0.3 (beta1 O beta2 activos; renombrada el
 2026-10-10 — la vieja «correlación Schumann» exigía beta1 específicamente
 sin leer un dato de Schumann, y con su ruta viva al 0,02 % el sistema dio
 0 ALERTs en 4.566 ciclos)
+
+## H06 — saturación de las opciones A/B/C (2026-11-26, estudio M4 PASA)
+
+**Pregunta (Elán, 2026-11-26 13:55):** medir A, B y C y encontrar cuál se
+satura; la opción sale de la medición. **Veredicto: NINGUNA discrimina
+ciclos hoy** — A satura por nivel (SAT-A1 = 100%, 6,028/6,028, media |Δ| =
+0.4051); B es un interruptor de régimen (anomalía ~0.008 viejo → ~0.96
+nuevo; τ* no identificable); C-i = 0 por construcción; C-ii dispara al
+revés (100% en el régimen actual, ~1.4–1.7% en 23 días). El composite y el
+miedo de Delta se mueven al revés (Spearman −0.7200); el composite alto ⟺
+NEUTRAL, no WATCH (AUC 0.406 invertida). **El separador real es el segundo
+WATCH:** con Delta en WATCH, consenso WATCH ⟺ exactamente 1 otro WATCH de
+otro bot (372/372); segundo votante: beta2 (389/391, 99.5%). **Dirección
+(Elán, 2026-11-28): la opción NO se elige — sale de la medición; el widget
+A/B/C quedó anulado.** La sutura NO se construye todavía (el patrón cambió
+con el código nuevo). Estudio completo: `docs/ESTUDIO_SATURA_H06_2026-11-26.md`
+(280 l. / md5 `dfbd0561…`); entrada en el CHANGELOG 2026-11-30.
 
 ## Key formulas
 
@@ -90,7 +125,11 @@ sin leer un dato de Schumann, y con su ruta viva al 0,02 % el sistema dio
   «sin dato» — antes un default benigno (1013 hPa / Kp 0) persistía calma
   falsa en `TBL_PRECURSORES_COSMICOS` (regla 7/8). El valor del índice no
   cambia; la honestidad sí.
-- **Risk levels**: LOW (<5), MODERATE (5-15), HIGH (15-30), CRITICAL (>=30)
+- **Risk levels** (escala del motor, `risk_calculator.RISK_THRESHOLDS`, percentiles 50/90/98
+  del propio Fantasma): LOW (<11.5), MODERATE (11.5-28.6), HIGH (28.6-77.7), CRITICAL (>=77.7).
+  Este archivo, el texto de Principal y el FAQ del tablero (`ask_faq.py`) decían la escala
+  V32 (5/15/30) cuando el motor ya clasificaba con esta; corregido el 2026-12-22. El texto
+  de Telegram usa aparte cortes de legibilidad 6/3 (`consenso_vigilante._nivel_from_fantasma`).
 - **Asymmetric loss**: Miss penalty = 10x, False alarm = 1x
 - **Beta-1 (honesto)**: FFT PLANO del Kp (`kp_spectral_features`) — su única
   ruta de decisión viva (0,02 % de las ventanas históricas, medido el
@@ -101,18 +140,41 @@ sin leer un dato de Schumann, y con su ruta viva al 0,02 % el sistema dio
   "filtro armónico"/coherencia era numerología y se eliminó.
 - **Molchan**: ganancia = hit_rate ÷ tasa base (modelo nulo alertar-siempre,
   `core/precursor/baseline.py`). Ganancia ≤ 1 = sin habilidad real.
-- **Pisos**: el sistema MIDE desde M3.3 (piso real del backcast); ALERTA solo
-  desde M4.5 (solo el Padre avisa). `MIN_MAGNITUD_FIRMA=4.5`.
+- **Sismos chicos (2026-12-16)**: la base tiene M2.5+ completo desde 2013 y
+  M4.5+ desde 1994. Siempre por separado: `sismo_count` = M≥4.5,
+  `chicos_count` = 2.5-4.5, y beta1 los ve en 20 rasgos de ritmo
+  (`core/sismicidad.rasgos_por_tamano`). Antes de 2014 los `chicos_*` van
+  ausentes: no hubo calma, no hubo catálogo. Todo lector de sismos filtra con
+  `sismicidad.filtro_validos` (repetidos entre redes, avisos `pt`/`at`, voladuras).
+- **Pisos** (tres cortes, fijados por `tests/test_cortes_firma.py`): el sistema
+  MIDE desde M2.5 (M4.5 antes de 2013; `MIN_MAGNITUD_OBSERVAR`); la FIRMA
+  exigible es desde M5.5 (`MIN_MAGNITUD_FIRMA`, Molchan gain > 1); los AVISOS
+  por clase sísmica (cimática y señal viva, `entrenamiento.dispara_alerta`)
+  salen desde **M6** (`MIN_MAGNITUD_ALERTA = 6.0`). Este archivo decía «alerta
+  desde M5.5» y el código siempre ha usado M6 (desde el 2026-10-05; corregido
+  en la auditoría del 2026-12-22). Solo el Padre avisa.
 - **Vara de asertividad**: SOLO la vista `viva_real` (fase='viva', append-only);
   verdad POR FILA — ventana propia de 72h + nodos de la propia predicción.
 
 
-## Dashboard (React Vite + FastAPI 8787)
+## Dashboard (principal: Dash en 8128; también React Vite 5173 + FastAPI 8787)
 
-- Dev: Vite 6.4.3, proxy `/api`→8787. Build: 76 módulos → `dist/`.
+> El tablero principal es el **Dash** (`infrastructure/dashboard/dash/`, puerto
+> 8128, con login). La SPA React y el Streamlit (8510) siguen vivos; la lista
+> de «Dashboard tabs» de más abajo es la del Streamlit viejo. Medido contra
+> los servicios el 2026-12-22.
+
+- Dev: Vite 6.4.6 (antes 5.4.21, vulnerable; decía «6.4.3» sin serlo — corregido el
+  2026-12-22), proxy `/api`→8787. Build: 1,092 módulos → `dist/`. El muro de Principal
+  sale de `/api/muro` vía `lib/muro.ts`, no de `/api/ciclos` (no traen los frentes).
+- **La SPA muestra la vara canónica** (`vara_*` de `/api/bots`, 2026-12-22), no
+  `asertividad_viva_individual/_global` (contadores de TBL_PESOS_BOTS sin falsas alarmas).
+  Compilar: `npm ci --legacy-peer-deps && npm run build`. `spa_server.py` (5173, solo
+  127.0.0.1 por la Decisión 10) sirve `dist/` y reenvía `/api/*` a 127.0.0.1:8787: la SPA
+  pide `/api` relativo y hasta el 2026-12-22 recibía el `index.html` (no mostraba datos).
 - API: `infrastructure/dashboard/api.py` + 13 compat aliases sin `/api`
   (`/health`, `/kpis`, `/telemetry/*`, `/consenso/*`, `/analysis/*`, `/agents/*`,
-  `/system/*`). CORS para 5173/5174/4173.
+  `/system/*`). CORS para **8128** (Dash principal), 5173/5174/4173 (React legacy).
 - **`/api/estado-vivo`** (2026-10-20): sirve el JSON unificado del launcher
   (`estado/miniapp_estado.json`, ≤5 min) — señales vivas con countdown,
   auditoría con ganancia, serie, cimática, sismos; `edad_s` explícito.
@@ -190,10 +252,17 @@ debe hacer esa contradicción imposible de ignorar.
 - **`/api/modelos` + panel «Compuerta de habilidad» en MODELOS.** Los ocho ONNX
   con su AUC y su ganancia sobre el modelo nulo POR NODO. Tres estados, y
   `medido: false` se pinta distinto de aprobado y de negado (regla de diseño 3).
-  Estado real tras el primer reentrenamiento con compuerta: **aprueban ninguno,
-  niega los siete**; el caso de `beta1` es el que hay que entender --- AUC
-  0,800 negado porque la tasa base del nodo sola da 0,899, así que el modelo
-  dice QUÉ nodo y no CUÁNDO.
+  Estado real tras el primer reentrenamiento con compuerta (8-oct-2026):
+  **aprueban ninguno, niega los siete**; el caso de `beta1` es el que hay
+  que entender --- AUC 0,800 negado porque la tasa base del nodo sola da
+  0,899, así que el modelo dice QUÉ nodo y no CUÁNDO.
+  **Las cifras son de la corrida del 8-oct** (repo CHANGELOG `2026-10-08`,
+  «El modelo nulo, en todas las capas»): el reentrenamiento del 7-nov midió
+  otras (beta1 AUC 0,758 / nulo 0,867 — repo CHANGELOG `2026-11-07`, tabla
+  de re-entrenamiento) y el del 22-nov otras (beta1 AUC 0,758 / nulo 0,869
+  — `models_meta.json`, `retrained_at 2026-11-22T09:06:03Z`). Son corridas
+  distintas, no un error: cada reentrenamiento mide sobre ventanas nuevas
+  y el nulo por nodo se mueve con los datos.
 - **El nulo del lag en PADRE+JUEZ y PREDICCIONES.** Cuatro KPI (anticipan /
   solo persisten / sin nulo medido / medidas sin lag) puestos ANTES de la tabla
   de horas, porque deciden si esas horas significan algo.
@@ -208,16 +277,22 @@ debe hacer esa contradicción imposible de ignorar.
 ## Running tests
 
 ```bash
-# From the workspace root (/home/deamon/workspaces), with THE venv the service
-# uses --- `sentinel_omega/.venv` is an orphan without eodag/pytrends and adds
-# 4 failures of its own (measured 2026-10-08):
-.venv/bin/python -m pytest sentinel_omega/tests/ -q      # 1.309 tests, 2 red on purpose
+# From the repo root (/home/deamon/Sentinel_Omega), with THE venv the service
+# uses (`/home/deamon/Sentinel_Omega/.venv`; el `.venv` huérfano sin
+# eodag/pytrends quedó borrado el 2026-11-06):
+cd /home/deamon/Sentinel_Omega && .venv/bin/python -m pytest sentinel_omega/tests/ -q
+# CONTEO REAL 2026-12-22 (noche): 2,238 pruebas; en copia congelada solo fallan las 2
+# de alfa2 en test_pipeline.py (piden la base real). Historia del conteo:
+# reemplazado 2026-11-13 por el resultado medido de la suite
+# completa (ver `estado/BITACORA_2026-11-13.md`): antes decía "1.309 tests, 2
+# red on purpose" desde el 2026-10-08 sin verificación; el archivo de alfa1 hoy
+# da 1 passed / 3 skipped, no 2 rojos.
 
 # Single test file:
 python -m pytest sentinel_omega/tests/test_precursor.py -v
 ```
 
-**Important**: Always run from `/home/user/workspaces/`, not from inside `sentinel_omega/`.
+**Important**: Always run from `/home/deamon/Sentinel_Omega`, not from inside `sentinel_omega/`.
 
 ## Launcher / Shutdown / Reboot
 
@@ -237,6 +312,11 @@ python sentinel_omega/launcher.py --backcast
 # Entrenamiento completo (sesgo PRE → Fase 1 + 1b → Fase 2 → lags →
 # correlaciones → cimática histórica → sesgo POST)
 python sentinel_omega/launcher.py --entrenar
+
+# Preentrenamiento (definición del Capitán, 2026-12-07): Fase 1
+# reconocimiento sin castigo. El segundo es el entrenamiento
+# (Fase 2, disciplina con castigo, en adelante). Antes de esta
+# definición el término no existía en el vocabulario del repo (H-CL-02).
 
 # Disciplina de trasfondo (menores M3.3-4.49) y barrido diario
 python sentinel_omega/launcher.py --disciplina
@@ -266,7 +346,7 @@ Log file: `data/sentinel_omega.log`
 
 ## Rebuild Completo
 
-Ejecuta reconstrucción de punta a punta: limpia memoria aprendida, migra DB v6, entrena Fase 1+1b+Fase 2, disciplina, VACUUM y genera reportes.
+Ejecuta reconstrucción de punta a punta: limpia memoria aprendida, aplica `init_database` (migración forward-only + índices + vistas), entrena Fase 1+1b+Fase 2, disciplina, VACUUM y genera reportes.
 
 ```bash
 # Background run (recomendado)
@@ -279,9 +359,12 @@ tail -f estado/rebuild.log
 El script:
 1. Para launcher (graceful SIGTERM)
 2. Vacía: TBL_FIRMAS, pesos, correlaciones, orden, sesgo, lags, cimática (conserva backcast + Juez viva)
-3. Migración DB v6 + índices + vistas
+3. `init_database`: migración forward-only + índices + vistas
 4. ANALYZE + PRAGMA optimize
 5. Entrenamiento: Fase 1 (sísmico) + Fase 1b (volcánico+solar+financiero) + Fase 2 (disciplina) + lags + correlaciones
+   Después: bandas por lugar, y los hijos y el Padre (ONNX en sombra) aprenden de sus
+   errores, de los 30 años y de las rondas vivas (`deploy/aprendizaje_semanal.sh`;
+   el timer `sentinel-omega-aprendizaje` lo repite cada domingo a las 05:00)
 6. Disciplina de trasfondo + barrido diario (todos los cruces)
 7. VACUUM + ANALYZE final
 8. Reportes: generar_reporte.py + reporte_ejecutivo.py
@@ -308,7 +391,7 @@ sentinel_omega/
 │   ├── precursor/
 │   │   ├── risk_calculator.py   # TITAN V32 fantasma formula
 │   │   ├── scanner.py           # 15-type precursor scanner
-│   │   ├── muro_cinco_eventos.py # 5-wall cross-correlation engine
+│   │   ├── muro_cinco_eventos.py # 4-front cross-correlation engine (antes 5-wall; el 5.º muro se retiró el 2026-11-12)
 │   │   ├── precursor_types.py   # Type registry + detection functions
 │   │   └── assertivity.py       # V46 prediction tracking
 │   ├── firmas/                  # Signature engine: per-bot pattern memory
@@ -317,14 +400,17 @@ sentinel_omega/
 │   │   └── juez.py              # ACIERTO/FALLO/FALSO_POSITIVO, recidivism severity
 │   └── snt_engine/              # SNT math framework (satellization, friction, ASI, N-Body)
 ├── layers/
-│   └── geodynamic/              # All 6 agents: alfa1, alfa2, beta1, beta2, delta,Omega, padre
+│   └── geodynamic/              # 7 emitters + Padre arbiter: alfa1, alfa2, beta1, beta2, delta, omega, loki
 ├── infrastructure/
 │   ├── api/                     # NOAA, USGS, Schumann, ESA, OWM, Crypto, Bolsa, Telegram
 │   ├── pipeline/                # GeodynamicPipeline + runners + backcast + entrenamiento + mantenimiento + reportes
 │   ├── database/                # SQLite schema, repository, 125-node seed
-│   └── dashboard/               # Streamlit + Plotly dashboard (9 tabs)
+│   └── dashboard/               # Dash principal (8128) + API FastAPI (8787) + SPA React (5173) + Streamlit viejo (8510)
 ├── data/                        # SQLite databases
-└── tests/                       # 1.309 tests (medido 2026-10-08; 2 fallan)
+└── tests/                       # ~105 archivos de test (conteo real de la
+                                 # suite completa medido el 2026-11-13 — ver
+                                 # bitácora de ese día; las cifras viejas
+                                 # "1.309 / 2 rojos" eran de 2026-10-08)
 ```
 
 ### Pipeline scripts (operational map)
@@ -334,7 +420,10 @@ sentinel_omega/
     modelo recibe en vivo**. Regla que gobierna este archivo: cada rasgo se
     calcula de la MISMA fuente y con la MISMA ventana que lo calcula la firma
     (`signature_engine.extraer_features_ventana`), o el modelo responde a una
-    magnitud que no es la que aprendió. Tres casos ya medidos y arreglados:
+    magnitud que no es la que aprendió. Desde el 2026-12-16 la LLAMA, en
+    el nodo con más sismos grandes; `_rasgos_del_feed` (lo que sigue) es solo
+    el respaldo, con aviso, y `bz_reciente` existe solo para la regla de
+    tormenta de omega. Tres casos ya medidos y arreglados:
     los conteos sísmicos (globales y topados a 500 → del nodo, 336 h/72 h),
     `proton_max` (nunca llegaba) y el Kp. El del Kp es el ejemplo a recordar:
     `planetary_k_index_1m.json` es de **1 minuto** y trae ~6 h, así que
@@ -365,7 +454,10 @@ sentinel_omega/
 
     Copia SOLO esas cinco claves, no `sig.data` entero, para que el
     `detalles_json` no crezca con lo que cada agente meta en su `data`. Las
-    filas anteriores al 2026-09-27 no las tienen.
+    filas anteriores al 2026-09-27 no las tienen. **Solo se escriben cuando un
+    modelo opina**: con los ONNX negados por la compuerta, 0 de las filas
+    vivas de los últimos 7 días las traen (medido 2026-12-22) y la regla
+    decide sola.
 - One-time / batch:
   - `infrastructure/pipeline/backcast.py` — carga histórica one-time.
   - `infrastructure/pipeline/entrenamiento.py` + `entrenar_paralelo.py` — aprendizaje por fases.
@@ -385,8 +477,10 @@ sentinel_omega/
     `calcular_lags_anticipacion` aprende **cuánto avisa cada firma, en horas**:
     reprueba sus eventos con la ventana desplazada atrás y se queda con el
     desplazamiento más temprano en que aún emparejaba. Escribe
-    `TBL_FIRMAS.lag_promedio_h`/`lag_n` (por firma) y `tbl_lag_anticipacion`
-    (por clase). Los nueve bots de entonces —la historia de jupiter
+    `TBL_FIRMAS.lag_promedio_h`/`lag_n` (por firma) y, desde el 2026-12-22,
+    cada sondeo en `calc_lag_sondeo` bajo su `calc_lag_corrida`; el agregado
+    por clase lo calcula `view_lag_anticipacion` y el por bot
+    `view_lag_anticipacion_bot` (antes, `tbl_lag_anticipacion`). Los nueve bots de entonces —la historia de jupiter
     (retirado 2026-10-18) se conserva en TBL_FIRMAS— y resolución de 1 h
     desde el 2026-09-27.
     **Tres cosas que cambiaron el 2026-10-08 y hay que saber antes de tocarlo**
@@ -455,9 +549,11 @@ sentinel_omega/
 
 ```
 TELEGRAM_BOT_TOKEN    — Canal ÚNICO de alertas. Bot @SismoBio_Bot (verificado
-                        contra getMe el 2026-09-27), COMPARTIDO con
-                        ~/consensus-expert-agent: rotarlo desde aquí rompe el
-                        otro proyecto. @IngZainos_bot es el del watchdog, otro.
+                        contra getMe el 2026-09-27), COMPARTIDO con el
+                        experto (`sentinel_experto`, :8003 — mismo valor,
+                        verificado sin imprimirlo el 2026-12-22): rotarlo
+                        exige actualizar los dos. @IngZainos_bot es el del
+                        watchdog y del Concilio, otro.
 TELEGRAM_CHAT_ID      — Chat destino
 OPENWEATHERMAP_KEY    — Atmospheric data
 BITSO_API_KEY         — Bitso exchange
@@ -466,7 +562,12 @@ COINGECKO_API_KEY     — Market data
 ALPHA_VANTAGE_KEY     — Stock market data
 ```
 
-## Rutinas 24/7 (Roy Vigilante — GitHub Actions, hora MX = UTC-6)
+## Rutinas 24/7 (timer local `sentinel-omega-rutinas`, cada 15 min, hora MX)
+
+> El workflow `roy-vigilante.yml` de GitHub Actions está DESHABILITADO desde
+> el 2026-11-12 (D6). Los ritmos de abajo los corre `deploy/rutinas_locales.sh`
+> desde el timer local. El mensual se recupera si se pierde el día 1
+> (2026-12-22).
 
 - **Cada 2 h** — ciclo del Padre: status, registro de predicción viva
   (con SUS nodos) y snapshot cimático.
@@ -491,6 +592,10 @@ Telegram; los JSON de la cadena viven en `estado/plantillas/`:
   tendencias del fantasma, señales que entran/salen/persisten.
 - **P12H** (múltiplo de 12): comparativo de medio día. **P24H** (medianoche):
   comparativo del día.
+
+Desde el 2026-12-15 las cuatro se GUARDAN, pero a Telegram va un solo corte
+(el más largo que toca, nunca la P2H), con texto y gráfica de
+`infrastructure/messaging/mensajes.py`, y sustituye al reporte de esa hora.
 
 Y en CADA ciclo el launcher escribe `estado/miniapp_estado.json`
 (≤5 min de frescura): TODO lo que sirve la MiniApp del Concilio
@@ -538,21 +643,25 @@ Operational tables in `data/SENTINEL_OMEGA_PRO.db`:
 
 Learning/audit tables:
 - `TBL_FIRMAS` — per-bot signature memory. Estado: nueva → observada → recurrente → consolidada (by recurrence). Only consolidadas are enforceable knowledge.
-- `TBL_JUEZ_AUDITORIA` — Juez discipline ledger: ACIERTO / FALLO / FALSO_POSITIVO, asymmetric severity (miss of known firma = 20 base, miss = 10, false alarm = 1), recidivism-scaled. Columna `fase` ESTRICTA; fase viva append-only.
+- `TBL_JUEZ_AUDITORIA` — Juez discipline ledger: ACIERTO / FALLO / FALSO_POSITIVO, asymmetric severity (miss of known firma = 20 base, miss = 10, false alarm = 1), recidivism-scaled. Columna `fase` ESTRICTA; fase viva append-only, y desde el 2026-12-22 lo impone la base: `juez_guardas` pone dos triggers (no se borra una fila viva; una fila viva resuelta no se vuelve a resolver). Siguen permitidos resolver una PENDIENTE, sumar `$.ciclos`, `en_vivo` y pasar viva → `pre_*`.
 - `viva_real` (vista) — vara canónica de asertividad: solo fase='viva'.
 - `TBL_PESOS_BOTS` — pesos de credibilidad [0.3, 1.5]; Padre paga doble.
+
+> **Evolución de los pesos (25-sep → 13-nov → 26-nov-2026, valores almacenados en `TBL_PESOS_BOTS`):** 25-sep — 9 bots, 8 en exactamente 1,0 y solo alfa1 en 0,525 (BITACORA_2026-09-25). 13-nov — 8 bots (júpiter retirado 18-oct), 5 en el suelo exacto 0,300 (alfa2, beta2, delta, omega, padre), alfa1 y loki en 0,306 (= 0,3 × 1,02, un refuerzo) y solo beta1 arriba (0,717). 26-nov — méritos por episodio Σ 8,5655 (alfa1 1,3552; alfa2 1,1621; loki 1,0552; omega 1,0345; beta1 1,0241; delta 1,0172; padre 0,9966; beta2 0,9207) con los almacenados todavía en 0,3/0,306 (el paseo). No hay contradicción: el techo 1,000 era el default pre-mérito y el suelo 0,300 es el piso del clamp (`PESO_MIN = 0.3`, `pesos.py`); entre ambos el mérito maduró — conteo por episodio desde el 25-sep (las «544 falsas alarmas» de alfa1 eran 8 episodios) y coste por episodio opción B (GO Elán 2026-11-26 00:28) — y el fix H09 (2026-11-26) hizo que el voto use el mérito, no el paseo almacenado.
 - `tbl_firmas_menores` — disciplina de trasfondo (M3.3-4.49, temporal 90d).
 - `tbl_correlaciones_padre` / `tbl_correlaciones_omega` — conteo patrón→evento (+1).
 - `tbl_orden_precursores` / `tbl_orden_veredictos` — ¿el orden importa o es indiferente?
 - `tbl_sesgo_aprendizaje` — realidad (causal) vs fantasía (in-sample) por bot.
 - `tbl_cimatica_patrones` — snapshot de telemetría por ciclo: nuevo=telemetría completa, repetido=frecuencia+1; retro-etiquetado por eventos reales, poda del ruido a 30 días.
-- `tbl_correo_salida` — outbox de alertas/reportes por email (fail-soft).
+- `tbl_correo_salida` — VESTIGIO: el correo se borró el 2026-09-15 y ningún código la lee ni la escribe (ver «Cimática»).
 - `tbl_salud_sistema` / `tbl_resumen_diario` — bitácora por corte y barrido diario.
 
 Backcast tables (1H resolution, 1994-2025):
 - `tbl_clima_espacial_raw` — NASA OMNI2 (Bz, solar wind, Kp, proton flux)
-- `tbl_astronomia_cinematica` — LOD, lunar phase, lunar distance, syzygy
-- `tbl_historico_sismico_raw` — USGS seismic mapped to UVG-125 nodes
+- `tbl_astronomia_cinematica` — LOD, lunar phase, lunar distance, syzygy (ya no recibe
+  filas desde el 2026-12-22: ver «Astronomía, normalizada» abajo)
+- `tbl_historico_sismico_raw` — USGS seismic mapped to UVG-125 nodes (ya no recibe filas
+  desde el 2026-12-22: ver «Sismicidad por hora y nodo, materializada» abajo)
 - `tbl_psique_financiera` — BTC price, volatility (2014+)
 - `tbl_enjambre_telemetria` — Schumann resonance per node
 - `tbl_nodo_estado_dinamico` — Node charge/tension (capped at 1.0)
@@ -560,23 +669,131 @@ Backcast tables (1H resolution, 1994-2025):
 Live-feed tables (escritas por el ciclo, leídas por digesto/reports/dashboard):
 - `tbl_xray_vivo` — GOES X-ray por hora (flux_max/avg/banda) desde 2026-09-17;
   alimenta a alfa2 (xray_*) vía `_persist_xray_trends`
-- `tbl_trends_vivo` — atención solar diaria. **Columna `fuente`** (2026-10-19):
-  `'trends'` (escala 0–100 de Google) o `'wiki'` (pageviews crudos de
-  Wikipedia, fallback cuando Trends da 400) — las escalas NO son comparables
+- `fact_atencion_trends` / `fact_atencion_wiki` — atención solar diaria, UNA
+  TABLA POR API (id + una fila por día; 2026-12-22, decisión del Capitán).
+  Se piden las dos en cada ciclo de caché (6 h). `view_atencion_diaria` las une
+  por fecha (`fecha, trends, wiki`). Solo Trends (0–100) entra a
+  `trends_mean`; Wikipedia (vistas crudas) no es comparable. Módulo:
+  `infrastructure/database/atencion.py`.
+- `tbl_trends_vivo` — la tabla anterior (fecha PRIMARY KEY + `fuente`): la
+  fila de Wikipedia tapaba la de Trends del mismo día y desde el 2026-11-13
+  Trends no entraba. Ya no recibe filas; su historia (143 trends + 37 wiki)
+  se copia a las tablas nuevas al crearlas. No se borra (forward-only).
 - `tbl_cobertura_satelital` — cobertura/térmico por zona de la rotación alfa2
 - `tbl_schumann_vivo` — actividad Schumann viva (hz retirado: NULL)
+- **Corte diario de Schumann, normalizado (3NF, 2026-12-22)** — sustituye a
+  `tbl_schumann_diario` (fecha PK + `fuente`, que mezclaba Tomsk, ResonanceOne
+  e intentos fallidos; no se borra, ya no recibe filas). Módulo
+  `infrastructure/database/schumann_diario.py`:
+  `fact_schumann_tomsk` (fecha, via corte_diario|archivo, actividad),
+  `fact_schumann_resonanceone` (con calidad/confianza/sesgo/escala POR
+  medición), hijas `_archivo` (procedencia) y `_cuarentena` (anotación),
+  `fact_schumann_intentos` (días sin dato: NO son medición),
+  `dim_schumann_tomsk_metodo` (calidad/confianza/sesgo del corte, desde
+  2026-11-14; antes quedan NULL) y la vista `view_schumann_diario` con la
+  forma de siempre y `atraso_segundos` calculado. El 7.83 nominal de
+  ResonanceOne no se copió.
+- **Psique financiera, normalizada (3NF, 2026-12-22)** — sustituye a
+  `tbl_psique_financiera` (seis datos de cinco fuentes por fila, histórico
+  diario y vivo horario juntos; no se borra, ya no recibe filas). Módulo
+  `infrastructure/database/finanzas.py`: `fact_fin_btc_{diario,vivo}`,
+  `fact_fin_btc_coingecko`, `fact_fin_vix_{diario,vivo}`,
+  `fact_fin_fear_greed_{diario,vivo}`, `fact_fin_dominancia_vivo`,
+  `fact_fin_tasas_{diario,vivo}` (^TNX y ^IRX CRUDOS; el 10A−3M lo calcula la
+  vista), `fact_fin_t10y2y_diario` (FRED 10A−2A: otra medida, otra columna,
+  `spread_10y2y`), `calc_fin_btc_volatilidad` (la que no sale de lo
+  guardado: la viva y el primer día), `calc_fin_spread_10y3m` (diferenciales
+  vivos viejos sin tasas crudas) y `view_psique_financiera` con la forma y las
+  cadenas de fecha de siempre (la volatilidad diaria la calcula con LAG,
+  exacta en 4,124 de 4,125 días). Las 8 horas sin ningún dato (todas las
+  fuentes fallaron) no se copiaron: el fallo ya queda en `tbl_delta_fetch_log`.
+- **Clima espacial horario, normalizado (2026-12-22, opción A del Capitán)**
+  — `tbl_clima_espacial_raw` la escribían 7 escritores rellenándose huecos
+  con COALESCE y NUNCA guardó la fuente de cada valor (solo GFZ dejó 46 en
+  `tbl_clima_relleno_auditoria`): la procedencia por valor no se puede
+  reconstruir y no se inventa. Módulo `infrastructure/database/clima_espacial.py`:
+  `fact_clima_legado` (las 288,862 horas tal cual, `procedencia =
+  'mezcla_sin_rastro_por_valor'`), y lo vivo por API:
+  `fact_noaa_rtsw_mag_hora`, `fact_noaa_rtsw_viento_hora` (+ densidad),
+  `fact_gfz_kp_bloque` (UN valor por bloque de 3 h), `fact_goes_protones_hora`,
+  `fact_omni2_hora` (backcast/reparación) y `calc_clima_bz_derivada`.
+  `view_clima_espacial` conserva la forma; prioridad legado → vivo → OMNI2
+  (nunca se pisa lo medido, como el COALESCE de antes). La opción B —rehacer
+  la historia desde OMNI2 y GFZ— queda como fase aparte.
+- **Astronomía, normalizada (2026-12-22)** — `tbl_astronomia_cinematica` juntaba una
+  medición del IERS (LOD, un valor por día repetido 24 veces) con un cálculo de
+  efemérides. Módulo `infrastructure/database/astronomia.py`:
+  `fact_iers_lod_diario` (fecha → lod_ms), `calc_luna_hora` (fase 0-1, distancia,
+  sicigia ±1 día, `metodo`) y `view_astronomia_cinematica` con la forma de siempre
+  (LOD unido por fecha; día sin medición = NULL). El backcast ya no siembra filas
+  vacías: la Luna la calculan el extensor horario del launcher y
+  `scripts/db_backfill_astronomia.py`; el LOD, el mantenimiento y
+  `scripts/db_backfill_lod.py`.
+- **Sismicidad por hora y nodo, materializada (2026-12-22)** —
+  `mat_sismicidad_hora_nodo` sustituye a `tbl_historico_sismico_raw`, que era un
+  CÁLCULO con nombre de crudo (el conteo por hora y nodo del catálogo
+  `tbl_eventos_sismicos_fuente`). La escribe SOLO el ETL de `core/sismicidad.py`:
+  `refrescar_bloque` (por sismo) y `reconstruir_todo`; se llena sola desde el
+  catálogo la primera vez. Un bloque sin sismos se BORRA (antes quedaba en
+  ceros). El backcast da de alta los sismos en el catálogo y refresca el bloque
+  (antes sumaba a mano: contaba doble si se repetía el año y contaba
+  explosiones). Medido: idéntica a la vieja en los 412,375 bloques.
+- **Lag de anticipación, en vistas (2026-12-22)** — `calc_lag_corrida` +
+  `calc_lag_sondeo` (cada sondeo de evento y de calma) y las vistas
+  `view_lag_anticipacion` (por clase, forma de siempre) y
+  `view_lag_anticipacion_bot`. Sin corrida guardada, la vista por clase da la
+  tabla vieja tal cual y la por bot da promedio y n desde `TBL_FIRMAS` con los
+  extremos NULL (no se reconstruyen). Módulo `infrastructure/database/lags.py`.
+- **Tablas por modelo, vistas primero (2026-12-22, camino B)** — las 7 tablas que
+  guardan a todos los bots juntos se LEEN por vistas: `view_<tabla>` (todos) y
+  `view_<tabla>_<bot>` (`por_modelo.vista(nombre, bot)` valida el nombre). Los
+  escritores siguen en la tabla base hasta la separación física, bot por bot.
+  `TBL_JUEZ_AUDITORIA` se queda ENTERA (es del Juez; decisión del Capitán del 2026-12-22)
+  y tiene sus vistas por bot (`view_juez_auditoria_<bot>`); sus lectores siguen en la base.
+  **Una vista solo existe si es válida** (`vistas_seguras.crear_si_valida`): una
+  vista rota tumba cualquier `ALTER TABLE … RENAME/DROP COLUMN` de la base.
+- **Capa ETL de salidas (2026-12-22)** — `infrastructure/etl/`: un número publicado,
+  una definición, como vista `v_out_*` (SQL puro: el Dash corre sin el paquete).
+  `v_out_vara_viva` (+ `_7d`, `_30d`; asertividad, bot mudo y ganancia del MISMO
+  periodo), `v_out_sismos_vivos` / `_catalogo` (un solo filtro de vigentes),
+  `v_out_muro_ultimo` (4 frentes), `v_out_resumen_dia` («alertas» = ciclos con señal
+  ALERT; `alerts_dispatched` histórico es un total corrido, no se suma) y
+  `v_out_cimatica_ciclo` (el patrón GENERAL vigente). **Una superficie nueva lee de
+  aquí; no recalcula.** El esquema base vive comprimido en `schema_parts/*.b64`
+  (zlib+base64): para saber si algo lo crea `init_database`, decodifícalo, un
+  `grep` no lo ve.
+- **Esquema v12 (2026-12-22): la normalización migra SOLA.** El primer `init_database`
+  sobre una base en v11 corre `_asegurar_normalizadas` en UNA transacción y escribe la
+  versión al final (si falla, nada queda a medias y se reintenta). Al añadir una migración
+  nueva: va dentro de `_migrar_normalizadas`, sin commit ni executescript, y se sube
+  `SCHEMA_VERSION` con un parche en `schema.py`.
+- **Altas en las tablas normalizadas: `ON CONFLICT DO NOTHING`, nunca `INSERT OR
+  IGNORE`.** El segundo también se traga las violaciones de CHECK y NOT NULL y el dato
+  inválido desaparece sin aviso (medido el 2026-12-22 con la sicigia).
+- **Dimensiones de etiqueta (2026-12-22)** — `dim_bot` (familia, activo) y
+  `dim_clase_evento` (dominio, unidad, umbrales, prioridad, exigible), DERIVADAS
+  del código: los clasificadores viven en `core/clases_evento.py` (la única
+  definición; `entrenamiento` los reexpone). `view_etiquetas_sin_dim` lista cada
+  `bot_name`/`event_class` escrito que no está en su dimensión: vacía = sano.
+  Clase nueva = se agrega en el clasificador y en `lenguaje_claro`, nunca a mano
+  en la tabla. Módulo `infrastructure/database/etiquetas.py`.
+- `dim_fuentes_api` — dimensión de fuentes (escala, unidad, endpoint), del
+  diseño 3NF documentado (`docu/01_ARQUITECTURA_SISTEMA` v6.0: `dim_*` +
+  `fact_*` + `view_*`). Lo nuevo se nombra así; lo viejo `tbl_*` se migra por
+  fases (`_trabajo/investigaciones/INVENTARIO-TABLAS-2026-12-22/`).
 
 Triggers: `trg_nodo_saturacion` + `trg_procesar_saturacion` cap saturation at 1.0
 
-## Muro de los 5 Eventos
+## Muro de los 4 Frentes
 
-Five walls of cross-correlation. Breach when >= 3 walls active:
+Four fronts of cross-correlation (antes «Muro de los 5 Eventos»; el quinto frente, financiero/social, se retiró el 2026-11-12 y no vota). Breach when >= 3 fronts active (umbral absoluto 3, denominador 4):
 
 1. **GEOFISICO**: Seismic Cluster, Volcanico, Fantasma
 2. **ATMOSFERICO**: Blue Jet, Sprite Rojo, Niebla Tule
 3. **OCEANICO**: Tsunami, Huracan
 4. **SOLAR/GEOMAGNETICO**: Tormenta Solar, Perturbacion, Schumann, Silent Trigger, GRB
-5. **FINANCIERO/SOCIAL**: Correlacion Financiera
+
+Retirado el 2026-11-12: **FINANCIERO/SOCIAL** (Correlacion Financiera) — 0 activaciones en 13,135 evaluaciones del muro desde 2026-10-04 (`TBL_MURO_EVENTOS`, medido 2026-11-29); la columna `wall_financiero` se conserva en el esquema, pero el frente ya no cuenta para el breach.
 
 ## Orchestrator cycle order
 
@@ -584,7 +801,7 @@ Five walls of cross-correlation. Breach when >= 3 walls active:
 2. Precursor risk computed (TITAN V32 fantasma)
 3. Hurricane data fetched (non-blocking)
 4. Scanner evaluates 15 precursor types
-5. Muro evaluates 5-wall correlation
+5. Muro evaluates 4-front correlation
 6. All agents ingest + analyze → signals
 7. Padre evaluates consensus (hierarchical + Schumann correlation)
 8. Alerts dispatched via Telegram
@@ -592,7 +809,7 @@ Five walls of cross-correlation. Breach when >= 3 walls active:
 ## Dashboard tabs
 
 1. Precursor Risk — Fantasma gauge + waterfall + risk distribution
-2. Muro 5 Eventos — Wall status cards + radar + activation timeline
+2. Muro 4 Frentes — Wall status cards + radar + activation timeline
 3. Scanner — Detection table + type frequency + confidence stats
 4. Topologia — World map 125 nodes + saturation ranking
 5. Sismico — Seismic map + depth vs magnitude + region charts
@@ -603,8 +820,10 @@ Five walls of cross-correlation. Breach when >= 3 walls active:
 
 ## Branch
 
-Rama viva: **`local/recuperacion-datos-2026-09`** (verificado contra `git branch --show-current`
-el 2026-10-08; sin push). `claude/sentinel-omega-architecture-j3c2kn` fue la rama de
+Rama viva: **`local/drift-2026-11-12`** (verificado contra `git branch --show-current`
+el 2026-11-13). Remotos: `origin` = `Inzainos/workspaces` (histórico),
+`origin-sentinel` = `Inzainos/Sentinel_Omega` (repo dedicado — se empuja aquí).
+`claude/sentinel-omega-architecture-j3c2kn` fue la rama de
 los PR de Claude y este archivo la citaba como si siguiera siendo la de trabajo.
 Nunca push a `main`.
 
@@ -612,7 +831,7 @@ Nunca push a `main`.
 
 Canal Telegram ya no dispara cada ciclo. El Padre (`consenso_vigilante.py`):
 
-1. **Reporte horario siempre** (`TG_DIGEST_MINUTES=60`) — Fantasma+nivel, muro n/5, telemetría, top precursores, loop, botón Mini App (`TELEGRAM_WEBAPP_URL` HTTPS público a `/mini`). No se omite la hora en calma. No es un pile de "precursores revisar".
+1. **Reporte horario siempre** (`TG_DIGEST_MINUTES=60`) — Fantasma+nivel, muro n/4, telemetría, top precursores, loop, botón Mini App (`TELEGRAM_WEBAPP_URL` HTTPS público a `/mini`). No se omite la hora en calma. No es un pile de "precursores revisar".
    **La cadencia se cumple entre procesos** desde el 2026-10-07: la marca del
    último envío vive en `data/estado_digesto.json`, no en memoria. Hasta
    entonces el oneshot de rutinas (`enviar_correos.py`, cada 15 min) mandaba
@@ -630,4 +849,4 @@ Canal Telegram ya no dispara cada ciclo. El Padre (`consenso_vigilante.py`):
    sin reporte. Contrato: `tests/test_cadencia_digesto.py` y
    `tests/test_aislamiento_estado_vivo.py`.
 2. **Page inmediato solo si no hay registro** (`is_unprecedented`): patrón cimática NUEVO, firma `TBL_FIRMAS` nueva, tipo de muro no visto, `SYSTEM_DEAD`. Firmas recurrentes y watches de precursores van al digest. Rojo/naranja rutinario NO pagina.
-3. Correo (`tbl_correo_salida`) no cambia. `SENTINEL_DRY_RUN=1` no envía. Mini App exige HTTPS; este repo no crea túnel.
+3. No hay correo (vestigio, ver «Cimática»). `SENTINEL_DRY_RUN=1` no envía. Mini App exige HTTPS; este repo no crea túnel.

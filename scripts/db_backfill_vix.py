@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Backfill de tbl_psique_financiera.vix desde el histórico de Yahoo (^VIX).
+"""Backfill de fact_fin_vix_diario (antes tbl_psique_financiera.vix) desde el histórico de Yahoo (^VIX).
 
 Contexto (auditoría 2026-09-21): la columna estaba 100% NULL en sus 4.125
 filas. El pipeline obtiene el VIX en vivo (fetch_vix), pero nadie lo
@@ -49,8 +49,13 @@ def main() -> int:
     con.execute("PRAGMA busy_timeout=60000")
     cur = con.cursor()
 
-    dias = [r[0] for r in cur.execute(
-        "SELECT DISTINCT substr(timestamp_blk,1,10) FROM tbl_psique_financiera")]
+    # Normalizado (2026-12-22): el VIX diario va a SU tabla
+    # (fact_fin_vix_diario). Se cargan los mismos días de antes: los del
+    # histórico diario de BTC, para no estirar la serie hacia atrás.
+    from sentinel_omega.infrastructure.database import finanzas
+    finanzas.asegurar(con)
+    con.commit()
+    dias = [r[0] for r in cur.execute("SELECT fecha FROM fact_fin_btc_diario")]
     cruce = [(por_dia[d], d) for d in dias if d in por_dia]
     print(f"días en la tabla: {len(dias):,}  con cotización: {len(cruce):,} "
           f"({100*len(cruce)/max(1,len(dias)):.1f}%)")
@@ -62,15 +67,12 @@ def main() -> int:
         print("\n--dry-run: no se escribió nada")
         return 0
 
-    cur.executemany(
-        "UPDATE tbl_psique_financiera SET vix = ? "
-        "WHERE substr(timestamp_blk,1,10) = ?",
-        cruce,
-    )
+    for vix, dia in cruce:
+        finanzas.guardar_diario(con, "fact_fin_vix_diario", dia, cierre=vix)
     con.commit()
     n, nulos, mn, mx = cur.execute(
         "SELECT COUNT(vix), SUM(vix IS NULL), ROUND(MIN(vix),2), ROUND(MAX(vix),2) "
-        "FROM tbl_psique_financiera").fetchone()
+        "FROM view_psique_financiera WHERE length(timestamp_blk) = 16").fetchone()
     con.close()
     print(f"\nfilas con vix: {n:,}   sin cotización (NULL): {nulos:,}")
     print(f"rango vix: {mn} … {mx}")

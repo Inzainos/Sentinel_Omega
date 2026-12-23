@@ -23,20 +23,21 @@ def _seed(db_path, n_eventos=8):
         for h in range(336):
             ts = (ts_ev - timedelta(hours=336 - h)).strftime("%Y-%m-%d %H:%M")
             conn.execute(
-                "INSERT OR IGNORE INTO tbl_clima_espacial_raw "
+                "INSERT OR IGNORE INTO fact_clima_legado "
                 "(timestamp_blk, bz_promedio, bz_min, bz_derivada, "
                 " viento_solar_avg, viento_solar_max, kp_max, kp_promedio, "
                 " proton_flux_10mev) VALUES (?,?,?,?,?,?,?,?,?)",
                 (ts, -3.0 - ev * 0.1, -11.0, 0.4, 430.0, 600.0, 5.5, 3.0, 12.0))
             conn.execute(
-                "INSERT OR IGNORE INTO tbl_astronomia_cinematica "
-                "(timestamp_blk, fase_lunar_pct, es_sicigia) VALUES (?,?,?)",
-                (ts, 0.9, 1))
+                "INSERT OR IGNORE INTO calc_luna_hora (timestamp_blk, "
+                "fase_lunar_pct, distancia_lunar_km, es_sicigia, metodo) "
+                "VALUES (?,?,?,?,'pyephem_sicigia_1d')",
+                (ts, 0.9, 384000.0, 1))
         blk = ts_ev.strftime("%Y-%m-%d %H:%M")
         conn.execute(
-            "INSERT OR IGNORE INTO tbl_historico_sismico_raw "
-            "(timestamp_blk, id_nodo, sismo_count, sismo_max_mag) "
-            "VALUES (?, 45, 1, 6.4)", (blk,))
+            "INSERT OR IGNORE INTO mat_sismicidad_hora_nodo "
+            "(timestamp_blk, id_nodo, sismo_count, chicos_count, sismo_max_mag) "
+            "VALUES (?, 45, 1, 0, 6.4)", (blk,))
     conn.commit()
     conn.close()
 
@@ -153,7 +154,7 @@ def test_el_rebuild_puede_pedir_la_fase_1_en_paralelo():
 
     fuente = Path("deploy/rebuild_completo.py").read_text()
     assert "REBUILD_PARALELO" in fuente
-    assert "entrenar(DB, paralelo=paralelo)" in fuente
+    assert "entrenar(DB, paralelo=paralelo, continuar=continuar)" in fuente
     # y por defecto, serie: la opción segura no necesita que nadie se acuerde
     assert 'os.environ.get("REBUILD_PARALELO", "0") == "1"' in fuente
 

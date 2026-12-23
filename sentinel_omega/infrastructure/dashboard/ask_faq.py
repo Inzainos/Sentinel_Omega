@@ -9,29 +9,33 @@ GLOSSARY: List[Tuple[Tuple[str, ...], str]] = [
     (("fantasma", "indice fantasma", "indice de riesgo"),
      "Fantasma es el indice de riesgo cosmico que arma Sentinel a partir de datos reales "
      "(campo magnetico Bz, viento solar, resonancia Schumann, Kp, LOD). "
-     "NO es una prediccion de terremoto. Escala: LOW menor a 5 (calma), MODERATE 5-15 "
-     "(atencion), HIGH 15-30 (avisar), CRITICAL 30 o mas (protocolo). "
+     "NO es una prediccion de terremoto. Escala del motor (percentiles 50/90/98 del "
+     "propio Fantasma): LOW menor a 11.5 (calma), MODERATE 11.5-28.6 (atencion), "
+     "HIGH 28.6-77.7 (avisar), CRITICAL 77.7 o mas (protocolo). "
      "La cifra viva se lee de TBL_PRECURSORES_COSMICOS, nunca se inventa."),
-    (("muro", "muro 5", "cinco eventos", "breach"),
-     "El Muro de los 5 Eventos cruza cinco 'paredes' de senales: geofisico, atmosferico, "
-     "oceanico, solar y financiero. Se considera BREACH (rotura) cuando hay 3 o mas paredes "
-     "activas a la vez. Eso pide atencion humana; no es una alarma de compra ni de huida."),
+    (("muro", "muro 4", "cuatro frentes", "cinco eventos", "breach"),
+     "El Muro de los 4 frentes cruza cuatro 'paredes' de senales: geofisico, atmosferico, "
+     "oceanico y solar/geomagnetico. Se considera BREACH (rotura) cuando hay 3 o mas "
+     "frentes activos a la vez. El quinto frente (financiero) se retiro el 2026-11-12: "
+     "nunca se activo. Eso pide atencion humana; no es una alarma de compra ni de huida."),
     (("ciclo", "ciclos", "orquestador"),
      "Un ciclo es una pasada del orquestador: baja datos, calcula Fantasma, evalua el Muro "
      "y registra el resultado en TBL_CICLOS. Si el ultimo ciclo tiene mas de ~10 minutos, "
      "el tablero avisa que no hay lectura reciente."),
     (("sismo", "sismos", "m4.5", "4.5", "magnitud"),
-     "Sentinel MIDE desde magnitud 3.3 (piso del backcast) pero ALERTA solo desde M4.5. "
-     "Por eso el tablero lista sismos >= 4.5 del catalogo USGS (TBL_HISTORICO_SISMICO). "
-     "M4.5 no es un numero magico de prediccion: es el umbral operativo del Padre."),
+     "Sentinel MIDE desde magnitud 2.5 (M4.5 antes de 2013, cuando el catalogo no tenia "
+     "los chicos completos), la firma que se le exige es desde M5.5 y el Padre AVISA solo "
+     "desde M6. El tablero lista sismos >= 4.5 del catalogo USGS. Ninguno de esos cortes es "
+     "un numero magico de prediccion: son umbrales operativos."),
     (("nodo", "nodos", "topologia", "ghost", "fantasma nodo", "geobattery", "real"),
      "Hay 125 nodos de topologia (teoria UVG-125): 50 reales, 50 ghost (sombra) y 25 "
      "geobateria. Cada uno tiene lat/lon. Un nodo es un punto de observacion/carga, "
      "no una estacion sismica certificada. Tlaxcala es el nodo de observacion de Sentinel."),
     (("moderate", "moderado", "nivel de riesgo", "low", "high", "critical"),
-     "Los niveles salen del Fantasma: LOW <5 (todo en calma, no hay que llamar a nadie), "
-     "MODERATE 5-15 (el sistema esta inquieto, revisar Muro y sismos), HIGH 15-30 "
-     "(avisar a quien corresponda), CRITICAL >=30 (protocolo). No significa que 'va a temblar'."),
+     "Los niveles salen del Fantasma con la escala del motor: LOW menor a 11.5 (todo en "
+     "calma, no hay que llamar a nadie), MODERATE 11.5-28.6 (el sistema esta inquieto, "
+     "revisar Muro y sismos), HIGH 28.6-77.7 (avisar a quien corresponda), CRITICAL 77.7 o "
+     "mas (protocolo). No significa que 'va a temblar'."),
     (("cimatica", "cymatica", "patron"),
      "Cimatica es la memoria de formas de vibracion/estado que los bots ya vieron. "
      "Ambito 'general' = el sistema entero; ambito 'nodo' = un punto. Un patron que se "
@@ -49,9 +53,11 @@ GLOSSARY: List[Tuple[Tuple[str, ...], str]] = [
      "valida en cruz. El Padre es quien puede avisar. Cada bot tiene peso y asertividad "
      "viva (aciertos contra fallos del Juez, fase viva)."),
     (("juez", "asertividad", "acierto", "fallo", "viva"),
-     "El Juez (TBL_JUEZ_AUDITORIA) compara prediccion vs realidad. La vara canonica es la "
-     "vista viva_real (solo fase='viva'). Asertividad viva individual = aciertos/(aciertos+fallos) "
-     "por bot en TBL_PESOS_BOTS. La historica de entrenamiento esta en tbl_sesgo_aprendizaje."),
+     "El Juez (TBL_JUEZ_AUDITORIA) compara prediccion vs realidad. La vara canonica sale de "
+     "la vista viva_real (solo fase='viva'): asertividad = aciertos / ventanas juzgadas, "
+     "contando silencios y falsas alarmas (vista v_out_vara_viva). Nunca va sola: al lado "
+     "va la de un bot que nunca alarma y la ganancia (Molchan); sin ganancia sobre 1 no hay "
+     "habilidad. La historica de entrenamiento esta en tbl_sesgo_aprendizaje."),
     (("sesgo", "insample", "causal", "beta2"),
      "Sesgo = que tan bien se ve un bot DENTRO del entrenamiento (insample) vs FUERA "
      "(causal). Si insample es alto y causal cae, el bot 'se ve bien en el examen' pero "
@@ -62,7 +68,7 @@ GLOSSARY: List[Tuple[Tuple[str, ...], str]] = [
      "esas curvas. Omega guarda memoria de correlaciones (luna, Schumann, mercado)."),
     (("lag", "anticipacion"),
      "Los lags dicen, en horas, cuanto ANTES se vio un patron respecto de un evento "
-     "etiquetado. Salen de tbl_lag_anticipacion y tbl_factores_lag. Son estadistica "
+     "etiquetado. Salen de view_lag_anticipacion y tbl_factores_lag. Son estadistica "
      "historica, no un reloj de cuenta regresiva."),
     (("correlacion", "fuerza", "patron"),
      "tbl_correlaciones_padre y _omega cuentan cuantas veces un patron de senales "

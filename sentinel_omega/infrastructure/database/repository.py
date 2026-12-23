@@ -7,9 +7,11 @@ All timestamps are Unix epoch floats (time.time()).
 
 import json
 import logging
+import math
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -17,6 +19,53 @@ from typing import Any, Dict, List, Optional, Tuple
 from sentinel_omega.infrastructure.database.schema import get_connection
 
 logger = logging.getLogger(__name__)
+
+
+# ── Transacción por ciclo (Turno 2, 2026-11-10) ──────────────────────
+# Antes: cada método de escritura hacía su propio commit() (~13 por
+# ciclo, uno por insert + los LOCF). Ahora los métodos solo commitean
+# fuera de un bloque defer_commit(); dentro del bloque, UN solo commit
+# al final del ciclo. El estado es thread-local a nivel de MÓDULO (no
+# de instancia) porque el ciclo escribe con DOS instancias en DOS
+# hilos: el pipeline (worker "cycle-worker": LOCF + _persistir_operativa)
+# y el launcher (hilo principal: _log_cycle_summary). Cada hilo tiene
+# sus propias conexiones (threading.local), así que el ciclo hace
+# exactamente 1 commit por hilo (2 en total), no 1 literal: un solo
+# commit para los dos hilos exigiría compartir una conexión entre hilos
+# y rompería check_same_thread.
+_TX = threading.local()
+
+
+def _defer_depth() -> int:
+    return getattr(_TX, "depth", 0)
+
+
+def _registrar_conn(conn: sqlite3.Connection) -> None:
+    conns = getattr(_TX, "conns", None)
+    if conns is None:
+        conns = set()
+        _TX.conns = conns
+    conns.add(conn)
+
+
+def _finito_o_none(x: Any) -> Optional[float]:
+    """float finito o None: NaN/+-inf nunca se persisten (T-2, 2026-11-10)."""
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def _sin_nan(o: Any) -> Any:
+    """NaN/+-inf -> None, recursivo (listas/dicts/tuplas)."""
+    if isinstance(o, float):
+        return o if math.isfinite(o) else None
+    if isinstance(o, dict):
+        return {k: _sin_nan(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_sin_nan(v) for v in o]
+    return o
 
 
 class SentinelRepository:
@@ -35,6 +84,7 @@ class SentinelRepository:
         if conn is None:
             conn = get_connection(self._db_path)
             self._local.conn = conn
+            _registrar_conn(conn)
         return conn
 
     def _execute(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
@@ -42,7 +92,54 @@ class SentinelRepository:
 
     def _executemany(self, sql: str, params_list: List[tuple]) -> None:
         self._conn.executemany(sql, params_list)
+        self._commit()
+
+    def commit(self) -> None:
+        """Commit explícito de la conexión de este hilo (p. ej. scripts)."""
         self._conn.commit()
+
+    def _commit(self) -> None:
+        """Commit de un método de escritura, salvo dentro de defer_commit().
+
+        Fuera del ciclo se comporta como antes (cada escritura persiste
+        al momento: scripts, API, mantenimiento). Dentro del ciclo el
+        commit se difiere al final del bloque.
+        """
+        if _defer_depth() == 0:
+            self._conn.commit()
+
+    @classmethod
+    @contextmanager
+    def defer_commit(cls):
+        """Agrupa las escrituras del ciclo en un solo commit por hilo.
+
+        Al salir del bloque commitea TODAS las conexiones registradas
+        en este hilo (la del launcher y la del pipeline son distintas).
+        Anidable: solo commitea al salir del bloque exterior.
+        Commitea también si el bloque sale por excepción: hoy las
+        escrituras parciales ya persistían método a método, así que
+        hacer rollback cambiaría la semántica de fallo; lo que cambia
+        aquí es el número de fsyncs, no qué sobrevive a un fallo.
+        Si el commit falla (p. ej. candado), se loguea y no se enmascara
+        la excepción original.
+        """
+        _TX.depth = _defer_depth() + 1
+        try:
+            yield
+        finally:
+            _TX.depth = max(0, _defer_depth() - 1)
+            if _TX.depth == 0:
+                cls.commit_all()
+
+    @classmethod
+    def commit_all(cls) -> None:
+        """Un commit por cada conexión registrada en este hilo."""
+        conns = getattr(_TX, "conns", None) or ()
+        for conn in list(conns):
+            try:
+                conn.commit()
+            except Exception as exc:  # noqa: BLE001 — no tumbar el ciclo por el commit
+                logger.warning("commit_all: no se pudo commitear una conexión (%s)", exc)
 
     # ── Precursores Cósmicos ──────────────────────────────────────
 
@@ -50,7 +147,7 @@ class SentinelRepository:
         self,
         bz: Optional[float] = None,
         viento: Optional[float] = None,
-        protones: float = 0.0,
+        protones: Optional[float] = None,
         kp: float = 0.0,
         lod_ms: Optional[float] = None,
         schumann_hz: Optional[float] = None,
@@ -60,19 +157,20 @@ class SentinelRepository:
         fantasma: float = 0.0,
         nivel_riesgo: str = "LOW",
         timestamp: Optional[float] = None,
+        escala_version: str = "motor",  # D1 2026-11-12: escala con la que se escribio nivel_riesgo
     ) -> int:
         ts = timestamp or time.time()
         cur = self._execute(
             """INSERT INTO TBL_PRECURSORES_COSMICOS
             (timestamp, bz_nT, viento_km_s, protones, kp, lod_ms,
              schumann_hz, schumann_activity, fase_lunar,
-             presion_hpa, fantasma, nivel_riesgo)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+             presion_hpa, fantasma, nivel_riesgo, escala_version)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (ts, bz, viento, protones, kp, lod_ms,
              schumann_hz, schumann_activity, fase_lunar,
-             presion_hpa, fantasma, nivel_riesgo),
+             presion_hpa, fantasma, nivel_riesgo, escala_version),
         )
-        self._conn.commit()
+        self._commit()
         return cur.lastrowid
 
     def get_precursores_cosmicos(
@@ -122,21 +220,31 @@ class SentinelRepository:
         region: str = "",
     ) -> None:
         self._execute(
-            """INSERT OR REPLACE INTO TBL_NODOS_TOPOLOGIA
+            """INSERT INTO TBL_NODOS_TOPOLOGIA
             (node_id, nombre, lat, lon, tipo, conductividad_telurica,
              energia_acumulada, saturacion, region, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))""",
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+            ON CONFLICT(node_id) DO UPDATE SET
+              nombre=excluded.nombre, lat=excluded.lat, lon=excluded.lon,
+              tipo=excluded.tipo, conductividad_telurica=excluded.conductividad_telurica,
+              energia_acumulada=excluded.energia_acumulada, saturacion=excluded.saturacion,
+              region=excluded.region, updated_at=excluded.updated_at""",
             (node_id, nombre, lat, lon, tipo, conductividad,
              energia, saturacion, region),
         )
-        self._conn.commit()
+        self._commit()
 
     def bulk_upsert_nodos(self, nodos: List[Dict]) -> int:
         self._executemany(
-            """INSERT OR REPLACE INTO TBL_NODOS_TOPOLOGIA
+            """INSERT INTO TBL_NODOS_TOPOLOGIA
             (node_id, nombre, lat, lon, tipo, conductividad_telurica,
              energia_acumulada, saturacion, region, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))""",
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+            ON CONFLICT(node_id) DO UPDATE SET
+              nombre=excluded.nombre, lat=excluded.lat, lon=excluded.lon,
+              tipo=excluded.tipo, conductividad_telurica=excluded.conductividad_telurica,
+              energia_acumulada=excluded.energia_acumulada, saturacion=excluded.saturacion,
+              region=excluded.region, updated_at=excluded.updated_at""",
             [
                 (n["node_id"], n["nombre"], n["lat"], n["lon"],
                  n.get("tipo", "real"), n.get("conductividad", 0.0),
@@ -166,7 +274,7 @@ class SentinelRepository:
             WHERE node_id = ?""",
             (energia, saturacion, node_id),
         )
-        self._conn.commit()
+        self._commit()
 
     # ── Histórico Sísmico ─────────────────────────────────────────
 
@@ -177,42 +285,80 @@ class SentinelRepository:
         lat: float,
         lon: float,
         magnitude: float,
-        depth_km: float = 0.0,
-        mag_type: str = "",
-        region: str = "",
+        depth_km: Optional[float] = None,
+        mag_type: Optional[str] = None,
+        region: Optional[str] = None,
         source: str = "USGS",
     ) -> None:
+        # depth_km, mag_type, region: None = no medido (NULL), no 0 ni ""
         self._execute(
-            """INSERT OR IGNORE INTO TBL_HISTORICO_SISMICO
+            """INSERT INTO TBL_HISTORICO_SISMICO
             (event_id, timestamp, lat, lon, depth_km, magnitude,
              mag_type, region, source)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(event_id) DO UPDATE SET
+                timestamp = COALESCE(excluded.timestamp, timestamp),
+                lat = COALESCE(excluded.lat, lat),
+                lon = COALESCE(excluded.lon, lon),
+                depth_km = COALESCE(excluded.depth_km, depth_km),
+                magnitude = COALESCE(excluded.magnitude, magnitude),
+                mag_type = COALESCE(excluded.mag_type, mag_type),
+                region = COALESCE(excluded.region, region),
+                source = COALESCE(excluded.source, source)
+            WHERE
+                (excluded.timestamp IS NOT NULL AND excluded.timestamp IS NOT timestamp)
+                OR (excluded.lat IS NOT NULL AND excluded.lat IS NOT lat)
+                OR (excluded.lon IS NOT NULL AND excluded.lon IS NOT lon)
+                OR (excluded.depth_km IS NOT NULL AND excluded.depth_km IS NOT depth_km)
+                OR (excluded.magnitude IS NOT NULL AND excluded.magnitude IS NOT magnitude)
+                OR (excluded.mag_type IS NOT NULL AND excluded.mag_type IS NOT mag_type)
+                OR (excluded.region IS NOT NULL AND excluded.region IS NOT region)
+                OR (excluded.source IS NOT NULL AND excluded.source IS NOT source)""",
             (event_id, timestamp, lat, lon, depth_km, magnitude,
              mag_type, region, source),
         )
-        self._conn.commit()
+        self._commit()
 
     def bulk_insert_sismos(self, sismos: List[Dict]) -> int:
-        before = self._execute(
-            "SELECT COUNT(*) FROM TBL_HISTORICO_SISMICO"
-        ).fetchone()[0]
+        # Turno 2: total_changes en vez de 2x COUNT(*) (mismo patrón que
+        # insert_frp_detecciones). total_changes cuenta también los
+        # cambios sin commitear, así que el delta es exacto dentro y
+        # fuera de defer_commit().
+        # ON CONFLICT DO UPDATE con COALESCE y WHERE solo cambia si hay diferencia real.
+        antes = self._conn.total_changes
         self._executemany(
-            """INSERT OR IGNORE INTO TBL_HISTORICO_SISMICO
+            """INSERT INTO TBL_HISTORICO_SISMICO
             (event_id, timestamp, lat, lon, depth_km, magnitude,
              mag_type, region, source)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(event_id) DO UPDATE SET
+                timestamp = COALESCE(excluded.timestamp, timestamp),
+                lat = COALESCE(excluded.lat, lat),
+                lon = COALESCE(excluded.lon, lon),
+                depth_km = COALESCE(excluded.depth_km, depth_km),
+                magnitude = COALESCE(excluded.magnitude, magnitude),
+                mag_type = COALESCE(excluded.mag_type, mag_type),
+                region = COALESCE(excluded.region, region),
+                source = COALESCE(excluded.source, source)
+            WHERE
+                (excluded.timestamp IS NOT NULL AND excluded.timestamp IS NOT timestamp)
+                OR (excluded.lat IS NOT NULL AND excluded.lat IS NOT lat)
+                OR (excluded.lon IS NOT NULL AND excluded.lon IS NOT lon)
+                OR (excluded.depth_km IS NOT NULL AND excluded.depth_km IS NOT depth_km)
+                OR (excluded.magnitude IS NOT NULL AND excluded.magnitude IS NOT magnitude)
+                OR (excluded.mag_type IS NOT NULL AND excluded.mag_type IS NOT mag_type)
+                OR (excluded.region IS NOT NULL AND excluded.region IS NOT region)
+                OR (excluded.source IS NOT NULL AND excluded.source IS NOT source)""",
             [
                 (s["event_id"], s["timestamp"], s["lat"], s["lon"],
-                 s.get("depth_km", 0.0), s["magnitude"],
-                 s.get("mag_type", ""), s.get("region", ""),
+                 s.get("depth_km"), s["magnitude"],
+                 s.get("mag_type") if s.get("mag_type") and str(s.get("mag_type")).strip() != "" else None,
+                 s.get("region") if s.get("region") and str(s.get("region")).strip() != "" else None,
                  s.get("source", "USGS"))
                 for s in sismos
             ],
         )
-        after = self._execute(
-            "SELECT COUNT(*) FROM TBL_HISTORICO_SISMICO"
-        ).fetchone()[0]
-        return after - before
+        return self._conn.total_changes - antes
 
     def get_sismos(
         self,
@@ -220,24 +366,26 @@ class SentinelRepository:
         limit: int = 1000,
         region: Optional[str] = None,
     ) -> List[Dict]:
+        # Excluir duplicado_de IS NOT NULL (repetidos/retirados)
+        where_base = "WHERE magnitude >= ? AND (duplicado_de IS NULL OR duplicado_de = '')"
         if region:
             rows = self._execute(
-                """SELECT * FROM TBL_HISTORICO_SISMICO
-                WHERE magnitude >= ? AND region LIKE ?
+                f"""SELECT * FROM TBL_HISTORICO_SISMICO
+                {where_base} AND region LIKE ?
                 ORDER BY timestamp DESC LIMIT ?""",
                 (min_magnitude, f"%{region}%", limit),
             ).fetchall()
         else:
             rows = self._execute(
-                """SELECT * FROM TBL_HISTORICO_SISMICO
-                WHERE magnitude >= ? ORDER BY timestamp DESC LIMIT ?""",
+                f"""SELECT * FROM TBL_HISTORICO_SISMICO
+                {where_base} ORDER BY timestamp DESC LIMIT ?""",
                 (min_magnitude, limit),
             ).fetchall()
         return [dict(zip(self._col_names("TBL_HISTORICO_SISMICO"), r)) for r in rows]
 
     def count_sismos(self, min_magnitude: float = 0.0) -> int:
         return self._execute(
-            "SELECT COUNT(*) FROM TBL_HISTORICO_SISMICO WHERE magnitude >= ?",
+            "SELECT COUNT(*) FROM TBL_HISTORICO_SISMICO WHERE magnitude >= ? AND (duplicado_de IS NULL OR duplicado_de = '')",
             (min_magnitude,),
         ).fetchone()[0]
 
@@ -265,7 +413,7 @@ class SentinelRepository:
             (ts, cycle_id, tipo, display_name, station, lat, lon,
              confidence, json.dumps(values or {}), wall_name),
         )
-        self._conn.commit()
+        self._commit()
         return cur.lastrowid
 
     def get_detecciones(
@@ -304,20 +452,21 @@ class SentinelRepository:
         muro_breach: bool = False,
         alerts_dispatched: int = 0,
         timestamp: Optional[float] = None,
+        escala_version: str = "motor",  # D1 2026-11-12: escala con la que se escribio nivel_riesgo
     ) -> int:
         ts = timestamp or time.time()
         types_json = json.dumps(precursor_types or [])
         cur = self._execute(
             """INSERT INTO TBL_CICLOS
             (timestamp, geo_signal, geo_confidence, geo_consensus,
-             fantasma, nivel_riesgo, precursors_count, precursor_types,
+             fantasma, nivel_riesgo, escala_version, precursors_count, precursor_types,
              muro_walls_active, muro_breach, alerts_dispatched)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (ts, geo_signal, geo_confidence, int(geo_consensus),
-             fantasma, nivel_riesgo, precursors_count, types_json,
+             fantasma, nivel_riesgo, escala_version, precursors_count, types_json,
              muro_walls_active, int(muro_breach), alerts_dispatched),
         )
-        self._conn.commit()
+        self._commit()
         return cur.lastrowid
 
     def get_ciclos(self, limit: int = 50) -> List[Dict]:
@@ -357,7 +506,7 @@ class SentinelRepository:
              int(wall_states.get("FINANCIERO/SOCIAL", False)),
              json.dumps(active_types)),
         )
-        self._conn.commit()
+        self._commit()
         return cur.lastrowid
 
     def get_muro_breaches(self, limit: int = 50) -> List[Dict]:
@@ -447,6 +596,7 @@ class SentinelRepository:
             """SELECT CAST(magnitude * 2 AS INT) / 2.0 AS mag_bin,
                       COUNT(*) as cnt
                FROM TBL_HISTORICO_SISMICO
+               WHERE (duplicado_de IS NULL OR duplicado_de = '')
                GROUP BY mag_bin ORDER BY mag_bin"""
         ).fetchall()
         return [{"magnitude": r[0], "count": r[1]} for r in rows]
@@ -457,6 +607,7 @@ class SentinelRepository:
                       MAX(magnitude) as max_mag
                FROM TBL_HISTORICO_SISMICO
                WHERE magnitude >= ? AND region != ''
+               AND (duplicado_de IS NULL OR duplicado_de = '')
                GROUP BY region ORDER BY cnt DESC LIMIT ?""",
             (min_magnitude, limit),
         ).fetchall()
@@ -474,6 +625,7 @@ class SentinelRepository:
             """SELECT depth_km, magnitude, lat, lon, region
                FROM TBL_HISTORICO_SISMICO
                WHERE magnitude >= ?
+               AND (duplicado_de IS NULL OR duplicado_de = '')
                ORDER BY timestamp DESC LIMIT ?""",
             (min_magnitude, limit),
         ).fetchall()
@@ -543,6 +695,73 @@ class SentinelRepository:
             for r in rows
         ]
 
+    # ── H-STREAMLIT (2026-11-13): los 3 métodos que dashboard/app.py
+    # ya llamaba (render_cimatica y _render_fantasma_timeline_plotly)
+    # y que no existían en el repo: la pestaña de Cimática del
+    # Streamlit caía en AttributeError. Solo se implementan (no se
+    # quita nada). Las consultas siguen la forma que ya usan
+    # plantillas_concilio.py (cimatica_total/top y serie_fantasma) y
+    # la DDL de tbl_cimatica_patrones / TBL_CICLOS del schema v11.
+    # Sin tabla (DB vieja o sin entrenar_cimatica), devuelven el
+    # vacío que app.py ya sabe mostrar ("Sin patrones aun" /
+    # "Sin historial fantasma") en vez de reventar. Grupo FINAL del
+    # orden (dashboard al final).
+
+    def cimatica_stats(self) -> Dict[str, Any]:
+        try:
+            total = self._execute(
+                "SELECT COUNT(*) FROM tbl_cimatica_patrones"
+            ).fetchone()[0]
+            consistentes = self._execute(
+                "SELECT COUNT(*) FROM tbl_cimatica_patrones WHERE frecuencia >= 3"
+            ).fetchone()[0]
+            por_clase = [
+                {"event_class": r[0], "n": r[1]}
+                for r in self._execute(
+                    "SELECT event_class, COUNT(*) FROM tbl_cimatica_patrones "
+                    "GROUP BY event_class ORDER BY COUNT(*) DESC"
+                ).fetchall()
+            ]
+        except sqlite3.Error:
+            return {"total": 0, "consistentes": 0, "por_clase": []}
+        return {
+            "total": total,
+            "consistentes": consistentes,
+            "por_clase": por_clase,
+        }
+
+    def cimatica_top_patrones(self, limit: int = 20) -> List[Dict]:
+        try:
+            rows = self._execute(
+                """SELECT patron_id, clave, frecuencia, event_class, ambito,
+                          id_nodo, ultima_vez
+                   FROM tbl_cimatica_patrones
+                   ORDER BY frecuencia DESC, ultima_vez DESC LIMIT ?""",
+                (limit,),
+            ).fetchall()
+        except sqlite3.Error:
+            return []
+        return [
+            {"patron_id": r[0], "clave": r[1], "frecuencia": r[2],
+             "event_class": r[3], "ambito": r[4], "id_nodo": r[5],
+             "ultima_vez": r[6]}
+            for r in rows
+        ]
+
+    def fantasma_timeline(self, limit: int = 50) -> List[Dict]:
+        try:
+            rows = self._execute(
+                """SELECT timestamp, fantasma, nivel_riesgo FROM TBL_CICLOS
+                   ORDER BY id DESC LIMIT ?""",
+                (limit,),
+            ).fetchall()
+        except sqlite3.Error:
+            return []
+        return [
+            {"ts": r[0], "fantasma": r[1], "nivel": r[2]}
+            for r in rows
+        ]
+
     # ── v5: Cobertura Satelital alfa2 ────────────────────────────────
 
     def insert_cobertura_satelital(
@@ -570,7 +789,7 @@ class SentinelRepository:
             (timestamp_blk, zona, coverage_score, thermal_anomalies,
              clear_passes, total_passes, revisit_days),
         )
-        self._conn.commit()
+        self._commit()
 
     # ── alfa2: detecciones FRP completas (Sentinel-3 SLSTR L2) ──────
 
@@ -604,7 +823,7 @@ class SentinelRepository:
             "CREATE INDEX IF NOT EXISTS idx_frp_det_zona_ts "
             "ON tbl_frp_detecciones(zona, ts_utc)"
         )
-        self._conn.commit()
+        self._commit()
         self._local.frp_ok = True
 
     def insert_frp_detecciones(self, detecciones: List[Dict[str, Any]]) -> int:
@@ -624,8 +843,38 @@ class SentinelRepository:
             f"VALUES ({', '.join('?' * len(cols))})",
             filas,
         )
-        self._conn.commit()
+        self._commit()
         return self._conn.total_changes - antes
+
+    def _asegurar_tbl_delta_cross(self) -> None:
+        """Crea tbl_delta_cross si no existe; agrega trends_stress/spy_close
+        si faltan (migracion forward-only H06 (3), idempotente). No toca
+        ninguna columna existente."""
+        if getattr(self._local, "delta_cross_ok", False):
+            return
+        self._execute(
+            "CREATE TABLE IF NOT EXISTS tbl_delta_cross ("
+            " timestamp_blk TEXT PRIMARY KEY,"
+            " cross_coupling REAL DEFAULT 0.0,"
+            " geomagnetic_coupling REAL DEFAULT 0.0,"
+            " schumann_coupling REAL DEFAULT 0.0,"
+            " sentiment_coupling REAL DEFAULT 0.0,"
+            " composite_score REAL DEFAULT 0.0,"
+            " regime_label TEXT DEFAULT '',"
+            " confidence REAL DEFAULT 0.0,"
+            " data_completeness REAL DEFAULT 0.0,"
+            " geo_kp_max_3d REAL,"
+            " geo_storm_active INTEGER DEFAULT 0,"
+            " geo_schumann_deviation REAL,"
+            " trends_stress REAL,"
+            " spy_close REAL)"
+        )
+        _cols = self._col_names("tbl_delta_cross")
+        for _col in ("trends_stress", "spy_close"):
+            if _col not in _cols:
+                self._execute(f"ALTER TABLE tbl_delta_cross ADD COLUMN {_col} REAL")
+        self._commit()
+        self._local.delta_cross_ok = True
 
     def insert_delta_cross(
         self,
@@ -641,22 +890,28 @@ class SentinelRepository:
         geo_kp_max_3d: float = None,
         geo_storm_active: int = 0,
         geo_schumann_deviation: float = None,
+        trends_stress: float = None,
+        spy_close: float = None,
     ) -> None:
         """Persiste el resultado delta_enriched de un ciclo."""
+        self._asegurar_tbl_delta_cross()
         # 2026-09-10: refuse completeness==0 OR all-coupling-zero junk / fake EQUILIBRIUM
         try:
             _comp = float(data_completeness or 0.0)
         except (TypeError, ValueError):
             _comp = 0.0
-        try:
-            _couplings = [
-                float(cross_coupling or 0.0),
-                float(geomagnetic_coupling or 0.0),
-                float(schumann_coupling or 0.0),
-            ]
-        except (TypeError, ValueError):
-            _couplings = [0.0, 0.0, 0.0]
-        if _comp <= 0.0 or (all(abs(c) < 1e-12 for c in _couplings) and _comp < 0.5):
+        if not math.isfinite(_comp):
+            _comp = 0.0
+        # T-2 (2026-11-10): filtro anti-basura con math.isnan explicito.
+        # `abs(nan) < 1e-12` es False, asi que un NaN pasaba el filtro y
+        # llegaba a la tabla / al LOCF (delta guardaba "cross_coupling": NaN).
+        # NaN/+-inf -> None: el acoplamiento sin dato va NULL, nunca NaN.
+        _couplings = [
+            _finito_o_none(cross_coupling),
+            _finito_o_none(geomagnetic_coupling),
+            _finito_o_none(schumann_coupling),
+        ]
+        if _comp <= 0.0 or (all(c is None or abs(c) < 1e-12 for c in _couplings) and _comp < 0.5):
             import logging as _logging
             _logging.getLogger(__name__).warning(
                 "refusing junk delta_cross insert completeness=%s couplings=%s ts=%s",
@@ -665,20 +920,25 @@ class SentinelRepository:
             return
         if _comp < 0.5 and (regime_label or "") == "EQUILIBRIUM":
             regime_label = "INCOMPLETE"
-            confidence = min(float(confidence or 0.0), 0.2)
+            confidence = min(_finito_o_none(confidence) or 0.0, 0.2)
         self._execute(
             "INSERT OR REPLACE INTO tbl_delta_cross "
             "(timestamp_blk, cross_coupling, geomagnetic_coupling, "
             " schumann_coupling, sentiment_coupling, composite_score, "
             " regime_label, confidence, data_completeness, "
-            " geo_kp_max_3d, geo_storm_active, geo_schumann_deviation) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-            (timestamp_blk, cross_coupling, geomagnetic_coupling,
-             schumann_coupling, sentiment_coupling, composite_score,
-             regime_label, confidence, data_completeness,
-             geo_kp_max_3d, geo_storm_active, geo_schumann_deviation),
+            " geo_kp_max_3d, geo_storm_active, geo_schumann_deviation, "
+            " trends_stress, spy_close) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (timestamp_blk, _couplings[0], _couplings[1],
+             _couplings[2], _finito_o_none(sentiment_coupling),
+             _finito_o_none(composite_score),
+             regime_label, _finito_o_none(confidence),
+             _finito_o_none(data_completeness),
+             _finito_o_none(geo_kp_max_3d), geo_storm_active,
+             _finito_o_none(geo_schumann_deviation),
+             _finito_o_none(trends_stress), _finito_o_none(spy_close)),
         )
-        self._conn.commit()
+        self._commit()
 
     # ── Helpers ───────────────────────────────────────────────────
 
@@ -696,9 +956,9 @@ class SentinelRepository:
     def _locf_default(o: Any) -> Any:
         """numpy array/escalar → tipo nativo. Preserva el valor real."""
         if hasattr(o, "tolist"):
-            return o.tolist()
+            return _sin_nan(o.tolist())
         if hasattr(o, "item"):
-            return o.item()
+            return _sin_nan(o.item())
         raise TypeError(f"no serializable: {type(o).__name__}")
 
     def save_locf(self, source_key: str, payload: Dict[str, Any]) -> None:
@@ -711,8 +971,11 @@ class SentinelRepository:
         omitidos: List[str] = []
         for k, v in payload.items():
             try:
-                json.dumps(v, default=self._locf_default)
-                limpio[k] = v
+                # T-2 (2026-11-10): NaN -> None ANTES de serializar;
+                # allow_nan=False abajo impide que un NaN vuelva a colarse.
+                v_limpio = _sin_nan(v)
+                json.dumps(v_limpio, default=self._locf_default, allow_nan=False)
+                limpio[k] = v_limpio
             except (TypeError, ValueError):
                 omitidos.append(str(k))
         if not limpio:
@@ -723,9 +986,9 @@ class SentinelRepository:
             ON CONFLICT(source_key) DO UPDATE SET
                 payload_json = excluded.payload_json,
                 updated_at   = excluded.updated_at""",
-            (source_key, json.dumps(limpio, default=self._locf_default), time.time()),
+            (source_key, json.dumps(limpio, default=self._locf_default, allow_nan=False), time.time()),
         )
-        self._conn.commit()
+        self._commit()
         if omitidos:
             logger.debug("LOCF %s: omitidas no serializables %s", source_key, omitidos)
 
@@ -750,5 +1013,8 @@ class SentinelRepository:
     def close(self) -> None:
         conn = getattr(self._local, "conn", None)
         if conn is not None:
+            conns = getattr(_TX, "conns", None)
+            if conns is not None:
+                conns.discard(conn)
             conn.close()
             self._local.conn = None

@@ -147,6 +147,38 @@ SEED_NODOS: List[Dict] = [
 ]
 
 
+# ── A2 (GO del Capitán 2026-12-14): nodos de referencia de `~/info/uvg.docx` ──
+# Coordenadas de fuente real, nunca inventadas:
+#   126 Baikal  — Wikipedia «Lake Baikal», infobox 53.500 N 108.000 E
+#   127 CCZ     — Wikipedia «Clarion–Clipperton zone», infobox 11.4543 N 135.76346 W
+#   128/129     — polos magnéticos (dip poles) 2025, NOAA NCEI
+#                 https://www.ngdc.noaa.gov/geomag/data/poles/NP.xy / SP.xy
+#                 migración 2015→2025 medida: norte 453.3 km, sur 88.6 km
+# Medido 2026-12-14: con estos 4 nodos, 3,861 de 222,875 sismos fuente (1.73 %)
+# cambian de nodo → la cascada de topología purga firmas y hay que reentrenar.
+# Por eso NO se activan aquí: `ACTIVAR_NODOS_A2` se enciende solo en la ventana
+# controlada (Sentinel abajo + cascada + entrenamiento), con GO de Elán. Si se
+# encendiera suelto, el volcado diario corre `topologia_cascada --solo-recalcular`,
+# purga TBL_FIRMAS y NO reentrena.
+# ENCENDIDO 2026-12-14 en la ventana controlada (GO de Elán: «dale, sigue con
+# la ventana de activación A2»), con respaldo previo en
+# _trabajo/SENTINEL_OMEGA_PRO.db.pre_a2_20261214.
+ACTIVAR_NODOS_A2 = True
+
+NODOS_A2 = [
+    {"node_id": 126, "nombre": "Lacustre Baikal Rift", "lat": 53.5, "lon": 108.0, "tipo": "real", "region": "Siberia", "conductividad": None},
+    {"node_id": 127, "nombre": "Abisal Clarion-Clipperton", "lat": 11.4543, "lon": -135.76346, "tipo": "geobattery", "region": "Pacific", "conductividad": None},
+    {"node_id": 128, "nombre": "Polo Magnético Norte (2025)", "lat": 85.778, "lon": 138.057, "tipo": "ghost", "region": "Arctic", "conductividad": None},
+    {"node_id": 129, "nombre": "Polo Magnético Sur (2025)", "lat": -63.851, "lon": 135.061, "tipo": "ghost", "region": "Antarctic", "conductividad": None},
+]
+NODOS_LACUSTRES = {126}
+# Desplazamiento MEDIDO (NOAA, 2015→2025) — el estado «desplazado» sale de aquí.
+MIGRACION_POLOS_KM_10A = {128: 453.3, 129: 88.6}
+
+if ACTIVAR_NODOS_A2:
+    SEED_NODOS = SEED_NODOS + NODOS_A2
+
+
 def seed_topology(repo) -> int:
     """Insert all 125 seed nodes into repository. Returns count inserted."""
     return repo.bulk_upsert_nodos(SEED_NODOS)

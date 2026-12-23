@@ -21,8 +21,8 @@ identifica nada, esto se documenta en negativo y el padre no se toca.
 
 Trayectorias (v0 — las series horarias que ya consulta el extractor):
   bz_promedio, bz_derivada, viento_solar_avg, kp_promedio,
-  densidad_protones  (tbl_clima_espacial_raw, 1994→)
-  sismo_count         (tbl_historico_sismico_raw, EL NODO del evento)
+  densidad_protones  (view_clima_espacial, 1994→)
+  sismo_count         (mat_sismicidad_hora_nodo, EL NODO del evento)
 
 Limitaciones honestas (v0):
   - Schumann NO entra: `tbl_enjambre_telemetria` tiene 1.026 filas vivas
@@ -34,7 +34,7 @@ Limitaciones honestas (v0):
   - Interpolación lineal sobre los huecos internos de la fase — suaviza;
     documentado, como la rejilla de peras de la tela v1.
 
-Uso (desde /home/deamon/workspaces, venv del workspace):
+Uso (desde /home/deamon/Sentinel_Omega, venv del workspace):
   .venv/bin/python deploy/medir_cimatica_firmas.py [--n-muestra N] [--sin-figuras]
 """
 from __future__ import annotations
@@ -113,7 +113,7 @@ def muestrear_anclas(conn, n_m6=800, n_m5=800, n_m4=800) -> list:
 
     filas = conn.execute(
         "SELECT timestamp_blk, id_nodo, sismo_max_mag "
-        "FROM tbl_historico_sismico_raw WHERE sismo_max_mag >= 4.5 "
+        "FROM mat_sismicidad_hora_nodo WHERE sismo_max_mag >= 4.5 "
         "ORDER BY timestamp_blk"
     ).fetchall()
     # Dedup: mismo nodo y misma magnitud (0.1) a ≤12 h = el mismo sismo.
@@ -185,7 +185,7 @@ def trayectoria_clima(conn, ts: str) -> dict:
     cols = ", ".join(c for _, c, _ in SERIES_CLIMA)
     ini, fin = _ventana_sql(ts)
     rows = conn.execute(
-        f"SELECT timestamp_blk, {cols} FROM tbl_clima_espacial_raw "
+        f"SELECT timestamp_blk, {cols} FROM view_clima_espacial "
         f"WHERE timestamp_blk >= {ini} AND timestamp_blk < {fin} "
         "ORDER BY timestamp_blk"
     ).fetchall()
@@ -211,7 +211,7 @@ def trayectoria_clima(conn, ts: str) -> dict:
 def trayectoria_sismo(conn, ts: str, id_nodo) -> np.ndarray:
     """Ritmo de temblores del nodo en la ventana, como malla densa.
 
-    `tbl_historico_sismico_raw` es evento-sparse: SOLO tiene filas en horas
+    `mat_sismicidad_hora_nodo` es evento-sparse: SOLO tiene filas en horas
     con temblores (verificado: 0 filas con count=0). La malla real es densa
     en ceros — hora sin fila = cero temblores, que es el dato verdadero,
     no un hueco (regla 2: es la semántica de la fuente, no relleno). Por
@@ -221,7 +221,7 @@ def trayectoria_sismo(conn, ts: str, id_nodo) -> np.ndarray:
     ini, fin = _ventana_sql(ts)
     col = SERIE_SISMO[1]
     rows = conn.execute(
-        f"SELECT timestamp_blk, {col} FROM tbl_historico_sismico_raw "
+        f"SELECT timestamp_blk, {col} FROM mat_sismicidad_hora_nodo "
         f"WHERE id_nodo = ? AND timestamp_blk >= {ini} AND timestamp_blk < {fin} "
         "ORDER BY timestamp_blk", (id_nodo,)
     ).fetchall()

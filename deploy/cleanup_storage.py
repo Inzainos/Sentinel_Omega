@@ -27,7 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import List
 
-WORKSPACES = Path('/home/deamon/workspaces')
+WORKSPACES = Path('/home/deamon/Sentinel_Omega')
 DATA_DIR = WORKSPACES / 'sentinel_omega' / 'data'
 BACKUP_DIR = DATA_DIR / 'backups'
 ESTADO_DIR = WORKSPACES / 'estado'
@@ -131,9 +131,38 @@ def collect_candidates(
     return sorted(uniq.values(), key=lambda c: c.size, reverse=True)
 
 
+def _select_within_cap(candidates: List[Candidate], max_bytes):
+    """Selecciona candidatos sin superar el tope de bytes por corrida.
+
+    Recorre en el orden dado (mayor a menor); los que no caben en el
+    remanente quedan como omitidos y se reportan, sin borrar nada.
+    max_bytes None = sin tope (comportamiento histórico).
+    """
+    selected: List[Candidate] = []
+    skipped: List[Candidate] = []
+    freed = 0
+    for c in candidates:
+        if max_bytes is not None and freed + c.size > max_bytes:
+            skipped.append(c)
+            continue
+        selected.append(c)
+        freed += c.size
+    return selected, skipped, freed
+
+
+def _parse_max_bytes(value: str) -> int:
+    n = int(value)
+    if n < 0:
+        raise argparse.ArgumentTypeError("--max-bytes no admite negativos")
+    return n
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description='Limpieza segura de almacenamiento Sentinel Omega')
     ap.add_argument('--apply', action='store_true', help='aplicar borrado real (por defecto dry-run)')
+    ap.add_argument('--max-bytes', type=_parse_max_bytes, default=None,
+                    help='tope de bytes a borrar por corrida (D7 2026-11-12: sin tope no hay límite; '
+                         'los candidatos que no quepan quedan omitidos y se reportan)')
     ap.add_argument('--keep-backups', type=int, default=2)
     ap.add_argument('--min-backup-age-days', type=int, default=7)
     ap.add_argument('--keep-rotated-logs', type=int, default=2)
@@ -153,24 +182,33 @@ def main() -> int:
     blocked = [c for c in candidates if not _is_allowed_target(c.path)]
 
     total = sum(c.size for c in allowed)
+    # Tope D7: la selección con tope es la misma en dry-run y en apply, para
+    # que el dry-run logueado diga exactamente lo que el --apply borraría.
+    selected, capped, capped_bytes = _select_within_cap(allowed, args.max_bytes)
+    cap_txt = f' max_bytes={args.max_bytes}' if args.max_bytes is not None else ' max_bytes=sin tope'
     mode = 'APPLY' if args.apply else 'DRY-RUN'
-    print(f'[cleanup_storage] mode={mode} allowed={len(allowed)} blocked={len(blocked)} reclaimable={_human(total)}')
+    print(f'[cleanup_storage] mode={mode} allowed={len(allowed)} blocked={len(blocked)} reclaimable={_human(total)}{cap_txt}')
 
     if blocked:
         print('! BLOQUEADOS por whitelist (NO se borrarán):')
         for c in blocked:
             print(f'  - {_human(c.size):>10} | {c.path} | tipo={_extract_type(c.path)}')
 
-    if not allowed:
+    if capped:
+        print(f'! OMITIDOS por tope de bytes (NO se borrarán en esta corrida): {len(capped)} archivos, {_human(capped_bytes)}')
+        for c in capped:
+            print(f'  - {_human(c.size):>10} | age={c.age_days:6.1f}d | {c.reason} | {c.path}')
+
+    if not selected:
         print('Nada que limpiar con la política actual.')
         return 0
 
     print('Tipos permitidos en esta corrida:')
-    seen_types = sorted({_extract_type(c.path) for c in allowed})
+    seen_types = sorted({_extract_type(c.path) for c in selected})
     for t in seen_types:
         print(f'  - {t}')
 
-    for c in allowed:
+    for c in selected:
         print(f'- {_human(c.size):>10} | age={c.age_days:6.1f}d | {c.reason} | {c.path}')
 
     if not args.apply:
@@ -180,7 +218,7 @@ def main() -> int:
     deleted = 0
     freed = 0
     failed = 0
-    for c in allowed:
+    for c in selected:
         try:
             # Doble verificación en tiempo de borrado
             if not _is_allowed_target(c.path):
@@ -194,7 +232,7 @@ def main() -> int:
             failed += 1
             print(f'! ERROR borrando {c.path}: {e}')
 
-    print(f'[cleanup_storage] deleted={deleted} failed={failed} freed={_human(freed)}')
+    print(f'[cleanup_storage] deleted={deleted} failed={failed} freed={_human(freed)} capped_omitidos={len(capped)}')
     return 0 if failed == 0 else 2
 
 

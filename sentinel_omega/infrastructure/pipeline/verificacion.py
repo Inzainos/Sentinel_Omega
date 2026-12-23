@@ -3,8 +3,8 @@ Verificación del Juez — real vs predicción, cada 4 horas.
 
 Cada ciclo del Padre (~2 h) registra predicciones; el Juez confronta las
 pendientes cuya ventana ya expiró contra el catálogo real (USGS + futuros
-multi-evento). Ventana por fila: 2 h mínimo de sesgo continuo, o el lag
-típico de la firma/evento si es mayor (no se corta a 72 h fijas).
+multi-evento). Ventana por fila: 72 h desde el 2026-12-16 (las anteriores
+conservan la suya, 2 h).
 
 El ritmo se auto-impone: si la última resolución viva tiene menos de
 RITMO_HORAS, la pasada se salta (salvo forzar=True). Los vigilantes llaman
@@ -23,6 +23,7 @@ import sqlite3
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+from sentinel_omega.infrastructure.api._redact import sin_credenciales
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +67,7 @@ def verificar_juez(
         return {"saltada": True}
 
     from sentinel_omega.infrastructure.api.usgs import fetch_earthquakes
-    eq = fetch_earthquakes(min_magnitude=4.5, days=30)
+    eq = fetch_earthquakes(min_magnitude=5.5, days=30)  # D2: piso de evento 5.5
     if eq is None:
         logger.warning("Juez: USGS sin respuesta — verificación pospuesta")
         return {"saltada": True, "motivo": "usgs_caido"}
@@ -101,7 +102,35 @@ def verificar_juez(
         from sentinel_omega.core.firmas.cimatica import retroetiquetar_patrones
         retroetiquetar_patrones(conn, eventos)
     except Exception as e:
-        logger.warning(f"Retro-etiquetado cimático falló (non-blocking): {e}")
+        logger.warning(f"Retro-etiquetado cimático falló (non-blocking): {sin_credenciales(e)}")
+
+    # «Por evento se integraría de igual forma su figura cimática»
+    # (2026-10-25): las figuras que la víspera dejó etiquetadas cruzan a la
+    # biblioteca con n_eventos+1 POR EVENTO, deduplicadas e idempotentes
+    # (tbl_cimatica_bib_eventos guarda el epoch ya integrado — corridas
+    # superpuestas del Juez no inflan el conteo).
+    try:
+        from sentinel_omega.core.firmas.biblioteca_cimatica import (
+            integrar_evento_biblioteca,
+        )
+        integrar_evento_biblioteca(conn, eventos)
+    except Exception as e:
+        logger.warning(
+            f"Integración por evento a la biblioteca falló (non-blocking): "
+            f"{sin_credenciales(e)}"
+        )
+
+    # Schumann POR EVENTO (2026-10-26): a cada evento real M5.5+ se le
+    # agrega SU Schumann — la lectura a su hora y el comportamiento de las
+    # 24 h previas — para que el registro del evento lleve el dato y su
+    # comportamiento. Idempotente por epoch.
+    try:
+        from sentinel_omega.core.schumann_vivo import enriquecer_eventos
+        enriquecer_eventos(conn, eventos)
+    except Exception as e:
+        logger.warning(
+            f"Schumann por evento falló (non-blocking): {sin_credenciales(e)}"
+        )
 
     conteo: Dict[str, int] = {}
     for r in resueltos:
@@ -128,7 +157,7 @@ def verificar_juez(
                 f"{base_a.veredicto}"
             )
         except Exception as e:
-            logger.warning(f"Molchan vivo falló (non-blocking): {e}")
+            logger.warning(f"Molchan vivo falló (non-blocking): {sin_credenciales(e)}")
 
     castigos = []
     refuerzos = []
@@ -141,9 +170,12 @@ def verificar_juez(
             res = r["resultado"]
             sev = float(r.get("severidad") or 0)
             es_padre = bot in ("padre", "padre_geo")
+            # Las ventanas de 72 h se enciman: cada fila paga o cobra solo su
+            # parte, para que un sismo cuente una vez (Juez._parte).
+            parte = float(r.get("parte", 1.0))
             if res == "FALLO":
                 # La gravedad la calcula el Juez a partir de la magnitud del
-                # evento (1 + M - 4.5) y ahora VIAJA en el veredicto. Antes se
+                # evento (1 + M - 5.5, D2) y ahora VIAJA en el veredicto. Antes se
                 # reconstruía como sqrt(severidad/10), que solo acierta si la
                 # reincidencia vale 1: medido el 2026-09-25 salía topada en 3.0
                 # el 78,6 % de las veces, o sea que perder un M5 castigaba igual
@@ -153,10 +185,14 @@ def verificar_juez(
                 if gravedad is None:
                     gravedad = (sev / 10.0) ** 0.5 if sev else 1.0
                 gravedad = max(1.0, min(3.0, float(gravedad)))
-                nuevo = castigar(conn, bot, es_padre=es_padre, gravedad=gravedad)
+                nuevo = castigar(conn, bot, es_padre=es_padre, gravedad=gravedad * parte)
                 castigos.append({"bot": bot, "peso": nuevo, "motivo": "FALLO"})
             elif res == "FALSO_POSITIVO":
-                nuevo = castigar(conn, bot, es_padre=es_padre, gravedad=1.0)
+                # P2-A (M3-M32, GO del Capitán 2026-12-04): un falso
+                # positivo castiga la mitad que fallar un M5 (gravedad 0.5,
+                # no 1.0). El clamp de castigar() se relajó a max(0.0, ...)
+                # para que el 0.5 llegue entero; el FALLO sigue en [1.0, 3.0].
+                nuevo = castigar(conn, bot, es_padre=es_padre, gravedad=0.5 * parte)
                 castigos.append({"bot": bot, "peso": nuevo, "motivo": "FALSO_POSITIVO"})
             elif res == "ACIERTO":
                 # NO todo acierto refuerza. Medido el 2026-09-25/26: el 98,9 %
@@ -175,7 +211,7 @@ def verificar_juez(
                 verdad = str(r.get("verdad") or "")
                 hubo_evento = bool(verdad) and not verdad.startswith("sin eventos")
                 if predijo in ALERT_SIGNALS and hubo_evento:
-                    nuevo = reforzar(conn, bot)
+                    nuevo = reforzar(conn, bot, parte=parte)
                     refuerzos.append({"bot": bot, "peso": nuevo})
                 else:
                     silencios_acertados += 1
@@ -187,7 +223,7 @@ def verificar_juez(
                 len(castigos), len(refuerzos), silencios_acertados,
             )
     except Exception as e:
-        logger.warning(f"Disciplina post-Juez falló (non-blocking): {e}")
+        logger.warning(f"Disciplina post-Juez falló (non-blocking): {sin_credenciales(e)}")
 
     return {"saltada": False, "resueltas": len(resueltos),
             "conteo": conteo, "viva": viva,

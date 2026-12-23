@@ -7,12 +7,13 @@ overridable with SENTINEL_DB.
 """
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import os
 import sqlite3
+import contextlib
 import sys
-import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,7 +21,7 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 from typing import Any, Dict, List, Optional
 
-from fastapi import Body, FastAPI, Query
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
@@ -32,9 +33,10 @@ for _p in (_REPO_ROOT,):
         sys.path.insert(0, str(_p))
 
 from sentinel_omega.infrastructure.database.repository import SentinelRepository
+from sentinel_omega.core.precursor.risk_calculator import classify_risk
 
 from sentinel_omega.infrastructure.dashboard.ask_faq import answer_question
-from sentinel_omega.core.precursor.baseline import evaluar_veredictos
+from sentinel_omega.core.precursor.baseline import veredicto_ganancia
 
 PHI = 1.6180339887
 TLAXCALA_LAT = 19.31
@@ -54,6 +56,16 @@ def _resolve_db() -> Path:
 DB_PATH = _resolve_db()
 DB_URI = f"file:{DB_PATH}?mode=ro"
 
+# Bots RETIRADOS (decisión del operador sobre medición): no se muestran en
+# las superficies ACTIVAS del tablero (voto, pesos de credibilidad), porque
+# ya no forman parte de la arquitectura viva. Su historia se conserva
+# append-only en la DB (TBL_PESOS_BOTS, TBL_FIRMAS, TBL_JUEZ_AUDITORIA):
+# este filtro es de PRESENTACIÓN, no borra nada.
+#   jupiter — retirado 2026-10-18: 0 alertas en 168 ciclos, 0 exigibles de
+#   27 consolidadas; sus señales únicas se redistribuyeron (xray→alfa2,
+#   trends→delta).
+BOTS_RETIRADOS = {"jupiter"}
+
 app = FastAPI(
     title="Sentinel Omega Dashboard API",
     version="0.2.0",
@@ -63,6 +75,8 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
+        "http://127.0.0.1:8128",
+        "http://localhost:8128",
         "http://127.0.0.1:5173",
         "http://localhost:5173",
         "http://127.0.0.1:5174",
@@ -78,6 +92,80 @@ app.add_middleware(
 )
 
 
+class _CursorRO:
+    """Cursor ro que ES DUEÑO de su conexión (7/D8, 2026-11-12).
+
+    El diseño anterior cacheaba UNA conexión por hilo (thread-local) y no
+    la cerraba jamás: ni método close, ni lifespan, ni middleware. El FD de
+    la DB/-wal/-shm quedaba pinzado toda la vida del proceso y el API
+    competía con el launcher por el checkpoint del WAL.
+
+    ¿Por qué no un middleware que cierre por request? Porque los endpoints
+    `def` corren en hilos del threadpool de Starlette y el `finally` del
+    middleware corre en el hilo del event loop: un close() ahí cerraría el
+    thread-local del hilo equivocado (vacío) y la conexión del worker
+    seguiría abierta. La primera versión de este parche hacía justo eso;
+    se descartó tras la revisión (ver reporte FASE 2).
+
+    Aquí no hay caché: cada consulta abre su propia conexión ro
+    (`_nueva_conexion`) y este cursor la cierra cuando se cierra el cursor
+    (close(), `with`, o el GC al perder la última referencia — CPython lo
+    ejecuta al salir del endpoint). Los llamadores solo usan
+    fetchall/fetchone/iteración, así que el duck-type basta. El coste es
+    un sqlite3.connect por consulta (~0.1-0.5 ms), despreciable frente al
+    trabajo del endpoint.
+    """
+
+    def __init__(self, conn: sqlite3.Connection, sql: str, params: tuple = ()):
+        self._conn = conn
+        self._cur = None
+        try:
+            self._cur = conn.execute(sql, params)
+        except Exception:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            self._conn = None
+            raise
+        self.description = self._cur.description
+
+    def fetchall(self):
+        return self._cur.fetchall()
+
+    def fetchone(self):
+        return self._cur.fetchone()
+
+    def fetchmany(self, size=None):
+        return self._cur.fetchmany() if size is None else self._cur.fetchmany(size)
+
+    def __iter__(self):
+        return iter(self._cur)
+
+    def close(self) -> None:
+        cur, conn = getattr(self, "_cur", None), getattr(self, "_conn", None)
+        self._cur = self._conn = None
+        for obj in (cur, conn):
+            if obj is not None:
+                try:
+                    obj.close()
+                except Exception:
+                    pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
 class ReadOnlyRepository(SentinelRepository):
     """SentinelRepository with forced URI read-only connections."""
 
@@ -85,14 +173,16 @@ class ReadOnlyRepository(SentinelRepository):
         # No llamamos a super().__init__ para evitar que get_connection()
         # dispare init_database() y bloquee la DB.
         self._db_path = db_path or str(DB_PATH)
-        self._tls = threading.local()
 
-    @property
-    def _conn_safe(self) -> sqlite3.Connection:
-        if not hasattr(self, "_tls"):
-            self._tls = threading.local()
-        if getattr(self._tls, "conn", None) is not None:
-            return self._tls.conn
+    def _nueva_conexion(self) -> sqlite3.Connection:
+        """Una conexión ro NUEVA por llamada (7/D8).
+
+        Nunca se cachea: quien la pide es dueño de cerrarla (con
+        `contextlib.closing` o vía `_CursorRO`). Las tres funciones
+        externas que recibían la conexión cacheada (cargar_pesos,
+        pesos_por_merito, resumen_nulo_lag) ahora la abren y la cierran
+        en su propio `with`.
+        """
         conn = sqlite3.connect(
             DB_URI,
             uri=True,
@@ -106,13 +196,12 @@ class ReadOnlyRepository(SentinelRepository):
             conn.row_factory = sqlite3.Row
         except Exception:
             pass
-        self._tls.conn = conn
         return conn
 
-    def _ro_execute(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
-        return self._conn_safe.execute(sql, params)
+    def _ro_execute(self, sql: str, params: tuple = ()) -> _CursorRO:
+        return _CursorRO(self._nueva_conexion(), sql, params)
 
-    def _execute(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
+    def _execute(self, sql: str, params: tuple = ()) -> _CursorRO:
         return self._ro_execute(sql, params)
 
     def get_aciertos(self, limit: int = 100) -> Dict[str, Any]:
@@ -120,7 +209,7 @@ class ReadOnlyRepository(SentinelRepository):
             dict(r)
             for r in self._ro_execute(
                 "SELECT bot_name, peso, aciertos, fallos, updated_at "
-                "FROM TBL_PESOS_BOTS ORDER BY aciertos DESC"
+                "FROM view_pesos_bots ORDER BY aciertos DESC"
             ).fetchall()
         ]
         recent = [
@@ -147,32 +236,15 @@ class ReadOnlyRepository(SentinelRepository):
         # escribiendo a la vez (usuario + root) y se marcaron 603 veredictos
         # duplicados con `en_vivo=0`. La vista `viva_real` sólo filtra por fase,
         # así que sin esta cláusula esos 603 vuelven a entrar en la cuenta.
-        counts = {
-            r["resultado"]: r["n"]
-            for r in self._ro_execute(
-                """SELECT resultado, COUNT(*) AS n
-                   FROM TBL_JUEZ_AUDITORIA
-                   WHERE resultado IN ('ACIERTO','FALLO','FALSO_POSITIVO')
-                     AND fase = 'viva'
-                     AND COALESCE(en_vivo, 1) = 1
-                   GROUP BY resultado"""
-            ).fetchall()
-        }
-        aciertos = int(counts.get("ACIERTO", 0))
-        fallos = int(counts.get("FALLO", 0))
-        fps = int(counts.get("FALSO_POSITIVO", 0))
-        total = max(aciertos + fallos + fps, 1)
-        # Y la asertividad no se sirve sola: cuenta como acierto cada silencio
-        # en el que no pasó nada, y eso es casi todo. Al lado va la ganancia.
-        filas = [
-            (r["verdad"] or "", r["resultado"] or "")
-            for r in self._ro_execute(
-                "SELECT verdad, resultado FROM TBL_JUEZ_AUDITORIA "
-                "WHERE fase = 'viva' AND COALESCE(en_vivo, 1) = 1 "
-                "AND resultado != 'PENDIENTE' AND verdad != ''"
-            ).fetchall()
-        ]
-        m = evaluar_veredictos(filas)
+        # La vara viene de la capa ETL (`v_out_vara_viva`, 2026-12-22): la misma
+        # fila que leen /api/bots, el Dash, la MiniApp y el vigilante. Antes
+        # los conteos de aquí no excluían las verdades vacías y su Molchan sí.
+        v = self._ro_execute(
+            "SELECT * FROM v_out_vara_viva WHERE alcance = 'todos'").fetchone()
+        v = dict(v) if v else {}
+        aciertos = int(v.get("aciertos") or 0)
+        fallos = int(v.get("fallos") or 0)
+        fps = int(v.get("falsos_positivos") or 0)
         return {
             "pesos": pesos,
             "recent": recent,
@@ -180,20 +252,22 @@ class ReadOnlyRepository(SentinelRepository):
                 "aciertos": aciertos,
                 "fallos": fallos,
                 "falsos_positivos": fps,
-                "asertividad": aciertos / total,
+                # Sin veredictos no hay asertividad: None, no 0.
+                "asertividad": v.get("asertividad"),
                 "total_resueltos": aciertos + fallos + fps,
                 "asertividad_nota": (
                     "Cuenta como acierto cada silencio en el que no pasó nada; "
                     "la calma es el 98 % de las ventanas. Para saber si el "
                     "sistema aporta información, mirar ganancia_real."
                 ),
-                "ganancia_real": m.ganancia if m else None,
-                "precision_alarma": m.precision if m else None,
-                "tasa_base": m.tasa_base if m else None,
-                "asertividad_bot_mudo": m.asertividad_muda if m else None,
-                "veredicto_ganancia": m.veredicto if m else None,
-                "eventos_detectados": m.detectados if m else None,
-                "eventos_totales": m.con_evento if m else None,
+                "ganancia_real": v.get("ganancia"),
+                "precision_alarma": v.get("precision"),
+                "tasa_base": v.get("tasa_base"),
+                "asertividad_bot_mudo": v.get("asertividad_muda"),
+                "veredicto_ganancia": veredicto_ganancia(v.get("ganancia")) if v else None,
+                "eventos_detectados": v.get("detectados"),
+                "eventos_totales": v.get("con_evento"),
+                "fuente": "v_out_vara_viva",
             },
         }
 
@@ -208,7 +282,7 @@ class ReadOnlyRepository(SentinelRepository):
             p
             for p in precs
             if str(p.get("nivel_riesgo", "")).upper() in ("HIGH", "CRITICAL")
-            or float(p.get("fantasma") or 0) >= 5.0
+            or classify_risk(float(p.get("fantasma") or 0)) in ("HIGH", "CRITICAL")
         ]
         # Fulguraciones GOES (Alfa-2): M/X class en últimas 24 h = alerta potencial
         # (Las alertas FULGURACION_X/M se despachan por Telegram vía consensus_vigilante;
@@ -218,7 +292,8 @@ class ReadOnlyRepository(SentinelRepository):
             flare_rows = self._ro_execute(
                 """SELECT timestamp_blk, flux_max, flux_avg
                    FROM tbl_xray_vivo
-                   WHERE timestamp_blk >= datetime('now', '-24 hours')
+                   WHERE banda='0.1-0.8nm'
+                     AND timestamp_blk >= datetime('now', '-24 hours')
                      AND flux_max >= 1e-5
                    ORDER BY timestamp_blk DESC LIMIT ?""",
                 (limit,),
@@ -282,21 +357,24 @@ def _columnas(tabla: str) -> set:
     diseno: lo que no se midio se ve distinto de lo que midio cero).
     """
     try:
-        return {r[1] for r in _repo._ro_execute(f"PRAGMA table_info({tabla})")}
+        with contextlib.closing(_repo._ro_execute(f"PRAGMA table_info({tabla})")) as cur:
+            return {r[1] for r in cur}
     except Exception:
         return set()
 
 
 def _rows(sql: str, params: tuple = ()) -> List[Dict[str, Any]]:
     try:
-        return [dict(r) for r in _repo._ro_execute(sql, params).fetchall()]
+        with contextlib.closing(_repo._ro_execute(sql, params)) as cur:
+            return [dict(r) for r in cur.fetchall()]
     except Exception:
         return []
 
 
 def _scalar(sql: str, params: tuple = (), default: Any = 0) -> Any:
     try:
-        row = _repo._ro_execute(sql, params).fetchone()
+        with contextlib.closing(_repo._ro_execute(sql, params)) as cur:
+            row = cur.fetchone()
         if row is None:
             return default
         return row[0]
@@ -322,6 +400,16 @@ def _overview_payload() -> Dict[str, Any]:
     latest_prec = precs[0] if precs else None
     latest_ciclo = cycles[0] if cycles else None
     latest_muro = muro[0] if muro else None
+    # M7/D11: el denominador del muro lo define el modulo (WALL_MEMBERS,
+    # 4 tras retirar el financiero), no el front. Import perezoso como
+    # los demas de este archivo; si falla, total_walls queda None y el
+    # front usa su fallback (4). /api/unificado reutiliza este mismo
+    # dict (ov.get("muro")), asi que el campo llega a los dos endpoints.
+    try:
+        from sentinel_omega.core.precursor.muro_cinco_eventos import WALL_MEMBERS
+        total_walls = len(WALL_MEMBERS)
+    except Exception:
+        total_walls = None
     last_cycle_ts = latest_ciclo.get("timestamp") if latest_ciclo else None
     now = time.time()
     stale = True if last_cycle_ts is None else (now - float(last_cycle_ts)) > STALE_SECONDS
@@ -342,6 +430,7 @@ def _overview_payload() -> Dict[str, Any]:
             "walls_active": latest_muro.get("walls_active") if latest_muro else (
                 latest_ciclo.get("muro_walls_active") if latest_ciclo else None
             ),
+            "total_walls": total_walls,
             "muro_breach": bool(latest_muro.get("muro_breach")) if latest_muro else (
                 bool(latest_ciclo.get("muro_breach")) if latest_ciclo else False
             ),
@@ -370,6 +459,7 @@ def health() -> Dict[str, Any]:
     last_cycle_ts = _scalar("SELECT timestamp FROM TBL_CICLOS ORDER BY timestamp DESC LIMIT 1", default=None)
     now = time.time()
     stale = True if last_cycle_ts is None else (now - float(last_cycle_ts)) > STALE_SECONDS
+    # Contar total de filas de la fuente (como estaba antes)
     fuente = int(_scalar("SELECT COUNT(*) FROM tbl_eventos_sismicos_fuente", default=0) or 0)
     antiguedad = None if last_cycle_ts is None else max(0.0, now - float(last_cycle_ts))
     # El estado tiene que mirar si el sistema ESTÁ CORRIENDO, no solo si el
@@ -511,12 +601,28 @@ def alertas(limit: int = Query(50, ge=1, le=200)) -> Dict[str, Any]:
 
 @app.get("/api/agente")
 def agente() -> Dict[str, Any]:
+    """Salud del agente: los dos modelos Sentinel + Ollama + últimas tareas.
+
+    Re-apuntado 2026-12-08: sigue llamando agent_health() sin cambio de
+    interfaz, pero la respuesta expone SOLO el esquema nuevo (modelos /
+    ollama / ultimas_tareas del almacén JSONL) y no propaga ningún campo
+    del agente anterior. Dato ausente = null ("sin dato"), nunca 0.
+    """
     try:
         from sentinel_omega.infrastructure.messaging.agent_bridge import agent_health
 
         data = agent_health() or {}
-        data["available"] = True
-        return _jsonable(data)
+        return _jsonable(
+            {
+                "available": True,
+                "ollama_ok": data.get("ollama_ok"),
+                "ollama_models": data.get("ollama_models"),
+                "ollama_error": data.get("ollama_error"),
+                "modelos": data.get("modelos"),
+                "ultimas_tareas": data.get("ultimas_tareas"),
+                "task_store": data.get("task_store"),
+            }
+        )
     except Exception as exc:
         return {"available": False, "reason": str(exc)}
 
@@ -586,7 +692,10 @@ def correlaciones() -> Dict[str, Any]:
 
 @app.get("/api/bots")
 def bots() -> Dict[str, Any]:
-    rows = _rows("SELECT bot_name, peso, aciertos, fallos, updated_at FROM TBL_PESOS_BOTS ORDER BY bot_name")
+    rows = _rows("SELECT bot_name, peso, aciertos, fallos, updated_at FROM view_pesos_bots ORDER BY bot_name")
+    # Los RETIRADOS no se sirven en las superficies activas (ver BOTS_RETIRADOS
+    # arriba): su peso congelado junto a los vivos se lee como «todavía vota».
+    rows = [r for r in rows if str(r.get("bot_name") or "").lower() not in BOTS_RETIRADOS]
 
     # ── El MARCADOR no es el VOTO (2026-10-08) ──────────────────────────────
     #
@@ -601,9 +710,21 @@ def bots() -> Dict[str, Any]:
     # no llega al voto». El tablero mostraba solo el marcador, que es el que
     # engana.
     #
-    # Y hoy el merito esta ENCENDIDO e INERTE: pide >=50 ventanas de fase viva
-    # y hay 36, asi que `meritos_aplicados = 0` y el voto cae al marcador. Eso
-    # tambien se sirve, porque es la mitad que explica el numero.
+    # Y hoy el merito esta ENCENDIDO y APLICA: pide >=50 ventanas de fase viva
+    # por bot y hay 585 (minimo por bot, fase='viva' con veredicto; medido
+    # 2026-11-26), asi que `meritos_aplicados = 8` y el voto es por merito.
+    # (Antes: "hay 36" — cifra del 2026-09-25, stale desde el rebuild.)
+    # C-B15: voto y mérito comparten UNA sola conexión (snapshot atómico).
+    # Se abre una vez aquí; si no se puede abrir, los dos bloques caen por
+    # su vía fail-soft de siempre (voto no disponible / merito_error) y el
+    # endpoint sigue respondiendo 200 (C-M16: el 200 no cambia sin GO).
+    # Se cierra en el finally del bloque del mérito (abajo).
+    try:
+        _con_bots = _repo._nueva_conexion()
+        _error_con_bots = None
+    except Exception as _e_con:  # noqa: BLE001
+        _con_bots = None
+        _error_con_bots = f"{type(_e_con).__name__}: {_e_con}"
     voto: Dict[str, float] = {}
     voto_meta: Dict[str, Any] = {"disponible": False}
     try:
@@ -613,11 +734,16 @@ def bots() -> Dict[str, Any]:
         _juez = getattr(_cfg, "juez", None)
         _por_merito = bool(getattr(_juez, "peso_por_merito", False))
         _minimo = int(getattr(_juez, "minimo_ventanas", 50))
-        _p = cargar_pesos(_repo._conn_safe, por_merito=_por_merito,
+        if _con_bots is None:
+            raise RuntimeError(_error_con_bots or "sin conexión a la DB")
+        _p = cargar_pesos(_con_bots, por_merito=_por_merito,
                           minimo_ventanas=_minimo)
         _aplic = int(_p.pop("_meritos_aplicados", 0) or 0)
         _comp = int(_p.pop("_competencias_aplicadas", 0) or 0)
         voto = {str(k).lower(): float(v) for k, v in _p.items()}
+        # Un retirado no vota: fuera del dict del voto también, o el front lo
+        # volvería a dibujar si algún día itera `voto` en vez de `items`.
+        voto = {k: v for k, v in voto.items() if k not in BOTS_RETIRADOS}
         voto_meta = {
             "disponible": True,
             "por_merito_pedido": _por_merito,
@@ -629,6 +755,7 @@ def bots() -> Dict[str, Any]:
                         "el marcador almacenado --- el merito no tiene evidencia")),
         }
     except Exception as e:  # noqa: BLE001 — el tablero sirve igual
+        logger.warning("No se pudo calcular el voto por mérito: %s", e)
         voto_meta = {"disponible": False, "error": str(e)[:160]}
 
     # Cuanta memoria de cada bot es EXIGIBLE: consolidada Y que discrimina.
@@ -639,13 +766,20 @@ def bots() -> Dict[str, Any]:
             " SUM(CASE WHEN estado='consolidada' THEN 1 ELSE 0 END) consolidadas, "
             " SUM(CASE WHEN estado='consolidada' AND COALESCE(exigible,1)=1 "
             "          THEN 1 ELSE 0 END) exigibles "
-            "FROM TBL_FIRMAS GROUP BY bot_name"
+            "FROM view_firmas GROUP BY bot_name"
         ):
             exigibles[str(r.get("bot_name") or "").lower()] = {
                 "consolidadas": int(r.get("consolidadas") or 0),
                 "exigibles": int(r.get("exigibles") or 0),
             }
 
+    # La vara canónica por bot (capa ETL, 2026-12-22), AL LADO de la
+    # asertividad del marcador: esa sigue saliendo de TBL_PESOS_BOTS (sin
+    # falsas alarmas) porque la SPA la dibuja; cambiar qué significa ese
+    # campo es decisión del Capitán. Estos campos sí son la vara viva.
+    vara_bot = {str(v.get("bot_name") or "").lower(): v for v in _rows(
+        "SELECT bot_name, ventanas, asertividad, asertividad_muda, ganancia "
+        "FROM v_out_vara_viva WHERE alcance = 'bot'")} if _table_exists("v_out_vara_viva") else {}
     enriched = []
     sum_a = sum_f = 0
     padre = None
@@ -662,6 +796,10 @@ def bots() -> Dict[str, Any]:
             **r,
             "asertividad_viva_individual": rate,
             "n": den,
+            "vara_asertividad": vara_bot.get(nombre_l, {}).get("asertividad"),
+            "vara_asertividad_muda": vara_bot.get(nombre_l, {}).get("asertividad_muda"),
+            "vara_ganancia": vara_bot.get(nombre_l, {}).get("ganancia"),
+            "vara_ventanas": vara_bot.get(nombre_l, {}).get("ventanas"),
             # El voto, al lado del marcador. None cuando no se pudo calcular:
             # no se rellena con el marcador para que no parezcan lo mismo.
             "peso_voto": voto.get(nombre_l),
@@ -692,6 +830,11 @@ def bots() -> Dict[str, Any]:
         nombre = str(r.get("bot_name") or "").lower()
         if nombre in con_peso:
             continue
+        # Los retirados tampoco entran por la vía de notificador: su historia
+        # en TBL_JUEZ_AUDITORIA sigue viva (append-only), pero el tablero de
+        # estado activo no los lista.
+        if nombre in BOTS_RETIRADOS:
+            continue
         a = int(r.get("aciertos") or 0)
         f = int(r.get("fallos") or 0)
         d = a + f
@@ -709,26 +852,41 @@ def bots() -> Dict[str, Any]:
     # refuerza cada ventana, así que los bots se pegan al techo (8 de 9 el
     # 2026-09-25) y dejan de informar. `merito` mide lo otro: cuánto ahorra cada
     # bot frente a callarse siempre, en la moneda del Juez.
-    # `_conn_safe` es una @property, asi que SIN parentesis ya devuelve la
-    # conexion. (Nota para quien venga: el 2026-10-08 lo confundi con un metodo,
-    # le puse `()` «arreglandolo» y lo rompi --- `sqlite3.Connection` es
-    # invocable y el error sale raro, `function takes exactly 1 argument`.)
+    # 7/D8 2026-11-12: la conexión ya NO es una @property cacheada:
+    # cada llamada abre la suya (`_nueva_conexion`) y la cierra en el
+    # `with`. (El 2026-10-08 la vieja `_conn_safe` se confundió con un
+    # método, se le puso `()` "arreglándola" y se rompió --- `sqlite3.
+    # Connection` es invocable y el error sale raro, `function takes
+    # exactly 1 argument`. Ese comentario vivía aquí; la lección queda.)
     #
-    # El merito sale VACIO, y no por un fallo: `pesos_por_merito` pide >=50
-    # ventanas de `fase='viva'` por bot y hay 36, asi que devuelve `{}` con todo
-    # derecho. Lo que cambia aqui es que el `except` ya no es mudo: un fallo de
-    # verdad se distingue de «no hay evidencia todavia», y las dos cosas se
-    # sirven al front en vez de dejar un hueco indistinguible (regla 3 del
-    # diseno del tablero).
+    # El merito YA NO sale vacio: `pesos_por_merito` pide >=50 ventanas de
+    # `fase='viva'` por bot y hoy hay 585 (minimo por bot, con veredicto;
+    # medido 2026-11-26), asi que aplica 8/8. Si algun dia vuelve a salir
+    # vacio es porque un bot no llega al minimo, no por un fallo: un fallo
+    # de verdad se distingue de «no hay evidencia todavia», y las dos cosas
+    # se sirven al front en vez de dejar un hueco indistinguible (regla 3
+    # del diseno del tablero). (Antes: "hay 36" — cifra del 2026-09-25.)
     merito: Dict[str, Dict[str, Any]] = {}
     merito_error = None
     try:
         from sentinel_omega.core.juez.pesos import pesos_por_merito
-        merito = pesos_por_merito(_repo._conn_safe)
+        if _con_bots is None:
+            raise RuntimeError(_error_con_bots or "sin conexión a la DB")
+        merito = pesos_por_merito(_con_bots)
     except Exception as e:  # noqa: BLE001 — el endpoint responde igual
         merito_error = f"{type(e).__name__}: {e}"
         logger.warning("No se pudo calcular el merito de los bots: %s",
                        merito_error)
+    finally:
+        if _con_bots is not None:
+            _con_bots.close()
+    # Unidades del mérito (C-M7): `merito`/`merito_ahorro` son por EPISODIO
+    # (peso = 1 + ahorro; ahorro = (coste_mudo - coste) / coste_mudo);
+    # `merito_detectados`/`merito_eventos`/`merito_falsos_positivos` son
+    # por VENTANA (descriptivos de evaluar_veredictos); los cinco campos
+    # `merito_coste*` / `merito_episodios*` / `merito_eventos_perdidos`
+    # son por EPISODIO (coste_por_episodio). Nada se renombra ni se quita:
+    # lo que dibuja el tablero sigue igual (aditivo).
     for item in enriched:
         m = merito.get(str(item.get("bot_name") or "").lower())
         if m:
@@ -737,6 +895,11 @@ def bots() -> Dict[str, Any]:
             item["merito_detectados"] = m["detectados"]
             item["merito_eventos"] = m["eventos"]
             item["merito_falsos_positivos"] = m["falsos_positivos"]
+            item["merito_coste"] = m["coste"]
+            item["merito_coste_mudo"] = m["coste_mudo"]
+            item["merito_episodios"] = m["episodios"]
+            item["merito_episodios_falsa_alarma"] = m["episodios_falsa_alarma"]
+            item["merito_eventos_perdidos"] = m["eventos_perdidos"]
 
     # La asertividad de arriba NO SE LEE SOLA. Es aciertos/(aciertos+fallos) de
     # TBL_PESOS_BOTS, así que (a) cuenta como acierto cada «dije calma y hubo
@@ -748,36 +911,34 @@ def bots() -> Dict[str, Any]:
     molchan = None
     falsos_positivos_total = None
     veredictos_sistema = None
-    if _table_exists("TBL_JUEZ_AUDITORIA"):
-        filas = [
-            (r.get("verdad") or "", r.get("resultado") or "")
-            for r in _rows(
-                "SELECT verdad, resultado FROM viva_real "
-                "WHERE COALESCE(en_vivo, 1) = 1 "
-                "AND resultado != 'PENDIENTE' AND verdad != ''"
-            )
-        ]
-        molchan = evaluar_veredictos(filas)
+    if _table_exists("v_out_vara_viva"):
+        # Capa ETL (2026-12-22): la misma fila que el resumen, el Dash, la
+        # MiniApp y el vigilante. Los conteos y el Molchan salen del MISMO
+        # universo (antes los conteos no excluían las verdades vacías).
+        from sentinel_omega.infrastructure.etl.vara import a_resultado
+        fila = next(iter(_rows("SELECT * FROM v_out_vara_viva WHERE alcance = 'todos'")), None)
+        molchan = a_resultado(fila)
         # Los falsos positivos se exponen explícitamente porque la asertividad
         # los deja FUERA del denominador. Sin este número el tablero no puede
         # dibujar la proporción real de veredictos, y 1.651 falsas alarmas
         # desaparecen detrás de un 98,6 % que suena impecable.
-        conteo = {
-            str(r["resultado"]): int(r["n"] or 0)
-            for r in _rows(
-                "SELECT resultado, COUNT(*) AS n FROM viva_real "
-                "WHERE COALESCE(en_vivo, 1) = 1 "
-                "AND resultado IN ('ACIERTO','FALLO','FALSO_POSITIVO') "
-                "GROUP BY resultado"
-            )
-        }
-        veredictos_sistema = {
-            "aciertos": conteo.get("ACIERTO", 0),
-            "falsos_positivos": conteo.get("FALSO_POSITIVO", 0),
-            "fallos": conteo.get("FALLO", 0),
-            "fuente": "viva_real WHERE COALESCE(en_vivo,1)=1",
-        }
-        falsos_positivos_total = conteo.get("FALSO_POSITIVO", 0)
+        if fila:
+            veredictos_sistema = {
+                "aciertos": int(fila["aciertos"]),
+                "falsos_positivos": int(fila["falsos_positivos"]),
+                "fallos": int(fila["fallos"]),
+                "fuente": "v_out_vara_viva (viva_real, en_vivo=1, con verdad)",
+            }
+            falsos_positivos_total = int(fila["falsos_positivos"])
+
+    # C-M16: bandera de degradado (el 200 NO cambia sin GO de Elán).
+    # True cuando el núcleo (voto por mérito y/o mérito) no se pudo
+    # calcular: el tablero y el concilio la leen en vez de inferir la
+    # rotura de un 200 silencioso. `_rows` sigue devolviendo [] en
+    # fallo (fail-soft); una rotura total de la DB también pone
+    # degradado=true porque voto y mérito usan la misma conexión
+    # (C-B15) y caen los dos.
+    degradado = (not voto_meta.get("disponible")) or (merito_error is not None)
 
     return _jsonable(
         {
@@ -794,6 +955,7 @@ def bots() -> Dict[str, Any]:
                 "pudo calcular y el voto cayo al marcador."),
             "voto": voto_meta,
             "merito_error": merito_error,
+            "degradado": degradado,
             "firmas_nota": (
                 "`firmas_consolidadas` es recurrencia; `firmas_exigibles` son "
                 "las que emparejan eventos MAS que calma. Son dos cosas "
@@ -804,6 +966,12 @@ def bots() -> Dict[str, Any]:
             "caption": "TBL_PESOS_BOTS es un SNAPSHOT (no serie temporal). Curva de aprendizaje: /api/aprendizaje desde TBL_JUEZ_AUDITORIA fase=viva. Los bots con rol=notificador operan sin peso: avisan, no votan.",
             "items": enriched,
             "asertividad_viva_global": (sum_a / den) if den else None,
+            # La vara canónica de todos los veredictos (capa ETL, 2026-12-22):
+            # la que la SPA muestra desde ese día; la de arriba sale del
+            # marcador y excluye las falsas alarmas.
+            "vara_asertividad_global": molchan.asertividad if molchan else None,
+            "vara_asertividad_muda_global": molchan.asertividad_muda if molchan else None,
+            "vara_ventanas_global": molchan.ventanas if molchan else None,
             "asertividad_excluye_falsos_positivos": True,
             "asertividad_nota": (
                 "Cuenta como acierto cada silencio en el que no pasó nada (la "
@@ -842,7 +1010,7 @@ def bots() -> Dict[str, Any]:
 
 @app.get("/api/sesgo")
 def sesgo() -> Dict[str, Any]:
-    if not _table_exists("tbl_sesgo_aprendizaje"):
+    if not _table_exists("view_sesgo_aprendizaje"):
         return {"present": False, "items": [], "source": "tbl_sesgo_aprendizaje"}
     # `falsa_alarma` y `ganancia` entraron el 2026-10-07. Sin ellas este
     # endpoint servia «causal 0,95» como si fuera un logro, cuando la falsa
@@ -859,7 +1027,7 @@ def sesgo() -> Dict[str, Any]:
     if "consolidadas_sin_exigir" in cols:
         campos += ["consolidadas_sin_exigir"]
     items = _rows(
-        f"SELECT {', '.join(campos)} FROM tbl_sesgo_aprendizaje ORDER BY bot")
+        f"SELECT {', '.join(campos)} FROM view_sesgo_aprendizaje ORDER BY bot")
     caption = (
         "`causal` son los eventos que la memoria reconoce; `falsa_alarma`, "
         "cuanta CALMA empareja igual. La GANANCIA es la resta, y es el numero "
@@ -938,11 +1106,99 @@ def aprendizaje() -> Dict[str, Any]:
 
 @app.get("/api/firmas")
 def firmas() -> Dict[str, Any]:
-    if not _table_exists("TBL_FIRMAS"):
+    if not _table_exists("view_firmas"):
         return {"present": False, "by_clase": [], "total": 0}
-    by_clase = _rows("SELECT event_class AS clase, COUNT(*) AS n FROM TBL_FIRMAS GROUP BY event_class ORDER BY n DESC")
-    total = int(_scalar("SELECT COUNT(*) FROM TBL_FIRMAS") or 0)
+    by_clase = _rows("SELECT event_class AS clase, COUNT(*) AS n FROM view_firmas GROUP BY event_class ORDER BY n DESC")
+    total = int(_scalar("SELECT COUNT(*) FROM view_firmas") or 0)
     return _jsonable({"present": True, "source": "TBL_FIRMAS", "total": total, "by_clase": by_clase})
+
+
+@app.get("/api/firmas-espacio")
+def firmas_espacio(
+    limit: int = Query(2000, ge=1, le=10000),
+    bot: Optional[str] = Query(None),
+    estado: Optional[str] = Query(None),
+) -> Dict[str, Any]:
+    """Espacio de firmas: vectores features_json listos para proyección MDS/PCA.
+
+    Devuelve cada firma con sus features numéricos parseados, metadatos
+    (bot, clase, recurrencia, estado, discriminación, exigible) y la lista
+    de todas las claves de feature encontradas. El front aplica MDS/PCA
+    para proyectar a 2D/3D y colorear por clase de evento.
+
+    Regla de diseño 3: un .onnx en disco no es un modelo que acierte;
+    aquí una firma en disco no es conocimiento demostrado — `exigible` y
+    `discriminacion` son los campos que deciden.
+    """
+    if not _table_exists("view_firmas"):
+        return {"present": False, "firmas": [], "feature_keys": [], "total": 0}
+
+    where = "WHERE 1=1"
+    params: list = []
+    if bot:
+        where += " AND lower(bot_name) = lower(?)"
+        params.append(bot)
+    if estado:
+        where += " AND lower(estado) = lower(?)"
+        params.append(estado)
+
+    rows = _rows(
+        f"""SELECT firma_id, bot_name, event_class, id_nodo, features_json,
+                   ventana_horas, recurrencia, estado, primera_vista, ultima_vista,
+                   discriminacion, exigible, discrimina_lift
+            FROM view_firmas {where}
+            ORDER BY firma_id DESC LIMIT ?""",
+        tuple(params + [limit]),
+    )
+
+    if not rows:
+        return {"present": False, "firmas": [], "feature_keys": [], "total": 0}
+
+    # Recopilar todas las claves de feature numérico presentes en cualquier firma.
+    all_keys: set = set()
+    parsed: list = []
+    for r in rows:
+        try:
+            feats = json.loads(r.get("features_json") or "{}")
+        except (json.JSONDecodeError, TypeError):
+            feats = {}
+        num_feats = {k: v for k, v in feats.items() if isinstance(v, (int, float))}
+        all_keys.update(num_feats.keys())
+        parsed.append({**r, "features": num_feats})
+
+    feature_keys = sorted(all_keys)
+
+    # Construir matriz de features (firma × feature) con 0 para faltantes.
+    firmas_out = []
+    for r in parsed:
+        feats = r["features"]
+        vector = [float(feats.get(k, 0) or 0) for k in feature_keys]
+        firmas_out.append({
+            "firma_id": r.get("firma_id"),
+            "bot_name": r.get("bot_name"),
+            "event_class": r.get("event_class"),
+            "id_nodo": r.get("id_nodo"),
+            "recurrencia": r.get("recurrencia"),
+            "estado": r.get("estado"),
+            "discriminacion": r.get("discriminacion"),
+            "exigible": r.get("exigible"),
+            "discrimina_lift": r.get("discrimina_lift"),
+            "primera_vista": r.get("primera_vista"),
+            "ultima_vista": r.get("ultima_vista"),
+            "features": vector,
+            "feature_keys": feature_keys,  # mismo orden para todo el lote
+        })
+
+    return _jsonable({
+        "present": True,
+        "source": "TBL_FIRMAS",
+        "total": len(firmas_out),
+        "feature_keys": feature_keys,
+        "firmas": firmas_out,
+        "nota": "Cada firma tiene un vector de features del mismo orden que feature_keys. " +
+                "Valores faltantes = 0. Aplicar MDS/PCA sobre la matriz features×firmas " +
+                "para proyectar a 2D/3D. UMBRAL 0,80 = distancia mínima de similitud.",
+    })
 
 
 @app.get("/api/modelos")
@@ -1063,7 +1319,8 @@ def lag() -> Dict[str, Any]:
     # La consulta vive en `signature_engine` porque este mismo número lo pintan
     # cuatro superficies; cuatro copias serían cuatro sitios donde volver a
     # desincronizarse, que es justo lo que pasó hoy.
-    _res = resumen_nulo_lag(_repo._conn_safe)
+    with contextlib.closing(_repo._nueva_conexion()) as _con:
+        _res = resumen_nulo_lag(_con)
     nulo: Dict[str, Any] = {"disponible": False}
     if _res is not None:
         nulo = dict(_res)
@@ -1082,9 +1339,9 @@ def lag() -> Dict[str, Any]:
             if _table_exists("tbl_factores_lag")
             else [],
             "anticipacion": _rows(
-                "SELECT event_class, lag_promedio_h, lag_max_h, lag_min_h, n_eventos, updated_at FROM tbl_lag_anticipacion ORDER BY lag_promedio_h DESC"
+                "SELECT event_class, lag_promedio_h, lag_max_h, lag_min_h, n_eventos, updated_at FROM view_lag_anticipacion ORDER BY lag_promedio_h DESC"
             )
-            if _table_exists("tbl_lag_anticipacion")
+            if _table_exists("view_lag_anticipacion")
             else [],
             "nulo": nulo,
             "anticipacion_solo_especificas": nulo.get("disponible", False),
@@ -1279,12 +1536,12 @@ def telemetry() -> Dict[str, Any]:
     c0 = ciclo[0] if ciclo else {}
 
     usgs_ts = _scalar("SELECT MAX(timestamp) FROM TBL_HISTORICO_SISMICO", default=None)
-    usgs_n = int(_scalar("SELECT COUNT(*) FROM TBL_HISTORICO_SISMICO", default=0) or 0)
-    usgs_m45 = int(_scalar("SELECT COUNT(*) FROM TBL_HISTORICO_SISMICO WHERE magnitude>=4.5", default=0) or 0)
+    usgs_n = int(_scalar("SELECT COUNT(*) FROM TBL_HISTORICO_SISMICO WHERE (duplicado_de IS NULL OR duplicado_de = '')", default=0) or 0)
+    usgs_m45 = int(_scalar("SELECT COUNT(*) FROM TBL_HISTORICO_SISMICO WHERE magnitude>=4.5 AND (duplicado_de IS NULL OR duplicado_de = '')", default=0) or 0)
 
-    clima_ts = _scalar("SELECT MAX(timestamp_blk) FROM tbl_clima_espacial_raw", default=None) if _table_exists("tbl_clima_espacial_raw") else None
-    clima_n = int(_scalar("SELECT COUNT(*) FROM tbl_clima_espacial_raw", default=0) or 0) if _table_exists("tbl_clima_espacial_raw") else 0
-    clima_last = _rows("SELECT timestamp_blk, bz_promedio, viento_solar_avg, kp_max, proton_flux_10mev FROM tbl_clima_espacial_raw ORDER BY timestamp_blk DESC LIMIT 1") if clima_n else []
+    clima_ts = _scalar("SELECT MAX(timestamp_blk) FROM view_clima_espacial", default=None) if _table_exists("view_clima_espacial") else None
+    clima_n = int(_scalar("SELECT COUNT(*) FROM view_clima_espacial", default=0) or 0) if _table_exists("view_clima_espacial") else 0
+    clima_last = _rows("SELECT timestamp_blk, bz_promedio, viento_solar_avg, kp_max, proton_flux_10mev FROM view_clima_espacial ORDER BY timestamp_blk DESC LIMIT 1") if clima_n else []
     cl0 = clima_last[0] if clima_last else {}
 
     sch_ts = _scalar("SELECT MAX(timestamp_blk) FROM tbl_schumann_vivo", default=None) if _table_exists("tbl_schumann_vivo") else None
@@ -1292,8 +1549,8 @@ def telemetry() -> Dict[str, Any]:
     sch_last = _rows("SELECT timestamp_blk, schumann_hz, schumann_activity FROM tbl_schumann_vivo ORDER BY timestamp_blk DESC LIMIT 1") if sch_n else []
     s0 = sch_last[0] if sch_last else {}
 
-    astro_ts = _scalar("SELECT MAX(timestamp_blk) FROM tbl_astronomia_cinematica", default=None) if _table_exists("tbl_astronomia_cinematica") else None
-    astro_n = int(_scalar("SELECT COUNT(*) FROM tbl_astronomia_cinematica", default=0) or 0) if _table_exists("tbl_astronomia_cinematica") else 0
+    astro_ts = _scalar("SELECT MAX(timestamp_blk) FROM view_astronomia_cinematica", default=None) if _table_exists("view_astronomia_cinematica") else None
+    astro_n = int(_scalar("SELECT COUNT(*) FROM view_astronomia_cinematica", default=0) or 0) if _table_exists("view_astronomia_cinematica") else 0
 
     cob_ts = _scalar("SELECT MAX(timestamp_blk) FROM tbl_cobertura_satelital", default=None) if _table_exists("tbl_cobertura_satelital") else None
     cob_n = int(_scalar("SELECT COUNT(*) FROM tbl_cobertura_satelital", default=0) or 0) if _table_exists("tbl_cobertura_satelital") else 0
@@ -1303,8 +1560,8 @@ def telemetry() -> Dict[str, Any]:
     delta_ts = _scalar("SELECT MAX(timestamp_blk) FROM tbl_delta_cross", default=None) if _table_exists("tbl_delta_cross") else None
     delta_n = int(_scalar("SELECT COUNT(*) FROM tbl_delta_cross", default=0) or 0) if _table_exists("tbl_delta_cross") else 0
 
-    psi_ts = _scalar("SELECT MAX(timestamp_blk) FROM tbl_psique_financiera", default=None) if _table_exists("tbl_psique_financiera") else None
-    psi_n = int(_scalar("SELECT COUNT(*) FROM tbl_psique_financiera", default=0) or 0) if _table_exists("tbl_psique_financiera") else 0
+    psi_ts = _scalar("SELECT MAX(timestamp_blk) FROM view_psique_financiera", default=None) if _table_exists("view_psique_financiera") else None
+    psi_n = int(_scalar("SELECT COUNT(*) FROM view_psique_financiera", default=0) or 0) if _table_exists("view_psique_financiera") else 0
 
     locf_n = int(_scalar("SELECT COUNT(*) FROM tbl_locf_cache", default=0) or 0) if _table_exists("tbl_locf_cache") else 0
     locf_items = _rows("SELECT source_key, updated_at FROM tbl_locf_cache ORDER BY source_key") if locf_n else []
@@ -1340,14 +1597,14 @@ def telemetry() -> Dict[str, Any]:
         ),
         _src(
             "noaa_bz_viento", "NOAA Bz / viento solar",
-            "tbl_clima_espacial_raw (OMNI2/backcast)", clima_ts, clima_n,
+            "view_clima_espacial (OMNI2/backcast)", clima_ts, clima_n,
             "TBL_PRECURSORES_COSMICOS.bz_nT + viento_km_s",
             {"bz_nT": p0.get("bz_nT"), "viento_km_s": p0.get("viento_km_s"), "bz2": bz2, "viento_term": viento_term, "precursor_ts": p0.get("timestamp")},
             "Crudo histórico en clima_espacial_raw. Lo que usa Fantasma es Bz² y viento×0.02 del último precursor. Si el crudo termina en 2025, es backcast, no el loop vivo.",
         ),
         _src(
             "kp", "Kp (NOAA / GFZ Potsdam)",
-            "tbl_clima_espacial_raw.kp_max", clima_ts, clima_n,
+            "view_clima_espacial.kp_max", clima_ts, clima_n,
             "TBL_PRECURSORES_COSMICOS.kp",
             {"kp_precursor": p0.get("kp"), "kp_max_raw": cl0.get("kp_max")},
             "GFZ se consulta en el loop (Kp histórico) pero no tiene tabla propia: no hay reloj GFZ persistido. El Kp que usa Sentinel está en precursores.",
@@ -1370,10 +1627,10 @@ def telemetry() -> Dict[str, Any]:
             _scalar("SELECT MAX(timestamp_blk) FROM tbl_xray_vivo", default=None) if _table_exists("tbl_xray_vivo") else None,
             int(_scalar("SELECT COUNT(*) FROM tbl_xray_vivo", default=0) or 0) if _table_exists("tbl_xray_vivo") else 0,
             "tbl_xray_vivo.flux_max",
-            {"flux_max": _scalar("SELECT MAX(flux_max) FROM tbl_xray_vivo WHERE timestamp_blk >= datetime('now', '-24 hours')", default=None) if _table_exists("tbl_xray_vivo") else None,
-             "flux_class": ("X" if (_scalar("SELECT MAX(flux_max) FROM tbl_xray_vivo WHERE timestamp_blk >= datetime('now', '-24 hours')", default=0) or 0) >= 1e-4
-                           else "M" if (_scalar("SELECT MAX(flux_max) FROM tbl_xray_vivo WHERE timestamp_blk >= datetime('now', '-24 hours')", default=0) or 0) >= 1e-5
-                           else "C" if (_scalar("SELECT MAX(flux_max) FROM tbl_xray_vivo WHERE timestamp_blk >= datetime('now', '-24 hours')", default=0) or 0) >= 1e-6
+            {"flux_max": _scalar("SELECT MAX(flux_max) FROM tbl_xray_vivo WHERE banda='0.1-0.8nm' AND timestamp_blk >= datetime('now', '-24 hours')", default=None) if _table_exists("tbl_xray_vivo") else None,
+             "flux_class": ("X" if (_scalar("SELECT MAX(flux_max) FROM tbl_xray_vivo WHERE banda='0.1-0.8nm' AND timestamp_blk >= datetime('now', '-24 hours')", default=0) or 0) >= 1e-4
+                           else "M" if (_scalar("SELECT MAX(flux_max) FROM tbl_xray_vivo WHERE banda='0.1-0.8nm' AND timestamp_blk >= datetime('now', '-24 hours')", default=0) or 0) >= 1e-5
+                           else "C" if (_scalar("SELECT MAX(flux_max) FROM tbl_xray_vivo WHERE banda='0.1-0.8nm' AND timestamp_blk >= datetime('now', '-24 hours')", default=0) or 0) >= 1e-6
                            else "none")},
             "Fulguraciones GOES persistidas por hora desde 2026-09-17. Desde el "
             "2026-10-18 alimentan a ALFA-2 (jupiter retirado): umbral físico NOAA "
@@ -1381,7 +1638,7 @@ def telemetry() -> Dict[str, Any]:
         ),
         _src(
             "lod", "LOD / cinemática terrestre",
-            "tbl_astronomia_cinematica", astro_ts, astro_n,
+            "view_astronomia_cinematica", astro_ts, astro_n,
             "TBL_PRECURSORES_COSMICOS.lod_ms",
             p0.get("lod_ms"),
             "LOD entra por astronomía (backcast) y se copia al precursor. Si el crudo para en 2025, no inventamos un reloj vivo.",
@@ -1394,34 +1651,44 @@ def telemetry() -> Dict[str, Any]:
              "zones_with_anomalies": _rows("SELECT zona, thermal_anomalies, coverage_score, clear_passes, total_passes FROM tbl_cobertura_satelital WHERE timestamp_blk = (SELECT MAX(timestamp_blk) FROM tbl_cobertura_satelital) AND thermal_anomalies > 0 ORDER BY thermal_anomalies DESC") if cob_n else []},
             "Así entra la cobertura satelital; Alfa-2 usa coverage_score / anomalías térmicas por precedente de zona. ≥1 zona sin precedente → WATCH; ≥3 → ALERT.",
         ),
+        # Una tarjeta por API, cada una de SU tabla (2026-12-22): antes las
+        # dos compartían tbl_trends_vivo y la fila de Wikipedia tapaba la de
+        # Trends del mismo día. La muestra sale de la vista por día.
         _src(
-            "trends", "Atención solar (Trends → Wikipedia fallback)",
-            "tbl_trends_vivo",
-            _scalar("SELECT MAX(fecha) FROM tbl_trends_vivo", default=None) if _table_exists("tbl_trends_vivo") else None,
-            int(_scalar("SELECT COUNT(*) FROM tbl_trends_vivo", default=0) or 0) if _table_exists("tbl_trends_vivo") else 0,
-            "tbl_trends_vivo.solar_interest",
+            "trends", "Atención solar — Google Trends (Delta)",
+            "fact_atencion_trends",
+            _scalar("SELECT MAX(fecha) FROM fact_atencion_trends", default=None) if _table_exists("fact_atencion_trends") else None,
+            int(_scalar("SELECT COUNT(*) FROM fact_atencion_trends", default=0) or 0) if _table_exists("fact_atencion_trends") else 0,
+            "view_atencion_diaria.trends",
             (_rows(
-                "SELECT fecha, solar_interest, fuente FROM tbl_trends_vivo "
+                "SELECT fecha, trends, wiki FROM view_atencion_diaria "
                 "ORDER BY fecha DESC LIMIT 5"
-            ) if _table_exists("tbl_trends_vivo") else None),
-            "Atención solar diaria. Fuente PRIMARIA: Google Trends (escala "
-            "0–100); FALLBACK desde 2026-10-19: Wikipedia pageviews "
-            "(pageviews crudos) cuando Trends responde 400 — Google "
-            "throttlea por IP y falla por días seguidos. La columna "
-            "`fuente` marca cuál es cuál: las dos escalas NO son "
-            "comparables entre sí. Alimenta a DELTA (jupiter retirado) "
-            "como «tendencias», su dominio documentado.",
+            ) if _table_exists("view_atencion_diaria") else None),
+            "Interés de búsqueda diario de Google Trends (escala 0–100, "
+            "relativa a la ventana pedida). Es lo único que entra al rasgo "
+            "`trends_mean` de DELTA: media de los 14 días previos.",
+        ),
+        _src(
+            "wiki", "Atención solar — Wikipedia (referencia)",
+            "fact_atencion_wiki",
+            _scalar("SELECT MAX(fecha) FROM fact_atencion_wiki", default=None) if _table_exists("fact_atencion_wiki") else None,
+            int(_scalar("SELECT COUNT(*) FROM fact_atencion_wiki", default=0) or 0) if _table_exists("fact_atencion_wiki") else 0,
+            "view_atencion_diaria.wiki",
+            None,
+            "Vistas diarias de artículos de Wikipedia sobre clima espacial "
+            "(cifras crudas, NO comparables con Trends). Se guardan aparte "
+            "y no entran a ningún rasgo.",
         ),
         _src(
             "delta", "Delta / acoplamiento geo-financiero",
             "tbl_delta_cross", delta_ts, delta_n,
             "tbl_delta_cross.composite_score",
             delta_n,
-            "Cross-coupling ya procesado. Psique BTC en tbl_psique_financiera (histórico).",
+            "Cross-coupling ya procesado. Psique BTC en view_psique_financiera (histórico).",
         ),
         _src(
             "btc", "BTC / psique financiera",
-            "tbl_psique_financiera", psi_ts, psi_n,
+            "view_psique_financiera", psi_ts, psi_n,
             "tbl_delta_cross.sentiment_coupling",
             psi_n,
             "Precio/volatilidad crudos vs acoplamiento que usa Delta.",
@@ -1456,7 +1723,7 @@ def telemetry_history(limit: int = Query(48, ge=1, le=168)) -> Dict[str, Any]:
     if _table_exists("tbl_xray_vivo"):
         goes_rows = _rows(
             "SELECT timestamp_blk as ts, flux_max, flux_avg, banda "
-            "FROM tbl_xray_vivo ORDER BY timestamp_blk DESC LIMIT ?",
+            "FROM tbl_xray_vivo WHERE banda='0.1-0.8nm' ORDER BY timestamp_blk DESC LIMIT ?",
             (limit,),
         )
     # Alfa-2 térmico
@@ -1631,18 +1898,17 @@ def cimatica_ahora() -> Dict[str, Any]:
         ensure_biblioteca = None
         lookup_available = False
 
-    db = DB_PATH
-    import sqlite3
-
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=8)
-    con.row_factory = sqlite3.Row
+    # C-B14: la conexión ro sale de `_repo._nueva_conexion()` (timeout 30 +
+    # busy_timeout=30000 + query_only), no de un `sqlite3.connect` propio
+    # (timeout=8). Se sigue cerrando en el `finally` de abajo.
+    con = _repo._nueva_conexion()
     try:
         n_pat = con.execute("SELECT COUNT(*) FROM tbl_cimatica_patrones").fetchone()[0] if _table_exists("tbl_cimatica_patrones") else 0
         latest_pat = None
-        if _table_exists("tbl_cimatica_patrones"):
+        if _table_exists("v_out_cimatica_ciclo"):
             latest_pat = con.execute(
-                """SELECT patron_id, clave, ambito, id_nodo, event_class, frecuencia, primera_vez, ultima_vez
-                   FROM tbl_cimatica_patrones ORDER BY ultima_vez DESC LIMIT 1"""
+                """SELECT patron_id, clave, ambito, id_nodo, event_class, frecuencia, primera_vez, ultima_vez, telemetria_json
+                   FROM v_out_cimatica_ciclo"""
             ).fetchone()
 
         # `biblioteca_n` distingue AUSENTE de VACÍA. Antes ambos casos daban 0 y
@@ -1664,13 +1930,18 @@ def cimatica_ahora() -> Dict[str, Any]:
                 "FROM tbl_cimatica_biblioteca GROUP BY 1 ORDER BY 3 DESC LIMIT 20"
             ) if n_lib else []
 
-        # Intento de lookup live (si existe helper), de lo contrario salida honesta parcial.
+        # Intento de lookup live. La figura viva REAL es el último snapshot
+        # cimático (clave + telemetría completa): el veredicto de beta1 NO
+        # lleva figura — medido el 2026-10-25, sus detalles_json no tienen
+        # clave_figura/figura/factores, y este bloque machacaba la clave
+        # buena del patrón con vacío → el lookup daba 0 hits SIEMPRE.
         figura, factores, clave_fig = {}, {}, ""
         if latest_pat is not None:
             try:
                 clave_fig = str(latest_pat["clave"] or "")
+                figura = json.loads(str(latest_pat["telemetria_json"] or "{}"))
             except Exception:
-                clave_fig = ""
+                figura = {}
         if lookup_available:
             try:
                 row = con.execute(
@@ -1679,11 +1950,14 @@ def cimatica_ahora() -> Dict[str, Any]:
                 ).fetchone()
                 if row and row[0]:
                     det = json.loads(row[0])
-                    figura = det.get("figura") or {}
-                    factores = det.get("factores") or {}
-                    clave_fig = det.get("clave_figura") or ""
+                    # beta1 sólo manda si su veredicto TRAE figura; si no,
+                    # el snapshot del patrón es la fuente.
+                    if det.get("clave_figura"):
+                        figura = det.get("figura") or figura
+                        factores = det.get("factores") or {}
+                        clave_fig = str(det["clave_figura"])
             except Exception:
-                figura, factores, clave_fig = {}, {}, ""
+                pass
 
         hit = {
             "similares": [],
@@ -1757,6 +2031,10 @@ def heatmaps() -> Dict[str, Any]:
                 continue
             by_bot.setdefault(b, {})[str(r["dia"])] = float(r["rate"])
         bots = sorted(by_bot.keys())
+        # Retirados fuera de las superficies activas (BOTS_RETIRADOS, ver
+        # arriba): jupiter se retiró 2026-10-18 pero su historia sigue en
+        # TBL_JUEZ_AUDITORIA, así que sin este filtro reaparece aquí.
+        bots = [b for b in bots if b.lower() not in BOTS_RETIRADOS]
         matrix = []
         for a in bots:
             row = []
@@ -1871,25 +2149,33 @@ def consenso(limit: int = Query(50, ge=1, le=500)) -> Dict[str, Any]:
     """Consensus state: recent cycles + bot weights + latest layer signals."""
     if not _table_exists("TBL_CICLOS"):
         return {"present": False, "cycles": [], "bots": [], "latest": None}
-    
+
     cycles = _rows("""SELECT id, timestamp, geo_signal, geo_confidence, geo_consensus,
                           fantasma, nivel_riesgo, precursors_count, precursor_types,
                           muro_walls_active, muro_breach, alerts_dispatched
                    FROM TBL_CICLOS ORDER BY timestamp DESC LIMIT ?""", (limit,))
-    
-    bots = _rows("SELECT bot_name, peso, aciertos, fallos, updated_at FROM TBL_PESOS_BOTS ORDER BY bot_name")
-    
-    # Enrich bots with asertividad
+
+    bots = _rows("SELECT bot_name, peso, aciertos, fallos, updated_at FROM view_pesos_bots ORDER BY bot_name")
+    # Retirados fuera de las superficies activas (BOTS_RETIRADOS, ver arriba).
+    bots = [r for r in bots if str(r.get("bot_name") or "").lower() not in BOTS_RETIRADOS]
+
+    # La asertividad viva de cada bot viene de la capa ETL (2026-12-22): era
+    # aciertos/(aciertos+fallos) de TBL_PESOS_BOTS —contadores del
+    # aprendizaje, no veredictos vivos, y sin las falsas alarmas—. Va con la
+    # del bot mudo y la ganancia al lado; `n` son sus ventanas juzgadas.
+    vara = {str(v.get("bot_name")): v for v in _rows(
+        "SELECT bot_name, ventanas, asertividad, asertividad_muda, ganancia "
+        "FROM v_out_vara_viva WHERE alcance = 'bot'")} if _table_exists("v_out_vara_viva") else {}
     enriched_bots = []
     for r in bots:
-        a = int(r.get('aciertos') or 0)
-        f = int(r.get('fallos') or 0)
-        den = a + f
-        rate = (a / den) if den else None
-        enriched_bots.append({**r, 'asertividad_viva': rate, 'n': den})
-    
+        v = vara.get(str(r.get("bot_name")), {})
+        enriched_bots.append({**r, 'asertividad_viva': v.get("asertividad"),
+                              'asertividad_muda': v.get("asertividad_muda"),
+                              'ganancia_real': v.get("ganancia"),
+                              'n': v.get("ventanas")})
+
     latest = cycles[0] if cycles else None
-    
+
     return _jsonable({
         'present': True,
         'cycles': cycles,
@@ -1907,9 +2193,9 @@ def telegram_status() -> Dict[str, Any]:
     token = os.environ.get('TELEGRAM_BOT_TOKEN', '').strip()
     chat_id = os.environ.get('TELEGRAM_CHAT_ID', '').strip()
     webapp_url = os.environ.get('TELEGRAM_WEBAPP_URL', '').strip()
-    
+
     configured = bool(token and chat_id and 'TU_TOKEN' not in token and not token.startswith('REPLACE'))
-    
+
     return _jsonable({
         'configured': configured,
         'has_token': bool(token),
@@ -1922,14 +2208,40 @@ def telegram_status() -> Dict[str, Any]:
     })
 
 
+# H-API-AUTH 2026-11-13: este endpoint enviaba un mensaje de Telegram
+# a cualquiera que hiciera POST, sin autenticación (la API no tiene auth
+# en ningún endpoint; este es el único que ESCRIBE hacia afuera, por
+# eso es el único que se protege aquí — el resto son GET de solo
+# lectura). Protección con token por header, fail-closed: sin
+# SENTINEL_API_TOKEN configurado en el entorno del servicio, el
+# endpoint responde 503; con token configurado, exige el header
+# X-Sentinel-Token igual al valor del entorno (comparación en tiempo
+# constante). El valor lo pone ELÁN en el entorno del servicio; NUNCA
+# va en el código ni en el repo. Hasta que lo configure, el endpoint
+# queda cerrado (503) y ningún llamador interno se rompe: no existe
+# llamador interno de /api/telegram/test en el repo. Grupo FINAL del
+# orden (dashboard al final).
+def _require_api_token(request: Request) -> None:
+    esperado = os.environ.get("SENTINEL_API_TOKEN", "").strip()
+    if not esperado:
+        raise HTTPException(
+            status_code=503,
+            detail="SENTINEL_API_TOKEN no configurado en el servicio",
+        )
+    recibido = request.headers.get("x-sentinel-token", "")
+    if not hmac.compare_digest(recibido, esperado):
+        raise HTTPException(status_code=401, detail="token inválido")
+
+
 @app.post("/api/telegram/test")
-def telegram_test(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
-    """Send a test Telegram message."""
+def telegram_test(request: Request, payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+    """Send a test Telegram message (protegido: ver _require_api_token)."""
+    _require_api_token(request)
     from sentinel_omega.infrastructure.api.telegram import send_alert
-    
+
     message = payload.get('message', '🧪 Test desde Sentinel Omega Dashboard')
     ok = send_alert(message)
-    
+
     return _jsonable({
         'sent': ok,
         'message': message,
@@ -1985,14 +2297,14 @@ def delta_family(limit: int = Query(80, ge=1, le=400)) -> Dict[str, Any]:
             (limit,),
         )
         sources.append("tbl_delta_cross")
-    if _table_exists("tbl_psique_financiera"):
+    if _table_exists("view_psique_financiera"):
         psi_items = _rows(
             "SELECT timestamp_blk, btc_precio_usd, volatilidad_24h, vix, fear_greed, "
             "yield_spread, btc_dominance, fetch_flags "
-            "FROM tbl_psique_financiera ORDER BY timestamp_blk DESC LIMIT ?",
+            "FROM view_psique_financiera ORDER BY timestamp_blk DESC LIMIT ?",
             (limit,),
         )
-        sources.append("tbl_psique_financiera")
+        sources.append("view_psique_financiera")
     return _jsonable({
         "present": bool(delta_items or psi_items),
         "delta": delta_items,
@@ -2007,12 +2319,12 @@ def delta_family(limit: int = Query(80, ge=1, le=400)) -> Dict[str, Any]:
 @app.get("/api/clima_espacial")
 def clima_espacial(limit: int = Query(80, ge=1, le=400)) -> Dict[str, Any]:
     """Muestras Bz/Kp/viento para Alfa."""
-    if not _table_exists("tbl_clima_espacial_raw"):
-        return {"present": False, "items": [], "latest": None, "source": "tbl_clima_espacial_raw", "caption": "Tabla ausente."}
+    if not _table_exists("view_clima_espacial"):
+        return {"present": False, "items": [], "latest": None, "source": "view_clima_espacial", "caption": "Tabla ausente."}
     items = _rows(
         "SELECT timestamp_blk, bz_promedio, bz_derivada, bz_min, bz_max, "
         "viento_solar_avg, viento_solar_max, kp_max, kp_promedio, proton_flux_10mev "
-        "FROM tbl_clima_espacial_raw ORDER BY timestamp_blk DESC LIMIT ?",
+        "FROM view_clima_espacial ORDER BY timestamp_blk DESC LIMIT ?",
         (limit,),
     )
     return _jsonable({
@@ -2020,25 +2332,20 @@ def clima_espacial(limit: int = Query(80, ge=1, le=400)) -> Dict[str, Any]:
         "items": items,
         "latest": items[0] if items else None,
         "n": len(items),
-        "source": "tbl_clima_espacial_raw",
+        "source": "view_clima_espacial",
         "caption": "OMNI-ish Bz/Kp/viento/protones. Solo lectura.",
     })
 
 
 
-@app.get("/api/estado-vivo")
-def estado_vivo() -> Dict[str, Any]:
-    """El snapshot unificado del launcher (fresco ≤5 min) — UNA llamada.
+def _leer_snapshot_miniapp() -> Dict[str, Any]:
+    """Lee el snapshot que el launcher refresca cada ciclo (miniapp_estado.json).
 
-    Reestructuración del tablero (2026-10-20, libros de KPIs/UX): las
-    señales vivas con countdown, la auditoría con ganancia, la serie de
-    fantasma, cimática y sismos viajan JUNTAS en el JSON que el launcher
-    refresca cada ciclo con el código del paquete (core/nodos,
-    baseline) — el tablero pasa de 9 polls a 1 por esta parte. La edad
-    se sirve explícita: frescura visible, no disfrazada (regla 7/8).
+    Una sola lectura, compartida por /api/estado-vivo y
+    /api/estado-sistema-unificado (llamada directa, sin TestClient).
     """
     import time as _t
-    ruta = Path("/home/deamon/workspaces/estado/miniapp_estado.json")
+    ruta = Path("/home/deamon/Sentinel_Omega/estado/miniapp_estado.json")
     if not ruta.is_file():
         return {"ok": False, "error": "snapshot ausente (launcher sin correr)",
                 "edad_s": None}
@@ -2055,9 +2362,26 @@ def estado_vivo() -> Dict[str, Any]:
     return data
 
 
+@app.get("/api/estado-vivo")
+def estado_vivo() -> Dict[str, Any]:
+    """El snapshot unificado del launcher (fresco ≤5 min) — UNA llamada.
+
+    Reestructuración del tablero (2026-10-20, libros de KPIs/UX): las
+    señales vivas con countdown, la auditoría con ganancia, la serie de
+    fantasma, cimática y sismos viajan JUNTAS en el JSON que el launcher
+    refresca cada ciclo con el código del paquete (core/nodos,
+    baseline) — el tablero pasa de 9 polls a 1 por esta parte. La edad
+    se sirve explícita: frescura visible, no disfrazada (regla 7/8).
+    """
+    return _leer_snapshot_miniapp()
+
+
 @app.get("/api/health/apis")
-def api_health() -> Dict[str, Any]:
+def _health_apis() -> Dict[str, Any]:
     """Estado de las fuentes: LOCF cache + tablas vivas.
+
+    Implementación compartida por /api/health/apis y
+    /api/estado-sistema-unificado (llamada directa, sin TestClient).
 
     Reglas que este endpoint aprendió a golpes:
 
@@ -2124,8 +2448,50 @@ def api_health() -> Dict[str, Any]:
                 "last_data_ts": usgs_ts,
             }
 
-    # --- Schumann vivo: frescura Y variación ---
-    if _table_exists("tbl_schumann_vivo"):
+    # --- Schumann: CORTE DIARIO (2026-10-26) ---
+    # El fetch por ciclo se retiró (288 descargas/día de un valor que Tomsk
+    # reescribe igual cada hora, 212 fallos medidos). La fuente ahora es
+    # view_schumann_diario (antes tbl_schumann_diario): 1 corte/día → LIVE si el corte es de hoy
+    # (≤30 h por el margen de reintento), CONGELADO si varios días repiten
+    # el MISMO valor (la fuente pegada), STALE si no hay corte reciente.
+    # Tabla diaria VACÍA (Tomsk caído todo el día, corte aún sin éxito):
+    # cae a la serie viva histórica — el chip no desaparece.
+    _sch_diario = (
+        _rows(
+            "SELECT fecha, actividad, tomado_en FROM view_schumann_diario "
+            "ORDER BY fecha DESC LIMIT 5"
+        )
+        if _table_exists("view_schumann_diario")
+        else []
+    )
+    if _sch_diario:
+        sch = _sch_diario
+        edad = _edad_horas(sch[0]["tomado_en"])
+        distintos_act = len({
+            r["actividad"] for r in sch if r["actividad"] is not None
+        })
+        congelado = len(sch) >= 3 and distintos_act <= 1
+        if congelado:
+            estado, nota = "CONGELADO", (
+                f"{len(sch)} cortes diarios con un solo valor "
+                f"({sch[0]['actividad']}). La fuente sirve lo mismo "
+                "cada día: se refresca pero no mide."
+            )
+        elif edad is None:
+            estado, nota = "DESCONOCIDO", "tomado_en ilegible"
+        elif edad <= 30:
+            estado, nota = "LIVE", "corte diario (una descarga/día)"
+        else:
+            estado, nota = "STALE", f"último corte: {sch[0]['fecha']}"
+        health["beta1"] = {
+            "status": estado,
+            "age_h": round(edad, 1) if edad is not None else None,
+            "valores_distintos": distintos_act,
+            "cadencia": "diaria",
+            "nota": nota,
+            "last_data_ts": sch[0]["tomado_en"],
+        }
+    elif _table_exists("tbl_schumann_vivo"):
         sch = _rows(
             "SELECT schumann_hz, schumann_activity, creada_at "
             "FROM tbl_schumann_vivo ORDER BY timestamp_blk DESC LIMIT 48"
@@ -2160,7 +2526,7 @@ def api_health() -> Dict[str, Any]:
     if _table_exists("tbl_xray_vivo"):
         xray = _rows(
             "SELECT flux_max, flux_avg, timestamp_blk "
-            "FROM tbl_xray_vivo ORDER BY timestamp_blk DESC LIMIT 24"
+            "FROM tbl_xray_vivo WHERE banda='0.1-0.8nm' ORDER BY timestamp_blk DESC LIMIT 24"
         )
         if xray:
             edad = _edad_horas(xray[0]["timestamp_blk"])
@@ -2221,6 +2587,191 @@ def api_health() -> Dict[str, Any]:
             }
 
     return _jsonable(health)
+
+
+@app.get("/api/health/apis")
+def api_health() -> Dict[str, Any]:
+    """Estado de las fuentes: LOCF cache + tablas vivas (vía _health_apis)."""
+    return _health_apis()
+
+
+@app.get("/api/estado-sistema-unificado")
+def estado_sistema_unificado() -> Dict[str, Any]:
+    """Estado unificado del sistema: agrega salud general, APIs, overview
+    y snapshot vivo en una sola respuesta.
+
+    Estados por fuente:
+      - ok: LIVE / LOCF_ACTIVE / saludable
+      - stale: STALE / datos con rezago > umbral
+      - congelado: CONGELADO (refresca pero no mide)
+      - desconocido: DESCONOCIDO / sin lectura válida
+      - degradado: error de lectura o DB inaccesible
+    """
+    import time as _t
+
+    now = _t.time()
+
+    # ── Salud general ────────────────────────────────────────────────
+    salud = {}
+    try:
+        salud = _rows(
+            "SELECT ts, version, fantasma, viva, aciertos, fallos, pendientes, creada_at "
+            "FROM tbl_salud_sistema ORDER BY ts DESC LIMIT 1"
+        )
+    except Exception:
+        salud = []
+
+    # ── Salud de APIs ────────────────────────────────────────────────
+    # Llamada directa a la implementación (sin TestClient: el handler
+    # anterior instanciaba 3 clientes HTTP contra sí mismo).
+    try:
+        apis = _health_apis()
+    except Exception:
+        apis = {}
+
+    # ── Overview ─────────────────────────────────────────────────────
+    # _overview_payload() ya existía: /api/overview es solo su envoltorio.
+    try:
+        ov = _jsonable(_overview_payload())
+    except Exception:
+        ov = {}
+
+    # ── Estado vivo ──────────────────────────────────────────────────
+    try:
+        ev = _leer_snapshot_miniapp()
+    except Exception:
+        ev = {}
+
+    # ── Estado global agregado ───────────────────────────────────────
+    fuentes_congeladas = 0
+    fuentes_stale = 0
+    fuentes_desconocidas = 0
+    fuentes_ok = 0
+    fuentes_desconocidas_lista: list = []
+
+    for _k, _v in apis.items():
+        if not isinstance(_v, dict):
+            continue
+        _st = str(_v.get("status", "")).upper()
+        if _st == "CONGELADO":
+            fuentes_congeladas += 1
+        elif _st == "STALE":
+            fuentes_stale += 1
+        elif _st in ("DESCONOCIDO", ""):
+            fuentes_desconocidas += 1
+            fuentes_desconocidas_lista.append(_k)
+        else:
+            fuentes_ok += 1
+
+    salud_snapshot = salud[0] if salud else {}
+    # `fantasma` viene del snapshot de salud (tbl_salud_sistema, cadencia
+    # 6 h): es el valor AGREGADO del corte, no el último precursor. Para el
+    # valor fresco se prefiere `overview` / `estado-vivo` (incluidos abajo
+    # tal cual en la respuesta).
+    fantasma_val = (
+        salud_snapshot.get("fantasma")
+        or (ov.get("fantasma", {}) or {}).get("value")
+        or None
+    )
+    # N-1 (2026-11-10): `nivel_riesgo` NUNCA sale de `viva` — `viva` es la
+    # asertividad (float 0–1) de tbl_salud_sistema, no un nivel. El nivel
+    # viene del precursor fresco (overview) o, en su defecto, del ciclo del
+    # snapshot vivo; si no hay ninguno, None (no un float disfrazado).
+    nivel_riesgo = (
+        (ov.get("fantasma", {}) or {}).get("nivel_riesgo")
+        or (ev.get("ciclo", {}) or {}).get("nivel_riesgo")
+        or None
+    )
+
+    estado_global = "ok"
+    if fuentes_desconocidas > 0 or fuentes_congeladas > 0:
+        estado_global = "congelado"
+    elif fuentes_stale > 0:
+        estado_global = "stale"
+    elif fuentes_ok == 0 and (fuentes_congeladas + fuentes_stale + fuentes_desconocidas) > 0:
+        estado_global = "degradado"
+
+    edad_s = None
+    if ev.get("edad_s") is not None:
+        edad_s = ev["edad_s"]
+    elif salud_snapshot.get("ts"):
+        try:
+            edad_s = round(now - float(salud_snapshot["ts"]), 0)
+        except (TypeError, ValueError):
+            edad_s = None
+
+    return _jsonable({
+        "ok": estado_global == "ok",
+        "estado": estado_global,
+        "edad_s": edad_s,
+        "fantasma": fantasma_val,
+        "nivel_riesgo": nivel_riesgo,
+        # La asertividad viva (float 0–1) se sirve aparte: antes ocupaba
+        # `nivel_riesgo` por el `or` de arriba (N-1).
+        "asertividad_viva": salud_snapshot.get("viva"),
+        "fuentes": {
+            "ok": fuentes_ok,
+            "stale": fuentes_stale,
+            "congelado": fuentes_congeladas,
+            "desconocido": fuentes_desconocidas,
+            "desconocidas_lista": fuentes_desconocidas_lista,
+        },
+        "salud": salud_snapshot,
+        "apis": apis,
+        "overview": ov,
+        "estado_vivo": ev,
+        "ts": now,
+    })
+
+
+@app.get("/api/reportes/export")
+def reportes_export(
+    formato: str = Query("json", pattern="^(json|csv)$"),
+    nombre: Optional[str] = Query(None),
+) -> Dict[str, Any]:
+    """Exporta veredictos del Juez en JSON o CSV para análisis externo.
+
+    Fuente: TBL_JUEZ_AUDITORIA (fase viva, en_vivo=1).
+    """
+    if not _table_exists("TBL_JUEZ_AUDITORIA"):
+        return {"present": False, "formato": formato, "rows": [], "csv": ""}
+
+    where = "WHERE fase='viva' AND COALESCE(en_vivo, 1) = 1 AND resultado IN ('ACIERTO','FALLO','FALSO_POSITIVO')"
+    params: list = []
+    if nombre:
+        where += " AND lower(bot_name) = lower(?)"
+        params.append(nombre)
+
+    rows = _rows(
+        f"""SELECT id, timestamp, bot_name, prediccion, confianza, verdad, resultado,
+                  fase, severidad, resuelto_at
+           FROM TBL_JUEZ_AUDITORIA {where}
+           ORDER BY COALESCE(resuelto_at, created_at) DESC LIMIT 5000""",
+        tuple(params),
+    )
+
+    csv_lines = [
+        "id,timestamp,bot_name,prediccion,confianza,verdad,resultado,fase,severidad,resuelto_at"
+    ]
+    for r in rows:
+        csv_lines.append(
+            ",".join(
+                str(r.get(c, "") or "").replace('"', '""') for c in [
+                    "id", "timestamp", "bot_name", "prediccion", "confianza",
+                    "verdad", "resultado", "fase", "severidad", "resuelto_at",
+                ]
+            )
+        )
+    csv_text = "\n".join(csv_lines)
+
+    return _jsonable({
+        "present": bool(rows),
+        "formato": formato,
+        "total": len(rows),
+        "rows": rows,
+        "csv": csv_text if formato == "csv" else None,
+        "caption": "Veredictos fase viva del Juez (en_vivo=1). Export: 5000 filas máx.",
+    })
 
 
 @app.exception_handler(Exception)

@@ -74,6 +74,12 @@ class CrossResult:
     sentiment_coupling: float = 0.0      # |mean r| across Trends vs financial
     composite_coupling: float = 0.0      # weighted mean of the three above
 
+    # H20 (2026-11-26): which components had no valid pairs (NaN). The
+    # composite is renormalised over the finite ones (see compute_cross);
+    # this field keeps the missingness VISIBLE instead of hiding it in a
+    # silent 0.0 (the 2026-09-20 lesson: 0.0 hid 671 cycles of dead sources).
+    missing_components: List[str] = field(default_factory=list)
+
     # Dominant relationship detected
     dominant_driver: Optional[str] = None
     dominant_target: Optional[str] = None
@@ -171,7 +177,10 @@ def _build_drivers(data) -> Dict[str, np.ndarray]:
         drivers["solar_wind_speed"] = sw.solar_wind_speed
     sch = data.schumann
     if sch is not None:
-        drivers["schumann_freq_dev"] = sch.freq_deviation
+        # T-2 (2026-11-10): schumann_freq_dev RETIRADO mientras no haya Hz
+        # real — Tomsk no mide Hz desde 2026-10-09 y el fetcher fabricaba
+        # 7.83 -> freq_deviation 0.0 constante -> pares NaN. Solo la
+        # amplitud (actividad real) queda como driver Schumann.
         drivers["schumann_amplitude"] = sch.amplitude
     tr = data.trends
     if tr is not None:
@@ -230,12 +239,49 @@ def _trim_to_same_length(a: np.ndarray, b: np.ndarray) -> Tuple[np.ndarray, np.n
     return a[-n:], b[-n:]
 
 
+def _agrega_composite(
+    geomagnetic: float, schumann: float, sentiment: float
+) -> Tuple[float, Tuple[str, ...]]:
+    """Composite coupling renormalised over the FINITE components.
+
+    H20 (2026-11-26): the old formula `0.35*geo + 0.40*schu + 0.25*sent`
+    is NaN if ANY component is NaN, so one dead source poisoned the whole
+    composite — `cross_coupling=None` every cycle since 2026-09-20 (live:
+    schumann 1-day series + Trends 400). Here a missing component is
+    dropped and the weights are rescaled to sum 1.0; it is NOT replaced by
+    0.0 (that hid 671 cycles of dead sources in 2026-09-20). If NONE is
+    finite, the composite is NaN (no data at all → None downstream).
+
+    Returns (composite, missing) where missing names the NaN components.
+    Hand-checked: (0.5, 0.25, 0.1) → 0.3000, (); (0.2299, nan, nan) →
+    0.2299, ('schumann', 'sentiment'); (0.4, 0.2, nan) → 0.2933,
+    ('sentiment',); (nan, nan, nan) → nan, all three.
+    """
+    pesos = (
+        ("geomagnetic", geomagnetic, 0.35),
+        ("schumann", schumann, 0.40),
+        ("sentiment", sentiment, 0.25),
+    )
+    disponibles = [(n, v, w) for n, v, w in pesos if np.isfinite(v)]
+    faltantes = tuple(n for n, v, _w in pesos if not np.isfinite(v))
+    if not disponibles:
+        return float("nan"), faltantes
+    w_total = sum(w for _n, _v, w in disponibles)
+    return round(sum(v * w for _n, v, w in disponibles) / w_total, 4), faltantes
+
+
 def compute_cross(data, window_days: Optional[int] = None) -> CrossResult:
     """
     Compute all pairwise cross-correlations between geophysical drivers and
     financial targets for the data in `data` (a FetchedData instance).
 
     window_days: if provided, use only the last N days of each series.
+
+    The composite coupling is the weighted mean of the three component
+    couplings (0.35 geomagnetic + 0.40 schumann + 0.25 sentiment),
+    renormalised over the components that actually computed (H20): a dead
+    source no longer vetoes the measured ones, and the missing ones are
+    listed in `CrossResult.missing_components`.
     """
     w = window_days or data.window_days
     result = CrossResult(window_days=w)
@@ -276,7 +322,7 @@ def compute_cross(data, window_days: Optional[int] = None) -> CrossResult:
 
     # --- Aggregate coupling scores ---
     GEOMAG_DRIVERS = {"kp_max", "bz_min", "solar_wind_speed"}
-    SCHUMANN_DRIVERS = {"schumann_freq_dev", "schumann_amplitude"}
+    SCHUMANN_DRIVERS = {"schumann_amplitude"}  # T-2: sin freq_dev (sin Hz real)
     SENTIMENT_DRIVERS = {"trends_stress"}
     FINANCIAL_TARGETS = {"vix", "btc_return", "spy_return", "btc_eth_ratio", "gold_return"}
 
@@ -299,13 +345,19 @@ def compute_cross(data, window_days: Optional[int] = None) -> CrossResult:
     result.schumann_coupling = _mean_abs_r(SCHUMANN_DRIVERS, FINANCIAL_TARGETS)
     result.sentiment_coupling = _mean_abs_r(SENTIMENT_DRIVERS, FINANCIAL_TARGETS)
 
-    # Weighted composite (Schumann has higher weight per project design)
-    result.composite_coupling = round(
-        0.35 * result.geomagnetic_coupling
-        + 0.40 * result.schumann_coupling
-        + 0.25 * result.sentiment_coupling,
-        4,
+    # Weighted composite (Schumann has higher weight per project design),
+    # renormalised over the finite components (H20 — see _agrega_composite).
+    result.composite_coupling, _faltantes = _agrega_composite(
+        result.geomagnetic_coupling,
+        result.schumann_coupling,
+        result.sentiment_coupling,
     )
+    result.missing_components = list(_faltantes)
+    if result.missing_components:
+        logger.warning(
+            "cross: composite renormalizado sin %s (pesos reescalados a 1.0)",
+            ",".join(result.missing_components),
+        )
 
     # --- Dominant pair (highest |r| at best lag) ---
     valid = [p for p in all_pairs if np.isfinite(p.best_lag_r)]

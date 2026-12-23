@@ -91,6 +91,9 @@ downloads/
 eggs/
 .eggs/
 lib/
+# La plantilla de Python tapaba src/lib/ de la SPA (api.ts y utils.ts entraron forzados;
+# un archivo nuevo ahí quedaba fuera de git sin aviso — 2026-12-22).
+!src/lib/
 lib64/
 parts/
 sdist/

@@ -1,6 +1,6 @@
 import sys, json, statistics as st
-sys.path.insert(0,"/home/deamon/workspaces")
-sys.path.insert(0, "/home/deamon/workspaces/deploy")
+sys.path.insert(0,"/home/deamon/Sentinel_Omega")
+sys.path.insert(0, "/home/deamon/Sentinel_Omega/deploy")
 from disenar_rasgos_padre import muestras, DB, N_FIRMAS, SIMILARITY_ALERT
 from sentinel_omega.core.firmas.signature_engine import similitud
 from sentinel_omega.infrastructure.pipeline.mantenimiento import conexion_de_lote
@@ -14,7 +14,7 @@ for k in ("sismo_max_mag_win","sismo_count_win","sismo_felt_sum_win","sismo_coun
         print(f"  {k:22} evento={st.mean(e):9.3f}  calma={st.mean(c):9.3f}  "
               f"razon={st.mean(e)/(st.mean(c) or 1e-9):6.1f}x")
 firmas=[json.loads(r[0]) for r in conn.execute(
-  "SELECT features_json FROM TBL_FIRMAS WHERE bot_name='padre' AND estado='consolidada' "
+  "SELECT features_json FROM view_firmas WHERE bot_name='padre' AND estado='consolidada' "
   "ORDER BY RANDOM() LIMIT ?", (N_FIRMAS,))]
 # los no-sismicos con poder positivo, medidos antes
 CAND=["bz_min","kp_max","lod","densidad_prot_mean","marea_rango_24h","fase_lunar",

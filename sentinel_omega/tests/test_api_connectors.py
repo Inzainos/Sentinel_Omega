@@ -67,6 +67,18 @@ class TestNOAAConnectors:
         assert "flux" in df.columns
 
     @patch("sentinel_omega.infrastructure.api.noaa.get_session")
+    def test_fetch_goes_xray_excluye_bandas_incompatibles(self, mock_get):
+        """Las clases M/X solo están definidas para la banda 0.1–0.8 nm."""
+        mock_get.return_value.get.return_value = _mock_response([
+            {"time_tag": "2024-01-01T00:00:00Z", "flux": "2e-4", "energy": "0.05-0.4nm"},
+            {"time_tag": "2024-01-01T00:00:00Z", "flux": "2e-6", "energy": "0.1-0.8nm"},
+        ])
+        df = fetch_goes_xray()
+        assert df is not None
+        assert set(df["energy"]) == {"0.1-0.8nm"}
+        assert df["flux"].tolist() == [pytest.approx(2e-6)]
+
+    @patch("sentinel_omega.infrastructure.api.noaa.get_session")
     def test_fetch_solar_wind(self, mock_get):
         mock_get.return_value.get.return_value = _mock_response([
             {"time_tag": "2024-01-01T00:00:00Z", "proton_speed": "400.5", "proton_density": "5.2",

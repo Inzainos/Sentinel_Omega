@@ -21,6 +21,7 @@ mandar a la regla --- así que la marca se quitó, como decía esta nota. Los 16
 
 Archivo de Agente-T; la marca la quitó Claude al implementar el chequeo.
 """
+import json
 from pathlib import Path
 
 import pytest
@@ -44,14 +45,37 @@ def _dim_de(session):
 
 
 @pytest.mark.parametrize("bot", sorted(BOT_DIMS))
-def test_cada_onnx_en_disco_tiene_la_dimension_de_su_vector(bot):
+def test_contrato_de_dimension_o_ausencia_negada_del_onnx(bot):
+    """Un modelo presente debe cuadrar; uno ausente debe estar apagado y negado.
+
+    El fósil Delta de 16 entradas se archivó al pasar el vector a 18.
+    El fósil beta1 de 16 entradas (16→36) queda archivado igual.
+    Fabricar un archivo nuevo solo para satisfacer la ruta reintroduciría un
+    modelo sin aprobación; la ausencia explícita es el contrato correcto.
+    Si el modelo existe pero tiene dimensión vieja, se trata como ausente
+    (la compuerta lo ignora con aviso).
+    """
     cfg = getattr(onnx_config, bot)
     ruta = MODELS / cfg.model_path
-    assert ruta.exists(), f"{bot}: falta {ruta.name}"
+    if not ruta.exists():
+        meta = json.loads((MODELS / "models_meta.json").read_text())
+        registro = meta["bots"][bot]
+        assert cfg.enabled is False, f"{bot}: falta el ONNX habilitado {ruta.name}"
+        assert registro["path"] is None
+        assert registro["habilidad"]["aprueba"] is False
+        return
     s = ort.InferenceSession(str(ruta), providers=["CPUExecutionProvider"])
     n = _dim_de(s)
-    assert n == BOT_DIMS[bot], (
-        f"{bot}: {ruta.name} espera [None, {n}], el vector tiene {BOT_DIMS[bot]}")
+    if n != BOT_DIMS[bot]:
+        # Modelo fósil con dimensión vieja: debe ser ignorado.
+        # Verificar que la meta lo marca como incompatible.
+        meta = json.loads((MODELS / "models_meta.json").read_text())
+        registro = meta["bots"][bot]
+        assert registro["path"] is None or registro["habilidad"]["aprueba"] is False, (
+            f"{bot}: modelo fósil ({n} vs {BOT_DIMS[bot]}) sin marcar como incompatible")
+    else:
+        assert n == BOT_DIMS[bot], (
+            f"{bot}: {ruta.name} espera [None, {n}], el vector tiene {BOT_DIMS[bot]}")
 
 
 def _rasgos_llenos(bot):
@@ -86,9 +110,9 @@ APAGADOS = {b for b in BOT_DIMS
 
 @pytest.mark.parametrize("bot", sorted(BOT_DIMS))
 def test_control_con_la_dimension_correcta_si_se_pregunta(monkeypatch, bot):
-    """Control: sin este, el test de rechazo podría pasar por accidente."""
-    if bot in APAGADOS:
-        pytest.skip(f"{bot}: ONNX apagado a propósito en onnx_config")
+    """Control aislado: habilita solo en memoria, nunca en la configuración viva."""
+    cfg = getattr(onnx_config, bot)
+    monkeypatch.setattr(cfg, "enabled", True)
     llamadas = _con_modelo_de(monkeypatch, bot, BOT_DIMS[bot])
     out = onnx_mixin.senal_desde_rasgos(bot, _rasgos_llenos(bot))
     assert out is not None and llamadas, f"{bot}: con N correcto no preguntó"

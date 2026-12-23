@@ -18,8 +18,14 @@
 #      'JUEZ: FALLO de X' del entrenamiento; el marcador real de fallo de
 #      rebuild_completo.py es '[X] <paso> FALLO:'.
 
-set -u
-R=/home/deamon/workspaces
+# A7 2026-11-13: set -e — un `systemctl start` que falla ya no pasa en
+# silencio (el timer marcaria failed en vez de reportar 'servicios
+# arriba'). Consecuencia: si verificar_post_rebuild.py falla, el vigia
+# sale 1 en vez de 0 (la verificacion fallida queda visible, no
+# silenciosa). El resto de comandos que pueden fallar ya van en `if`
+# (grep -q) o en pipelines cuyo estado lo da el ultimo comando (head).
+set -eu
+R=/home/deamon/Sentinel_Omega
 
 rebuilds_activos() {
     # Unidades de rebuild REALES, activas o arrancando. El propio vigía
@@ -59,12 +65,22 @@ if grep -q "✔ Generar reportes" "$LOG" 2>/dev/null; then
     # subir servicios en el orden documentado (launcher antes del watchdog,
     # timers al final — AGENTS.md). vigia-sentinel: enabled, pero si la
     # máquina reinició durante el rebuild hay que asegurarlo.
+    # A7 2026-11-13: vigia-sentinel.service SE QUEDA (verificado en vivo:
+    # instalado, enabled y active running — sidecar Elixir; la revision
+    # decia 'no instalado' y estaba mal). sos70-descarga.timer SALE:
+    # 'Unit sos70-descarga.timer could not be found' (no existe en
+    # list-unit-files ni en ~/.config/systemd/user/). Se anade
+    # dashboard-dash, que nunca se arrancaba tras un rebuild.
+    # 2026-12-16: dashboard-web -> dashboard-spa. La vite está deshabilitada
+    # desde el 25-nov (sin node_modules) y arrancarla aquí la dejó en bucle:
+    # 1.693 reinicios en 6 h. Se añaden autofix-full y d8-snapshots.
     systemctl --user start sentinel-omega.service vigia-sentinel.service \
-        sentinel-omega-dashboard-api.service sentinel-omega-dashboard-web.service \
-        sentinel-omega-dashboard.service sentinel-omega-watchdog.service \
+        sentinel-omega-dashboard-api.service sentinel-omega-dashboard-spa.service \
+        sentinel-omega-dashboard-dash.service sentinel-omega-dashboard.service \
+        sentinel-omega-watchdog.service \
         sentinel-omega-rutinas.timer sentinel-omega-mantenimiento.timer \
-        sentinel-omega-onnx-retrain.timer sentinel-omega-autofix.timer \
-        sos70-descarga.timer
+        sentinel-omega-onnx-retrain.timer sentinel-omega-aprendizaje.timer sentinel-omega-autofix.timer \
+        sentinel-omega-autofix-full.timer sentinel-omega-d8-snapshots.timer
     sleep 5
     # verificar el timer de rutinas (la trampa conocida del infinity)
     NEXT=$(systemctl --user show sentinel-omega-rutinas.timer -p NextElapseUSecMonotonic --value)

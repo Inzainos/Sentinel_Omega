@@ -1,7 +1,7 @@
 """Cortes del 2026-10-04 y agregados de la ventana sismica.
 
-2.5 arma la firma, 4.5 es la prediccion, 6 dispara la alerta.
-La bajada USGS de 2.5 a 4.49 no entra aqui.
+2.5 arma la firma, 5.5 es la prediccion (Molchan gain > 1), 6 dispara la alerta.
+La bajada USGS de 2.5 a 5.49 no entra aqui.
 """
 import sqlite3
 
@@ -27,7 +27,7 @@ NUEVAS = [
 
 def test_los_tres_cortes():
     assert MIN_MAGNITUD_OBSERVAR == 2.5
-    assert MIN_MAGNITUD_FIRMA == 4.5
+    assert MIN_MAGNITUD_FIRMA == 5.5
     assert MIN_MAGNITUD_ALERTA == 6.0
 
 
@@ -42,11 +42,16 @@ def test_la_alerta_sale_desde_m6():
 
 
 def test_el_onnx_no_crece():
-    assert len(FEATURE_ORDER["beta1"]) == 16
+    # 2026-12-16: beta1 pasa de 16 a 36 features (rasgos por tamaño M≥4.5 y 2.5≤M<4.5)
+    assert len(FEATURE_ORDER["beta1"]) == 36
+    # Las claves NUEVAS originales (sismo_depth_mean_win, etc.) siguen sin estar en el vector ONNX
     for k in NUEVAS:
         assert k not in FEATURE_ORDER["beta1"]
         assert k in FEATURE_KEYS
         assert k in BOT_FEATURES["beta1"]
+    # Las de ritmo (grandes_*, chicos_*) SÍ están en el vector ONNX de beta1
+    ritmo = [k for k in FEATURE_ORDER["beta1"] if k.startswith(("grandes_", "chicos_"))]
+    assert len(ritmo) == 20  # 8 grandes + 12 chicos
 
 
 def _tabla(conn):

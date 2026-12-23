@@ -41,6 +41,7 @@ import pytest
 from sentinel_omega.core.firmas.signature_engine import (
     SIMILARITY_ALERT,
     similitud,
+    umbral_para,
 )
 
 DB = "sentinel_omega/data/SENTINEL_OMEGA_PRO.db"
@@ -63,7 +64,7 @@ def _muestras(conn, n):
     from sentinel_omega.core.shared.geometria_uvg import MATRIZ_UVG_125
 
     ev = conn.execute(
-        "SELECT timestamp_blk, id_nodo FROM tbl_historico_sismico_raw "
+        "SELECT timestamp_blk, id_nodo FROM mat_sismicidad_hora_nodo "
         "WHERE sismo_max_mag >= 4.5 ORDER BY timestamp_blk").fetchall()
     if not ev:
         return [], []
@@ -165,9 +166,10 @@ def _lift(se, sc, u):
 def test_el_umbral_vigente_no_esta_en_la_cola_muerta(similitudes):
     """Que dispare algo. 0,80 dejaba al padre en pe = 0,0049."""
     se, sc = similitudes
-    _, pe, _ = _lift(se, sc, SIMILARITY_ALERT)
+    _, pe, _ = _lift(se, sc, umbral_para("beta1"))
     assert pe >= 0.02, (
-        f"con el umbral en {SIMILARITY_ALERT} solo empareja el {pe:.2%} de las "
+        f"con la banda de beta1 en {umbral_para('beta1')} solo empareja el "
+        f"{pe:.2%} de las "
         f"ventanas de EVENTO: está en la cola, y una memoria que no se activa "
         f"no puede discriminar. Vuelve a calibrar con "
         f"`deploy/calibrar_umbral_similitud.py`.")
@@ -183,16 +185,17 @@ def test_ningun_vecino_es_claramente_mejor(similitudes):
     envejeció en un comentario sin que nada avisara.
     """
     se, sc = similitudes
-    vigente, _, _ = _lift(se, sc, SIMILARITY_ALERT)
+    vigente, _, _ = _lift(se, sc, umbral_para("beta1"))
     mejores = []
     for u in VECINOS:
-        if abs(u - SIMILARITY_ALERT) < 1e-9:
+        if abs(u - umbral_para("beta1")) < 1e-9:
             continue
         l, pe, _ = _lift(se, sc, u)
         if pe >= 0.02 and l > vigente * MARGEN:
             mejores.append((u, l))
     assert not mejores, (
-        f"el umbral vigente ({SIMILARITY_ALERT}) da lift {vigente:.2f}x y hay "
+        f"la banda de beta1 ({umbral_para('beta1')}) da lift {vigente:.2f}x "
+        f"y hay "
         f"vecinos mejores por más de {MARGEN:.0%}: {mejores}. Los datos se "
         f"movieron --- recalibra con `deploy/calibrar_umbral_similitud.py` y "
         f"actualiza la constante Y su comentario.")
@@ -212,3 +215,15 @@ def test_la_distribucion_de_calma_sigue_separada_de_la_de_evento(similitudes):
         f"la mediana de similitud en CALMA ({med_ca:.3f}) alcanzó a la de "
         f"EVENTO ({med_ev:.3f}): la memoria responde igual a las dos y "
         f"recalibrar el umbral no lo arregla.")
+
+
+def test_bandas_por_bot_en_rango_y_con_fallback():
+    """A.13: cada banda medida está en (0.5, 0.95) y lo no medido cae al global."""
+    from sentinel_omega.core.firmas.signature_engine import (
+        SIMILARITY_ALERT_POR_BOT,
+    )
+    assert SIMILARITY_ALERT_POR_BOT, "el mapa de bandas está vacío"
+    for bot, u in SIMILARITY_ALERT_POR_BOT.items():
+        assert 0.5 < u < 0.95, f"banda de {bot} fuera de rango: {u}"
+    assert umbral_para("no_existe") == SIMILARITY_ALERT
+    assert umbral_para(None) == SIMILARITY_ALERT

@@ -3,8 +3,9 @@
 Reporte Ejecutivo — Plantilla Extendida de Sentinel Omega.
 
 Llena la plantilla ejecutiva (13 secciones) desde la base de datos, con el
-bot Omega integrado en las tablas de desempeño. Lo corre el vigilante 1×/día
-(07 UTC, junto con disciplina y barrido) y se puede correr a mano:
+bot Omega integrado en las tablas de desempeño. Lo corre rutinas_locales.sh
+cada 6 h (timer cada 15 min, H%6==0; verificado en el vivo) y se puede correr
+a mano:
 
     python deploy/reporte_ejecutivo.py [db] [out]
 
@@ -27,6 +28,22 @@ try:
     from aciertos_reporte import obtener_estadisticas_aciertos
 except ImportError:
     obtener_estadisticas_aciertos = None
+
+# D1 2026-11-12: los umbrales del Fantasma se LEEN del motor
+# (risk_calculator.py), no se copian. El fallback solo existe para
+# que el reporte diario no muera si el paquete no carga; sus valores
+# SON los del motor, y el fallo se anuncia en stderr.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+try:
+    from sentinel_omega.core.precursor.risk_calculator import (
+        RISK_THRESHOLDS as _UMB,
+    )
+except Exception:  # noqa: BLE001 — el reporte sale igual
+    import sys as _sys
+    print("(aviso) reporte_ejecutivo: no se pudo importar el motor; "
+          "se usan los umbrales 11.5/28.6/77.7 escritos a mano",
+          file=_sys.stderr)
+    _UMB = {"LOW": 0.0, "MODERATE": 11.5, "HIGH": 28.6, "CRITICAL": 77.7}
 
 DB_DEFAULT = str(
     Path(__file__).parent.parent / "sentinel_omega" / "data" / "SENTINEL_OMEGA_PRO.db"
@@ -65,17 +82,84 @@ def _num(x, dec=1):
 
 
 def _estado_ejecutivo(fantasma, muros, breach, mejor_match):
-    """Semáforo ejecutivo VERDE→ROJO + clasificación operativa."""
-    sim = mejor_match or 0.0
-    if breach and (fantasma or 0) >= 30:
-        return "ROJO", "ESCALAMIENTO"
-    if breach or ((fantasma or 0) >= 15 and sim >= 0.85):
-        return "NARANJA", "PRE-ESCALAMIENTO"
-    if (fantasma or 0) >= 5 or sim >= 0.80:
-        return "AMARILLO", "VIGILANCIA REFORZADA"
-    if (fantasma or 0) > 0 or muros:
-        return "AZUL", "OBSERVACIÓN"
-    return "VERDE", "ESTABLE"
+    """Semáforo ejecutivo VERDE→ROJO + clasificación operativa.
+
+    D1 2026-11-12: los cortes son las bandas del MOTOR (11.5/28.6/
+    77.7). La regla vive en `core.precursor.semaforo` desde el
+    2026-12-15: de AMARILLO para arriba exige al menos un muro. Los
+    viejos 30/15/5 eran V32. (Reparación 2026-11-12: la inserción del helper H3 había
+    partido esta función y dejado la cola AZUL/VERDE como código muerto
+    tras el `return` del helper; la cola vuelve aquí, donde estaba.)"""
+    from sentinel_omega.core.precursor.semaforo import color_sistema
+    color = color_sistema(fantasma, muros or 0, breach, mejor_match)
+    return color, {"ROJO": "ESCALAMIENTO", "NARANJA": "PRE-ESCALAMIENTO",
+                   "AMARILLO": "VIGILANCIA REFORZADA", "AZUL": "OBSERVACIÓN",
+                   "VERDE": "ESTABLE"}[color]
+
+
+def _cobertura_schumann_lineas(conn, ahora) -> list:
+    """Cobertura Schumann (D4 H3, 2026-11-12): días con dato vs NULL, último
+    día con dato, fuente del corte. Fail-soft: si la tabla no existe, lo dice
+    en vez de romper el reporte. NULL es ausencia, no cero (D4)."""
+    from datetime import timedelta as _td
+    hoy = (ahora - _td(hours=6)).strftime("%Y-%m-%d")
+    try:
+        tot, con_dato, sin_dato = conn.execute(
+            "SELECT COUNT(*), "
+            "SUM(CASE WHEN actividad IS NOT NULL THEN 1 ELSE 0 END), "
+            "SUM(CASE WHEN actividad IS NULL THEN 1 ELSE 0 END) "
+            "FROM view_schumann_diario"
+        ).fetchone()
+        ult = conn.execute(
+            "SELECT fecha, actividad, fuente FROM view_schumann_diario "
+            "WHERE actividad IS NOT NULL ORDER BY fecha DESC LIMIT 1"
+        ).fetchone()
+        ult_corte = conn.execute(
+            "SELECT fecha, actividad, fuente FROM view_schumann_diario "
+            "ORDER BY fecha DESC LIMIT 1"
+        ).fetchone()
+        n_hz, n_prec = conn.execute(
+            "SELECT SUM(CASE WHEN schumann_hz IS NOT NULL THEN 1 ELSE 0 END), "
+            "COUNT(*) FROM TBL_PRECURSORES_COSMICOS"
+        ).fetchone()
+    except Exception:
+        return ["## 📻 Cobertura Schumann",
+                "",
+                "Sin datos de cobertura (tabla `view_schumann_diario` no "
+                "disponible en esta DB).",
+                ""]
+    tot = tot or 0
+    con_dato = con_dato or 0
+    sin_dato = sin_dato or 0
+    out = ["## 📻 Cobertura Schumann — días con dato vs NULL (D4)", ""]
+    out.append(
+        f"Corte diario (`view_schumann_diario`): **{tot} días** registrados, "
+        f"**{con_dato} con dato** / **{sin_dato} NULL**.")
+    if ult:
+        try:
+            dias_sin = (datetime.strptime(hoy, "%Y-%m-%d").date()
+                        - datetime.strptime(ult[0], "%Y-%m-%d").date()).days
+        except Exception:
+            dias_sin = None
+        estado = ("🟢 LIVE — el corte es de hoy" if ult[0] == hoy else
+                  f"sin dato desde hace {dias_sin} días" if dias_sin is not None else
+                  "sin dato reciente")
+        out.append(
+            f"Último día con dato: **{ult[0]}** ({ult[1]:.2f} %, fuente "
+            f"`{ult[2] or '—'}`) — {estado}.")
+    else:
+        out.append("Último día con dato: — (ningún día con dato registrado).")
+    if ult_corte:
+        act = f"{ult_corte[1]:.2f} %" if ult_corte[1] is not None else "NULL"
+        out.append(
+            f"Último corte registrado: **{ult_corte[0]}** (fuente "
+            f"`{ult_corte[2] or '—'}`, actividad {act}).")
+    out.append(
+        f"`schumann_hz` en `TBL_PRECURSORES_COSMICOS`: **{n_hz or 0} no-nulos "
+        f"de {n_prec or 0}** — la regla Schumann sigue deshabilitada "
+        f"(ítem 19) mientras no haya Hz calibrada.")
+    out.append("")
+    return out
 
 
 def _percentil(valor, serie):
@@ -136,7 +220,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
                     "FROM TBL_DETECCIONES ORDER BY id DESC LIMIT 8")
 
     pesos = {r[0]: (r[1], r[2], r[3]) for r in _q(
-        conn, "SELECT bot_name, peso, aciertos, fallos FROM TBL_PESOS_BOTS")}
+        conn, "SELECT bot_name, peso, aciertos, fallos FROM view_pesos_bots")}
     # `falsa_alarma`/`ganancia` entraron el 2026-10-07; hay que preguntar antes
     # de pedirlas o `_q` devuelve vacio y la columna desaparece sin avisar.
     _cs = {r[1] for r in _q(conn, "PRAGMA table_info(tbl_sesgo_aprendizaje)")}
@@ -144,11 +228,11 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     if HAY_GANANCIA:
         sesgo = {r[0]: (r[1], r[2], r[3], r[4], r[5]) for r in _q(
             conn, "SELECT bot, recon_insample, recon_causal, sesgo, "
-                  "falsa_alarma, ganancia FROM tbl_sesgo_aprendizaje")}
+                  "falsa_alarma, ganancia FROM view_sesgo_aprendizaje")}
     else:
         sesgo = {r[0]: (r[1], r[2], r[3], None, None) for r in _q(
             conn, "SELECT bot, recon_insample, recon_causal, sesgo "
-                  "FROM tbl_sesgo_aprendizaje")}
+                  "FROM view_sesgo_aprendizaje")}
     # Consolidada no es exigible: la promocion va por recurrencia, asi que un
     # patron que reaparece en calma se consolida igual.
     exig = {}
@@ -160,7 +244,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
             " SUM(CASE WHEN estado='consolidada' THEN 1 ELSE 0 END), "
             " SUM(CASE WHEN estado='consolidada' AND COALESCE(exigible,1)=1 "
             "          THEN 1 ELSE 0 END) "
-            "FROM TBL_FIRMAS GROUP BY bot_name")}
+            "FROM view_firmas GROUP BY bot_name")}
     # El VOTO, que no es el marcador de TBL_PESOS_BOTS.
     voto, voto_origen = {}, None
     try:
@@ -179,24 +263,35 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     except Exception as e:  # noqa: BLE001 — el reporte sale igual
         voto_origen = f"no se pudo calcular ({type(e).__name__})"
     firmas_bot = {r[0]: r[1] for r in _q(
-        conn, "SELECT bot_name, COUNT(*) FROM TBL_FIRMAS GROUP BY bot_name")}
+        conn, "SELECT bot_name, COUNT(*) FROM view_firmas GROUP BY bot_name")}
 
     # Vara canónica: solo filas de operación viva (columna fase estricta)
     juez = {r[0]: r[1] for r in _q(
-        conn, "SELECT resultado, COUNT(*) FROM viva_real GROUP BY resultado")}
+        conn, "SELECT resultado, COUNT(*) FROM viva_real "
+              "WHERE COALESCE(en_vivo,1)=1 GROUP BY resultado")}
     pendientes = juez.get("PENDIENTE", 0)
     aciertos_v = juez.get("ACIERTO", 0)
     fallos_v = juez.get("FALLO", 0)
     fp_v = juez.get("FALSO_POSITIVO", 0)
-    viva = (aciertos_v / (aciertos_v + fallos_v + fp_v)
-            if (aciertos_v + fallos_v + fp_v) else None)
+    # La asertividad viva sale de la MISMA vara que /api/bots y la MiniApp
+    # (auditoría 2026-12-22) y nunca va sola: con la del bot mudo y la
+    # ganancia de Molchan al lado.
+    try:
+        from sentinel_omega.core.precursor.baseline import vara_viva
+        vara = vara_viva(conn)
+    except Exception as e:  # noqa: BLE001 — el reporte sale igual, sin vara
+        __import__("logging").getLogger(__name__).warning("vara viva ilegible: %s", e)
+        vara = None
+    viva = vara.asertividad if vara else None
+    viva_muda = vara.asertividad_muda if vara else None
+    viva_ganancia = vara.ganancia if vara else None
 
     ha = sum(v[1] for v in pesos.values())
     hf = sum(v[2] for v in pesos.values())
     historica = ha / (ha + hf) if (ha + hf) else None
 
     lags = {r[0]: r[1] for r in _q(
-        conn, "SELECT event_class, lag_promedio_h FROM tbl_lag_anticipacion")}
+        conn, "SELECT event_class, lag_promedio_h FROM view_lag_anticipacion")}
 
     fant = actual[1] if actual else None
     muros_act = actual[3] if actual else 0
@@ -277,7 +372,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     A("## 1. Lectura en 60 segundos")
     A("")
     resumen = (
-        f"Fantasma en {_num(fant)} ({nivel_txt}), {muros_act}/5 frentes del "
+        f"Fantasma en {_num(fant)} ({nivel_txt}), {muros_act}/4 frentes del "
         f"Muro activos{' con BREACH' if breach else ''}. "
         + (f"La memoria reconoce el momento con hasta {_pct(mejor_sim, 0)} de "
            f"parecido a vísperas de {matches[0].get('event_class', '—')}."
@@ -286,7 +381,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     criterios = []
     if breach:
         criterios.append("convergencia multi-dominio (breach)")
-    if (fant or 0) >= 15:
+    if (fant or 0) >= _UMB["HIGH"]:
         criterios.append("fantasma elevado")
     if (mejor_sim or 0) >= 0.85:
         criterios.append("firma consolidada con parecido alto")
@@ -301,12 +396,12 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     A("")
     A("| Indicador | Valor | Umbral | Estado | Lectura rápida |")
     A("|---|---:|---:|---|---|")
-    A(f"| Fantasma | {_num(fant)} | 30 (CRITICAL) | {color} | {nivel_txt} |")
+    A(f"| Fantasma | {_num(fant)} | {_UMB['CRITICAL']:.0f} (CRITICAL) | {color} | {nivel_txt} |")
     conf = actual[6] if actual else None
     A(f"| Consenso de bots | {_pct(conf, 0)} | 60% | "
       f"{'activo' if (conf or 0) >= 0.6 else 'sin consenso'} | "
       f"{(actual[5] or '—').upper() if actual else '—'} |")
-    A(f"| Muro de los 5 | {muros_act}/5 | 3/5 | "
+    A(f"| Muros | {muros_act}/4 | 3/4 | "
       f"{'🚨 BREACH' if breach else 'estable'} | "
       f"{'convergencia multi-dominio' if breach else 'sin convergencia crítica'} |")
     A(f"| Precursores activos | {actual[7] if actual else 0} | 2 | "
@@ -323,15 +418,15 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     A("")
     A("### Diagnóstico consolidado")
     A("")
-    if breach and (fant or 0) >= 15:
+    if breach and (fant or 0) >= _UMB["HIGH"]:
         diag = ("El sistema está en CONVERGENCIA: varios dominios físicos "
                 "alterados a la vez con fantasma elevado y la memoria "
                 "reconociendo patrones de víspera.")
-    elif (fant or 0) < 5 and matches:
+    elif (fant or 0) < _UMB["MODERATE"] and matches:
         diag = ("El sistema está en FASE DE CARGA SILENCIOSA: el fantasma es "
                 "bajo pero la memoria reconoce firmas de víspera — el patrón "
                 "Silent Trigger (la calma carga).")
-    elif (fant or 0) >= 5:
+    elif (fant or 0) >= _UMB["MODERATE"]:
         diag = ("El sistema está en FASE DE CARGA: actividad por encima del "
                 "fondo sin convergencia crítica completa.")
     else:
@@ -342,11 +437,16 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     A("")
     A("| Nivel | Condición mínima | Significado | Acción sugerida |")
     A("|---|---|---|---|")
-    A("| Verde | Fantasma <5, sin muros, sin firmas | Rutina normal | Monitoreo base |")
-    A("| Azul | Fantasma <5 con detecciones aisladas | Variación leve | Seguimiento ampliado |")
-    A("| Amarillo | Fantasma 5–15 o firma ≥80% | Precarga o carga silenciosa | Vigilancia reforzada |")
-    A("| Naranja | Breach 3/5 o fantasma ≥15 + firma ≥85% | Convergencia parcial entre dominios | Revisión manual inmediata |")
-    A("| Rojo | Breach + fantasma ≥30 | Convergencia crítica multisistema | Escalamiento interno |")
+    from sentinel_omega.core.precursor.semaforo import reglas_txt
+    _reglas = reglas_txt()
+    for _color, _significado, _accion in (
+        ("VERDE", "Rutina normal", "Monitoreo base"),
+        ("AZUL", "Variación leve", "Seguimiento ampliado"),
+        ("AMARILLO", "Precarga o carga silenciosa", "Vigilancia reforzada"),
+        ("NARANJA", "Convergencia parcial entre dominios", "Revisión manual inmediata"),
+        ("ROJO", "Convergencia crítica multisistema", "Escalamiento interno"),
+    ):
+        A(f"| {_color.capitalize()} | {_reglas[_color]} | {_significado} | {_accion} |")
     A("")
     A("---")
     A("")
@@ -373,12 +473,13 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
 
     _cmp("Fantasma", fant, previo[1] if previo else None)
     _cmp("Consenso", conf, previo[6] if previo else None, 2)
-    _cmp("Muro de los 5", float(muros_act) if actual else None,
+    _cmp("Muro de los 4", float(muros_act) if actual else None,
          float(previo[3]) if previo else None, 0)
     _cmp("Precursores", float(actual[7]) if actual else None,
          float(previo[7]) if previo else None, 0)
     A(f"| Asertividad viva | {_pct(viva)} | — | — | — | "
-      f"{'aún sin base de comparación' if viva is None else 'acumulándose'} |")
+      f"bot mudo {_pct(viva_muda)} · ganancia "
+      f"{'—' if viva_ganancia is None else f'{viva_ganancia:.2f}×'} |")
     A("")
     A("### Cambio cualitativo")
     A("")
@@ -406,7 +507,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
       f"{_num(sum(f30)/len(f30)) if f30 else '—'} | "
       f"{_num(max(f30)) if f30 else '—'} | "
       f"{_num(min(f30)) if f30 else '—'} | {_percentil(fant, f30)} |")
-    A(f"| Muro de los 5 | {muros_act} | — | "
+    A(f"| Muro de los 4 | {muros_act} | — | "
       f"{_num(sum(m30)/len(m30)) if m30 else '—'} | "
       f"{max(m30) if m30 else '—'} | {min(m30) if m30 else '—'} | "
       f"{_percentil(muros_act, m30)} |")
@@ -478,7 +579,8 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     try:
         goes_row = conn.execute(
             "SELECT MAX(flux_max), MAX(timestamp_blk) FROM tbl_xray_vivo "
-            "WHERE timestamp_blk >= datetime('now', '-24 hours')"
+            "WHERE banda='0.1-0.8nm' "
+            "AND timestamp_blk >= datetime('now', '-24 hours')"
         ).fetchone()
         if goes_row and goes_row[0] is not None:
             flux_max = float(goes_row[0])
@@ -642,13 +744,15 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     A("")
     A("### Desempeño general")
     A("")
-    A("| Métrica | Valor | Meta interna | Estado |")
+    # Sin «metas» de asertividad (auditoría 2026-12-22): una meta de 70 % la
+    # cumple un bot que nunca alarma. Lo que se compara es contra ese bot mudo
+    # y la ganancia de Molchan (>1 = habilidad).
+    A("| Métrica | Valor | Contra qué | Lectura |")
     A("|---|---:|---:|---|")
-    A(f"| Histórica | {_pct(historica)} | ≥95% | "
-      f"{'en meta' if historica and historica >= 0.95 else '—'} |")
-    A(f"| Viva | {_pct(viva)} | ≥70% | "
-      f"{'en meta' if viva and viva >= 0.7 else ('acumulando' if viva is None else 'bajo meta')} |")
-    A("| Viva 7d | — | ≥70% | acumulando |")
+    A(f"| Histórica (in-sample) | {_pct(historica)} | — | "
+      f"no es habilidad: es memoria del entrenamiento |")
+    A(f"| Viva | {_pct(viva)} | bot mudo {_pct(viva_muda)} | "
+      f"{'sin veredictos aún' if vara is None else ('ganancia ' + (f'{viva_ganancia:.2f}×' if viva_ganancia is not None else '—') + (' (>1: habilidad)' if viva_ganancia and viva_ganancia > 1 else ' (≤1: sin habilidad medible)'))} |")
     recall = (aciertos_v / (aciertos_v + fallos_v)
               if (aciertos_v + fallos_v) else None)
     precision = (aciertos_v / (aciertos_v + fp_v)
@@ -793,9 +897,9 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     A("")
     A("| Condición observada | Acción técnica | Prioridad | Responsable |")
     A("|---|---|---|---|")
-    A("| Fantasma en amarillo y Muro 0/5 | Mantener vigilancia reforzada | Media | Operación |")
+    A("| Fantasma en amarillo y 1 muro activo | Mantener vigilancia reforzada | Media | Operación |")
     A("| Firma >90% en nodo consolidado | Revisión manual del nodo | Alta | Análisis |")
-    A("| 3/5 dominios activos | Escalamiento interno | Alta | Árbitro |")
+    A("| 3/4 muros activos | Escalamiento interno | Alta | Árbitro |")
     A("| Caída fuerte de asertividad viva | Auditoría de pesos y recall | Alta | Validación |")
     A("| Incremento de fallos | Recalibración de umbrales | Alta | Core |")
     A("")
@@ -859,7 +963,7 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     A("| Término | Definición operativa |")
     A("|---|---|")
     A("| Fantasma | Indicador compuesto de agitación física multi-dominio |")
-    A("| Muro de los 5 | Contador de dominios simultáneamente alterados |")
+    A("| Muro de los 4 | Contador de dominios simultáneamente alterados |")
     A("| Firma | Patrón histórico de víspera de evento |")
     A("| Silent Trigger | Régimen de calma cargada sin convergencia explosiva |")
     A("| Lead time | Anticipación típica antes del evento |")
@@ -867,6 +971,8 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     A("| Omega | Bot del ritmo cósmico: luna, Schumann, envolvente solar |")
     A("| Sesgo causal | Diferencia entre competencia in-sample y real |")
     A("")
+    for _ln in _cobertura_schumann_lineas(conn, ahora):
+        A(_ln)
     A("### Checklist de publicación")
     A("")
     A(f"- [x] Datos ingestados completos ({total_ciclos:,} ciclos)")
@@ -895,20 +1001,8 @@ def generar(db_path: str = DB_DEFAULT, out_path: str = OUT_DEFAULT) -> str:
     print(f"Reporte ejecutivo: {out}")
     print(f"Versión guardada: {vfile}")
 
-    # Enviar por Telegram (vía Consenso Vigilante)
-    try:
-        from sentinel_omega.infrastructure.messaging.alert_service import AlertService, AlertTemplates
-        svc = AlertService()
-        msg = AlertTemplates.reporte_resumen(
-            fantasma=float(actual[1]) if actual else 0.0,
-            muro=f"{muros_act}/5" if actual else "n/d",
-            precursores=[],
-            consenso=f"{color} ({clasif})",
-        )
-        out_tg = svc.dispatch(msg, channels=["telegram", "log"])
-        print(f"Telegram: {'enviado/buffered' if out_tg.get('telegram') else 'buffered/fail'}")
-    except Exception as e:
-        print(f"(aviso) no se pudo enviar por Telegram: {e}")
+    # Sin envío a Telegram: el aviso entraba a la espera de este proceso, que
+    # termina enseguida, y nunca salía. El corte de 6 h ya cubre lo mismo.
     return contenido
 
 

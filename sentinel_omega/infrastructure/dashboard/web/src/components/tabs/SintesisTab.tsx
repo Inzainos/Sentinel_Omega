@@ -54,6 +54,9 @@ export function SintesisTab() {
   const nivel = nivelDe(ciclo.nivel_riesgo);
   const muroActivas = ciclo.muro_walls_active != null ? Number(ciclo.muro_walls_active) : null;
   const muroBreach = Number(ciclo.muro_breach ?? 0) > 0;
+  // M7/D11: el snapshot estado-vivo aun no expone total_walls (ese campo
+  // vive en /api/overview); se lee si aparece y si no, 4 (D11).
+  const muroTotal = Number((d as any).muro?.total_walls ?? 4);
   let tiposPrecursor: string[] = [];
   try {
     tiposPrecursor = ciclo.precursor_types ? JSON.parse(ciclo.precursor_types) : [];
@@ -116,17 +119,19 @@ export function SintesisTab() {
           <div className="flex flex-col gap-3">
             <div className="flex items-baseline gap-2">
               <span className="etiqueta">Fantasma</span>
-              <span className="mono texto-principal fuente-negrita text-xl">
+              <span className="mono text-foreground font-bold text-xl">
                 <Cifra valor={fantasma} digits={2} />
               </span>
-              <span className="mono texto-micro fuente-negrita" style={{ color: colorNivel(nivel) }}>
+              <span className="mono texto-micro font-bold" style={{ color: colorNivel(nivel) }}>
                 {accionNivel(nivel)}
               </span>
               {d.goes_clase && (
                 <span className="mono texto-micro texto-desvanecido">· GOES clase {d.goes_clase}</span>
               )}
             </div>
-            <EscalaRiesgo valor={fantasma} max={50} umbrales={[15, 30]} />
+            {/* D1 2026-11-12: escala del motor (11.5/28.6/77.7); max 100 para
+            que el CRITICAL (77.7) no se recorte en la barra. */}
+            <EscalaRiesgo valor={fantasma} max={100} umbrales={[28.6, 77.7]} />
             <p className="texto-meta texto-desvanecido">
               {ciclo.geo_signal
                 ? `Señal geodinámica: ${ciclo.geo_signal}${ciclo.geo_confidence != null ? ` · confianza ${(Number(ciclo.geo_confidence) * 100).toFixed(0)}%` : ""}`
@@ -136,10 +141,10 @@ export function SintesisTab() {
             <div className="flex items-center gap-2">
               <span className="etiqueta">Muro</span>
               <div className="w-40">
-                <SegmentosMuro activos={muroActivas} total={5} breach={muroBreach} />
+                <SegmentosMuro activos={muroActivas} total={muroTotal} breach={muroBreach} />
               </div>
               <span className="mono texto-micro texto-desvanecido">
-                {muroActivas ?? "—"} de 5{muroBreach ? " · BREACH" : ""}{lagTxt ? ` · convergencia en ${lagTxt}` : ""}
+                {muroActivas ?? "—"} de {muroTotal}{muroBreach ? " · BREACH" : ""}{lagTxt ? ` · convergencia en ${lagTxt}` : ""}
               </span>
             </div>
           </div>
@@ -181,7 +186,7 @@ export function SintesisTab() {
         <div className="grid gap-4 md:grid-cols-2">
           <div className="flex items-baseline gap-2">
             <span className="etiqueta">Tono</span>
-            <span className="mono texto-principal fuente-negrita text-xl">{tono.tono ?? "—"}</span>
+            <span className="mono text-foreground font-bold text-xl">{tono.tono ?? "—"}</span>
           </div>
           <div className="grid grid-cols-3 gap-3">
             {Object.entries(tono.dist ?? {}).map(([k, v]) => (
@@ -247,17 +252,22 @@ export function SintesisTab() {
             { clave: "bot_name", etiqueta: "Bot" },
             { clave: "peso_voto", etiqueta: "Voto", num: true, render: (r) => <Cifra valor={r.peso_voto} digits={3} /> },
             {
-              clave: "asertividad_viva_individual",
+              clave: "vara_asertividad",
               etiqueta: "Asert. viva",
               num: true,
               render: (r) => (
-                <Cifra
-                  valor={r.asertividad_viva_individual != null ? Number(r.asertividad_viva_individual) * 100 : null}
-                  digits={1}
-                  unidad="%"
-                />
+                <Cifra valor={r.vara_asertividad != null ? Number(r.vara_asertividad) * 100 : null} digits={1} unidad="%" />
               ),
             },
+            {
+              clave: "vara_asertividad_muda",
+              etiqueta: "Bot mudo",
+              num: true,
+              render: (r) => (
+                <Cifra valor={r.vara_asertividad_muda != null ? Number(r.vara_asertividad_muda) * 100 : null} digits={1} unidad="%" />
+              ),
+            },
+            { clave: "vara_ganancia", etiqueta: "Ganancia", num: true, render: (r) => <Cifra valor={r.vara_ganancia} digits={2} /> },
             {
               clave: "firmas_exigibles",
               etiqueta: "Exigibles",
@@ -296,7 +306,7 @@ export function SintesisTab() {
                 const g = Number(r.ganancia_sobre_nulo);
                 return (
                   <span
-                    className="mono texto-micro fuente-negrita"
+                    className="mono texto-micro font-bold"
                     style={{ color: g > 0 ? "var(--color-calma)" : "var(--color-critico)" }}
                   >
                     {g >= 0 ? "+" : ""}

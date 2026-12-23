@@ -57,6 +57,10 @@ def _sin_red_ni_estado_de_produccion(monkeypatch, tmp_path):
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
     monkeypatch.setattr(ConsensoVigilante, "_send", lambda *a, **k: True)
+    # Tarjeta D-7: efecto lateral de red + archivo, fuera de la cadencia.
+    monkeypatch.setattr(
+        ConsensoVigilante, "_enviar_tarjeta_digesto", lambda *a, **k: False
+    )
     reset_vigilante()
     yield
     reset_vigilante()
@@ -265,6 +269,8 @@ def test_la_tormenta_se_mide_contra_la_tabla_horaria_real(tmp_path):
     vieja = (datetime.now(timezone.utc) - timedelta(hours=5)).strftime("%Y-%m-%d %H:%M")
     conn.execute("INSERT INTO tbl_clima_espacial_raw VALUES (?, ?)", (vieja, 8.0))  # fuera de ventana
     conn.execute("INSERT INTO tbl_clima_espacial_raw VALUES (?, ?)", (ahora, 6.2))  # dentro
+    from sentinel_omega.infrastructure.database import clima_espacial as _ce
+    _ce.asegurar(conn)  # historia → fact_clima_legado + vista (2026-12-22)
     conn.commit(); conn.close()
 
     v = ConsensoVigilante(dry_run=True, db_path=str(db))

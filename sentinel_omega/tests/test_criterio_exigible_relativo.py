@@ -148,7 +148,7 @@ def test_la_columna_se_crea_sola_y_viaja_en_la_fila():
     assert '("consolidadas_sin_exigir", "INTEGER")' in fuente, (
         "la columna tiene que crearse forward-only: la DB de prod ya existe")
     # y el conteo se calcula ANTES del INSERT, o la fila sale sin él
-    i_cons = fuente.index("SELECT COUNT(*) FROM TBL_FIRMAS WHERE bot_name=?")
+    i_cons = fuente.index("SELECT COUNT(*) FROM view_firmas WHERE bot_name=?")
     i_ins = fuente.index("INSERT OR REPLACE INTO tbl_sesgo_aprendizaje")
     assert i_cons < i_ins, (
         "el conteo se calcula después del INSERT, así que la fila no lo lleva")

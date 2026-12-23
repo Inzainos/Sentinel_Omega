@@ -113,15 +113,28 @@ class TestRetroetiquetadoYPoda:
 
     def test_evento_real_etiqueta_la_vispera(self, db):
         # El patrón se graba ANTES de saber qué desata; el evento lo etiqueta
+        # D2: el evento es M5.6 (antes 5.3, bajo el piso 5.5 ya no etiqueta).
         import time as _t
         registrar_snapshot(db, FEATURES)   # sin evento (ciclo vivo en calma)
-        eventos = [{"epoch": _t.time() + 3600, "magnitude": 5.3}]
+        eventos = [{"epoch": _t.time() + 3600, "magnitude": 5.6}]
         from sentinel_omega.core.firmas.cimatica import retroetiquetar_patrones
         n = retroetiquetar_patrones(db, eventos)
         assert n == 1
         ec = db.execute(
             "SELECT event_class FROM tbl_cimatica_patrones").fetchone()[0]
         assert ec == "SISMO_M5"
+
+    def test_evento_5_4_no_etiqueta(self, db):
+        # D2: M5.4 es SISMO_M5_low (observado, no exigible) — no etiqueta.
+        import time as _t
+        registrar_snapshot(db, FEATURES)
+        from sentinel_omega.core.firmas.cimatica import retroetiquetar_patrones
+        n = retroetiquetar_patrones(
+            db, [{"epoch": _t.time() + 3600, "magnitude": 5.4}])
+        assert n == 0
+        ec = db.execute(
+            "SELECT event_class FROM tbl_cimatica_patrones").fetchone()[0]
+        assert ec is None
 
     def test_evento_menor_no_etiqueta(self, db):
         import time as _t
@@ -171,16 +184,16 @@ class TestEntrenarCimatica:
         for h in range(336):
             ts = (base - timedelta(hours=336 - h)).strftime("%Y-%m-%d %H:%M")
             db.execute(
-                "INSERT OR IGNORE INTO tbl_clima_espacial_raw "
+                "INSERT OR IGNORE INTO fact_clima_legado "
                 "(timestamp_blk, bz_promedio, bz_min, bz_derivada, "
                 " viento_solar_avg, viento_solar_max, kp_max, kp_promedio, "
                 " proton_flux_10mev) VALUES (?,?,?,?,?,?,?,?,?)",
                 (ts, -3.0, -11.0, 0.4, 430.0, 600.0, 5.5, 3.0, 12.0))
         ts_evento = base.strftime("%Y-%m-%d %H:%M")
         db.execute(
-            "INSERT INTO tbl_historico_sismico_raw "
-            "(timestamp_blk, id_nodo, sismo_count, sismo_max_mag) "
-            "VALUES (?, 14, 3, 5.2)", (ts_evento,))
+            "INSERT INTO mat_sismicidad_hora_nodo "
+            "(timestamp_blk, id_nodo, sismo_count, chicos_count, sismo_max_mag) "
+            "VALUES (?, 14, 3, 0, 5.2)", (ts_evento,))
         db.commit()
 
         from sentinel_omega.core.firmas.cimatica import entrenar_cimatica
@@ -190,5 +203,6 @@ class TestEntrenarCimatica:
         conn2 = __import__("sqlite3").connect(db_path)
         filas = conn2.execute(
             "SELECT ambito, event_class FROM tbl_cimatica_patrones").fetchall()
-        assert ("general", "SISMO_M5") in filas
-        assert ("nodo", "SISMO_M5") in filas
+        # M5.2 is now SISMO_M5_low (5.0-5.49: observed, not enforceable)
+        assert ("general", "SISMO_M5_low") in filas
+        assert ("nodo", "SISMO_M5_low") in filas

@@ -4,8 +4,44 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
+import time
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, Optional, Tuple
+
+
+# P2 2026-11-10: caché en memoria de TBL_NODOS_TOPOLOGIA para `nearest_nodo`
+# (antes: un SELECT de tabla completa por cada alerta). La topología cambia
+# a mano y rara vez; TTL 1 h. `clear_nodos_cache()` existe para los tests.
+_NODOS_CACHE_TTL_S = 3600.0
+_nodos_cache: Dict[str, Any] = {"ts": 0.0, "rows": None}
+
+
+def clear_nodos_cache() -> None:
+    """Vacía la caché de nodos (tests / cambio de topología)."""
+    _nodos_cache["ts"] = 0.0
+    _nodos_cache["rows"] = None
+
+
+def _cargar_nodos(conn: sqlite3.Connection):
+    """Filas de TBL_NODOS_TOPOLOGIA, desde caché si no caducó."""
+    ahora = time.time()
+    if _nodos_cache["rows"] is not None and (ahora - _nodos_cache["ts"]) < _NODOS_CACHE_TTL_S:
+        return _nodos_cache["rows"]
+    try:
+        rows = conn.execute(
+            "SELECT node_id, nombre, lat, lon, region FROM TBL_NODOS_TOPOLOGIA "
+            "WHERE activo IS NULL OR activo=1 OR activo=TRUE"
+        ).fetchall()
+    except Exception:
+        try:
+            rows = conn.execute(
+                "SELECT node_id, nombre, lat, lon, region FROM TBL_NODOS_TOPOLOGIA"
+            ).fetchall()
+        except Exception:
+            return None
+    _nodos_cache["ts"] = ahora
+    _nodos_cache["rows"] = rows
+    return rows
 
 
 def _as_float(v) -> Optional[float]:
@@ -17,17 +53,17 @@ def _as_float(v) -> Optional[float]:
         return None
 
 
-def format_lag_line(lag_h: Optional[float], lag_max_h: Optional[float] = None, 
+def format_lag_line(lag_h: Optional[float], lag_max_h: Optional[float] = None,
                        primera_vez: Optional[str] = None, frecuencia: Optional[int] = None) -> str:
     """Human lag / anticipation window in Spanish with countdown.
-    
-    If primera_vez is provided, calculates remaining hours (countdown) based on 
+
+    If primera_vez is provided, calculates remaining hours (countdown) based on
     elapsed time since first detection. Shows decreasing remaining hours.
     """
     lh = _as_float(lag_h)
     if lh is None or lh <= 0:
         return ""
-    
+
     # Calculate remaining hours (countdown) if primera_vez is provided
     remaining_h = lh
     countdown_info = ""
@@ -43,22 +79,22 @@ def format_lag_line(lag_h: Optional[float], lag_max_h: Optional[float] = None,
                 countdown_info = f" · cuenta regresiva: ~{remaining_h:.0f} h restantes"
         except Exception:
             pass
-    
+
     # Always show hours, not days
     core = f"~{lh:.0f} h"
     if remaining_h != lh:
         core += f" (restan ~{remaining_h:.0f} h)"
-    
+
     extra = ""
     lm = _as_float(lag_max_h)
     if lm and lm > lh:
         extra = f" (hasta ~{lm:.0f} h)"
-    
+
     # Target date based on remaining hours
     hasta = (datetime.now(timezone.utc) + timedelta(hours=remaining_h)).strftime("%d/%m %H:%M UTC")
-    
+
     freq_info = f" · freq: {frecuencia}" if frecuencia else ""
-    
+
     return f"⏱ <b>Lag típico:</b> {core}{extra}{countdown_info}{freq_info} → vigilar hasta <code>{hasta}</code>"
 
 
@@ -114,18 +150,9 @@ def describe_values(tipo: str, values: Any) -> str:
 
 
 def nearest_nodo(conn: sqlite3.Connection, lat: float, lon: float) -> Optional[Dict[str, Any]]:
-    try:
-        rows = conn.execute(
-            "SELECT node_id, nombre, lat, lon, region FROM TBL_NODOS_TOPOLOGIA "
-            "WHERE activo IS NULL OR activo=1 OR activo=TRUE"
-        ).fetchall()
-    except Exception:
-        try:
-            rows = conn.execute(
-                "SELECT node_id, nombre, lat, lon, region FROM TBL_NODOS_TOPOLOGIA"
-            ).fetchall()
-        except Exception:
-            return None
+    rows = _cargar_nodos(conn)
+    if rows is None:
+        return None
     best = None
     best_d = 1e18
     for r in rows:
@@ -153,13 +180,14 @@ def nearest_nodo(conn: sqlite3.Connection, lat: float, lon: float) -> Optional[D
 
 
 def epicentro_reciente(conn: sqlite3.Connection, hours: float = 72.0) -> Optional[Dict[str, Any]]:
-    """Latest strongest quake in recent window from fuente table."""
+    """Latest strongest quake (M>=4.5, no duplicados) in recent window from fuente table."""
     try:
         row = conn.execute(
-            """
+            f"""
             SELECT time_utc, lat, lon, mag, id_nodo
-            FROM tbl_eventos_sismicos_fuente
+            FROM v_out_sismos_catalogo
             WHERE time_utc >= datetime('now', ?)
+              AND mag >= 4.5
             ORDER BY mag DESC, time_utc DESC
             LIMIT 1
             """,
@@ -219,7 +247,7 @@ def ancla_de_racha_viva(conn, event_class: Optional[str]):
         fila = conn.execute(
             "SELECT r.inicio_ts, f.lag_promedio_h, r.ciclos "
             "FROM tbl_firma_racha_viva r "
-            "JOIN TBL_FIRMAS f ON f.firma_id = r.firma_id "
+            "JOIN view_firmas f ON f.firma_id = r.firma_id "
             "WHERE f.event_class = ? AND f.lag_promedio_h IS NOT NULL "
             "  AND r.ultimo_ts >= datetime('now', '-30 minutes') "
             "ORDER BY r.ciclos DESC, f.recurrencia DESC LIMIT 1",
@@ -238,7 +266,7 @@ def lag_for_event_class(conn: sqlite3.Connection, event_class: Optional[str] = N
         event_class = "SISMO_M5"
     try:
         row = conn.execute(
-            "SELECT lag_promedio_h, lag_max_h FROM tbl_lag_anticipacion WHERE event_class=? LIMIT 1",
+            "SELECT lag_promedio_h, lag_max_h FROM view_lag_anticipacion WHERE event_class=? LIMIT 1",
             (event_class,),
         ).fetchone()
         if row:
@@ -247,7 +275,7 @@ def lag_for_event_class(conn: sqlite3.Connection, event_class: Optional[str] = N
         pass
     try:
         row = conn.execute(
-            "SELECT AVG(lag_promedio_h), MAX(lag_max_h) FROM tbl_lag_anticipacion"
+            "SELECT AVG(lag_promedio_h), MAX(lag_max_h) FROM view_lag_anticipacion"
         ).fetchone()
         if row and row[0] is not None:
             return _as_float(row[0]), _as_float(row[1])

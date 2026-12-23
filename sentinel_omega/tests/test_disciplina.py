@@ -34,7 +34,7 @@ def test_el_acierto_con_alarma_si_refuerza():
     f = _fuente()
     i = f.index("predijo in ALERT_SIGNALS and hubo_evento")
     bloque = f[i:i + 260]
-    assert "reforzar(conn, bot)" in bloque
+    assert "reforzar(conn, bot, parte=parte)" in bloque
 
 
 def test_la_verdad_viaja_en_el_veredicto():
@@ -42,7 +42,7 @@ def test_la_verdad_viaja_en_el_veredicto():
     from sentinel_omega.core.juez import juez
     f = inspect.getsource(juez)
     i = f.index('"gravedad": float(max(1.0, gravedad))')
-    assert '"verdad": verdad' in f[i:i + 400]
+    assert '"verdad": verdad' in f[i:i + 600]
 
 
 def test_se_registra_cuantos_silencios_no_reforzaron():
@@ -55,7 +55,7 @@ def test_los_dos_castigos_siguen_en_pie():
     f = _fuente()
     assert 'res == "FALLO"' in f and 'res == "FALSO_POSITIVO"' in f
     # Y el FALLO sigue pesando por gravedad, no plano.
-    assert "gravedad=gravedad" in f
+    assert "gravedad=gravedad * parte" in f
 
 
 def test_el_ritmo_del_juez_es_de_4h_y_se_autoimpone():

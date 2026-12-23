@@ -22,6 +22,7 @@ Decision logic (calibrated 2026-10-18 against tbl_cobertura_satelital_*):
 from typing import Any, Dict, List, Optional
 import sqlite3
 import statistics
+import time
 import numpy as np
 from pathlib import Path
 from sentinel_omega.core.shared.agent_base import BaseAgent, AgentSignal, SignalType
@@ -34,6 +35,13 @@ XRAY_CLASE_X = 1e-4
 # espacial: un precursor real es regional, no un nodo suelto). Con >=1 es
 # WATCH. Medido sobre las horas vivas: 1/15 bloques cruza el >=3.
 THERMAL_ALERT_ZONAS = 3
+
+# P2 2026-11-10: el baseline se refresca cada 24 h (antes: solo en __init__,
+# y el launcher vive días mientras la tabla histórica crece a diario). El
+# refresh NO toca los umbrales de voto (clases NOAA M/X, THERMAL_ALERT_ZONAS):
+# solo actualiza el máximo térmico histórico por zona. Si el refresh falla
+# o viene vacío se conserva el baseline anterior.
+BASELINE_REFRESH_S = 86400
 
 
 class Alfa2Agent(BaseAgent):
@@ -54,7 +62,35 @@ class Alfa2Agent(BaseAgent):
         self._xray_max: Optional[float] = None
         self._xray_mean: Optional[float] = None
         self._baseline_stats: Optional[Dict[str, Dict[str, float]]] = None
-        self._baseline_stats = self._baseline_desde_db() or self._default_baseline()
+        # H-C7: se guarda la PROCEDENCIA del baseline. Con el default,
+        # thermal_max es 0.0 y cualquier termico > 0 era "sin precedente"
+        # -> WATCH en la primera lectura (fail-open). Sin baseline medido
+        # no hay voto termico (fail-closed, ver _zonas_sin_precedente).
+        _db_baseline = self._baseline_desde_db()
+        if _db_baseline:
+            self._baseline_stats = _db_baseline
+            self._baseline_source = "db_fresh"
+        else:
+            self._baseline_stats = self._default_baseline()
+            self._baseline_source = "default_sin_db"
+        self._baseline_ts = time.time()  # P2 2026-11-10: último cálculo de baseline
+
+    def _maybe_refresh_baseline(self) -> None:
+        """Refresca el baseline si pasaron 24 h desde el último cálculo.
+        El timestamp se actualiza en el intento (éxito o fallo) para no
+        reintentar en cada ciclo; si falla o viene vacío se conserva el
+        baseline anterior y se avisa."""
+        ahora = time.time()
+        if ahora - self._baseline_ts < BASELINE_REFRESH_S:
+            return
+        self._baseline_ts = ahora
+        nuevo = self._baseline_desde_db()
+        if nuevo:
+            self._baseline_stats = nuevo
+            self._baseline_source = "db_fresh"
+            self.logger.info("Alfa-2: baseline refrescado (%d zonas)", len(nuevo))
+        else:
+            self.logger.warning("Alfa-2: refresh de baseline falló/vacío; se conserva el anterior")
 
     def _baseline_desde_db(self) -> Optional[Dict[str, Dict[str, float]]]:
         """Mean/std per zone (obs, clarity) + per-zone thermal HISTORIC MAX
@@ -111,7 +147,13 @@ class Alfa2Agent(BaseAgent):
         return max(-tope, min(tope, (valor - mean) / std))
 
     def _default_baseline(self) -> Dict[str, Dict[str, float]]:
-        """Fallback defaults if no DB history at all (fresh installs)."""
+        """Fallback defaults if no DB history at all (fresh installs).
+
+        H-C7: thermal_max 0.0 aqui NO significa "maximo medido 0": es un
+        placeholder sin medicion. El voto termico esta desactivado con
+        este baseline (fail-closed en _zonas_sin_precedente); solo la DB
+        mide el maximo historico real por zona.
+        """
         return {
             "mexico": {"obs_mean": 2.5, "obs_std": 1.2, "clarity_mean": 0.65, "clarity_std": 0.15, "thermal_max": 0.0},
             "peru": {"obs_mean": 3.1, "obs_std": 1.5, "clarity_mean": 0.72, "clarity_std": 0.12, "thermal_max": 0.0},
@@ -141,6 +183,15 @@ class Alfa2Agent(BaseAgent):
         if xray_df is not None and len(xray_df):
             try:
                 import pandas as pd
+                columna_banda = next(
+                    (nombre for nombre in ("energy", "banda")
+                     if nombre in xray_df.columns),
+                    None,
+                )
+                if columna_banda is not None:
+                    xray_df = xray_df.loc[
+                        xray_df[columna_banda].astype(str).str.strip() == "0.1-0.8nm"
+                    ]
                 if "flux" in xray_df.columns:
                     serie = pd.to_numeric(xray_df["flux"], errors="coerce").dropna()
                     if len(serie):
@@ -163,6 +214,13 @@ class Alfa2Agent(BaseAgent):
     def _zonas_sin_precedente(self) -> List[Dict[str, Any]]:
         """Zonas cuyo térmico vivo EXCEDE el máximo de su propio histórico.
         Esa es la señal: actividad que esa zona nunca ha mostrado."""
+        # H-C7 fail-closed: sin baseline MEDIDO (DB) no hay voto termico.
+        # Con el default, thermal_max = 0.0 y CUALQUIER termico > 0 era
+        # "sin precedente" -> WATCH en la primera lectura. Un maximo
+        # historico 0.0 SOLO vale si la DB lo midio (todo el historico en
+        # ceros); el placeholder del default nunca vota.
+        if getattr(self, "_baseline_source", "db_fresh") != "db_fresh":
+            return []
         sin_precedente = []
         for zona, zone_data in (self._cobertura_data or {}).items():
             stats = self._baseline_stats.get(zona.lower())
@@ -197,6 +255,7 @@ class Alfa2Agent(BaseAgent):
         return degradadas
 
     def analyze(self) -> AgentSignal:
+        self._maybe_refresh_baseline()  # P2 2026-11-10: baseline de 24 h, no de días
         if not self._cobertura_data and self._xray_max is None:
             return self.emit_signal(SignalType.NO_SIGNAL, 0.0, reasoning="No satellite coverage / xray data")
 
@@ -215,7 +274,9 @@ class Alfa2Agent(BaseAgent):
             "xray_max": self._xray_max,
             "xray_mean": self._xray_mean,
             "cobertura_degradada": degradadas,
-            "baseline_source": "db_fresh",
+            "baseline_source": self._baseline_source,
+            # P2 2026-11-10: edad del baseline en horas (desde el último cálculo)
+            "baseline_age_h": round((time.time() - self._baseline_ts) / 3600.0, 1),
         }
 
         # --- X-ray (NOAA flare classes: umbrales físicos) ---

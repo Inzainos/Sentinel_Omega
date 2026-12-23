@@ -31,9 +31,9 @@ import numpy as np
 BOT_DIMS: Dict[str, int] = {
     "alfa1": 10,
     "alfa2": 8,
-    "beta1": 16,
+    "beta1": 36,
     "beta2": 16,
-    "delta": 16,
+    "delta": 18,
     "omega": 12,
     "loki": 8,
 }
@@ -93,12 +93,23 @@ FEATURE_ORDER: Dict[str, List[str]] = {
         "satellite_coverage_score", "satellite_clear_passes",
         "satellite_revisita_dias", "satellite_thermal_anomalies",
     ],
+    # beta1: 16 → 36 el 2026-12-16 (el Capitán: «el aprendizaje de los ritmos
+    # chicos, entre la magnitud mínima a la máxima»). A las 16 de siempre se
+    # suman 8 de los sismos grandes y 12 de los chicos, por separado y contra
+    # lo normal de su nodo: `sismicidad.rasgos_por_tamano`.
     "beta1": [
         "kp_mean", "kp_max", "schumann_mean", "schumann_std",
         "sismo_count_win", "sismo_max_mag_win", "fase_lunar",
         "es_sicigia", "kp_max_72h", "sismo_count_72h",
         "schumann_mean", "schumann_std", "kp_mean", "kp_max",
         "fase_lunar", "sismo_max_mag_win",
+        # Grandes (M≥4.5)
+        "grandes_n7", "grandes_max7", "grandes_n30", "grandes_max30",
+        "grandes_anual", "grandes_z7", "grandes_z30", "grandes_acel",
+        # Chicos (2.5≤M<4.5)
+        "chicos_n7", "chicos_max7", "chicos_n30", "chicos_max30",
+        "chicos_anual", "chicos_z7", "chicos_z30", "chicos_acel",
+        "chicos_n336h", "chicos_max336h", "chicos_n72h", "chicos_medidos",
     ],
     # beta2, rehecho el 2026-09-26. Tenía CUATRO rasgos repetidos cuatro veces,
     # y los cuatro llegan ausentes desde que `tbl_desgasificacion_raw` se paró
@@ -114,27 +125,43 @@ FEATURE_ORDER: Dict[str, List[str]] = {
         "so2_kt_win", "erupciones_win", "so2_kt_90d", "erupciones_90d",
         "marea_total", "marea_sicigia", "marea_rango_24h", "marea_deriv",
     ],
-    # `vix` NO está aquí, y el intento de añadirlo el 2026-09-27 quedó anotado
-    # porque el error es instructivo: medí la cobertura de `vix` sobre las
-    # firmas de delta+alfa2+padre JUNTAS y salió 6.959, así que lo añadí. Pero
-    # padre tiene 14.289 de esas firmas y **delta tiene 0 de 676** --- el
-    # 6.959 era de padre. Añadirlo así da al modelo una columna que vale 0 en
-    # todo el entrenamiento y 14,87 en producción: el fantasma de alfa1 en
-    # espejo, entrenar con cero e inferir con un dato real.
+    # `vix` y `trends_mean` entran el 2026-11-26 (H10/C-G4), y la lección del
+    # intento fallido del 2026-09-27 queda: la cobertura se midió POR BOT,
+    # no junta. El 2026-09-27 medí `vix` sobre las firmas de
+    # delta+alfa2+padre JUNTAS (6.959) y lo añadí; pero padre tenía 14.289
+    # de esas firmas y **delta 0 de 676** --- el 6.959 era de padre. Añadirlo
+    # así da al modelo una columna que vale 0 en todo el entrenamiento y
+    # 14,87 en producción: el fantasma de alfa1 en espejo. Verificado además
+    # en el modelo reentrenado con `vix` dentro: la salida es IDÉNTICA con
+    # vix 11, 14,87, 22 y 35. No lo usaba.
     #
-    # Verificado además en el modelo reentrenado con `vix` dentro: la salida es
-    # IDÉNTICA con vix 11, 14,87, 22 y 35. No lo usaba.
+    # Esta vez la condición sí se cumple, medida por bot (revisión §4):
+    # `entrenamiento.BOT_FEATURES["delta"]` lleva los siete rasgos desde
+    # el 2026-11-26 (H20: se añade `delta_cross_coupling`) y **135/135
+    # firmas de delta llevan `vix`**; `trends_mean` va en **30/135**. En
+    # las 105 sin `trends_mean` el vector pone 0.0 («no lo sé») en el
+    # entrenamiento Y en el ciclo vivo — el mismo criterio en los dos
+    # lados, así que no hay fantasma; la columna es rala (22 %), no
+    # inventada. La cobertura por columna en las ventanas de entrenamiento
+    # se mide en la evaluación de la compuerta de este paquete (ver
+    # REPORTE_CONSTRUCCION_H20_2026-11-26.md §5).
     #
-    # La causa está en `entrenamiento.BOT_FEATURES["delta"]`, que construye sus
-    # firmas con solo los cuatro `btc_*`. Ahí sí se añadió `vix`, así que las
-    # firmas del PRÓXIMO rebuild lo llevarán. Cuando haya cobertura, entra aquí.
-    # Primero el dato, después el vector.
+    # H20 (2026-11-26, C-M13): la dimensión SÍ cambia (16 → 18): el cruce
+    # geo↔financiero entra al vector como `delta_cross_coupling` × 2 (el
+    # mismo peso por repetición que `vix` y `trends_mean`). Ya no quedaba
+    # relleno que sustituir — los 16 puestos son medición — así que el
+    # vector crece: 4 `btc_*` × 3 (12) + `vix` × 2 + `trends_mean` × 2 +
+    # `delta_cross_coupling` × 2. Quien cambie este orden, REENTRENA: el
+    # modelo viejo (entrenado con el vector viejo) está archivado (fósil
+    # delta_financial_lstm.onnx.2026-11-26) y no se vuelve a usar; delta
+    # sigue APAGADO (enabled=False) hasta que la compuerta apruebe el
+    # modelo reentrenado con el vector de 18.
     "delta": [
         "btc_volatilidad", "btc_vol_max", "btc_ret_win", "btc_vol_72h",
-        "btc_volatilidad", "btc_ret_win", "btc_vol_max",
         "btc_volatilidad", "btc_vol_max", "btc_ret_win", "btc_vol_72h",
-        "btc_volatilidad", "btc_ret_win", "btc_vol_max",
-        "btc_vol_72h", "btc_ret_win",
+        "btc_volatilidad", "btc_vol_max", "btc_ret_win", "btc_vol_72h",
+        "vix", "vix", "trends_mean", "trends_mean",
+        "delta_cross_coupling", "delta_cross_coupling",
     ],
     "omega": [
         "fase_lunar", "es_sicigia", "schumann_mean", "schumann_std",
@@ -159,6 +186,16 @@ FEATURE_ORDER: Dict[str, List[str]] = {
     ],
     # jupiter retirado 2026-10-18: sus señales únicas (xray, trends) viven
     # ahora en alfa2 y delta.
+}
+
+
+# Rasgos que mira el modelo y NO la firma. Solo los puede llenar la extracción
+# de ventanas, así que la ruta vieja `--fuente firmas` no sirve para estos bots:
+# valdrían 0 en todas las firmas. En las firmas sumarían 20 dimensiones a la
+# similitud de beta1, que con más dimensiones casi nunca cruza su umbral.
+SOLO_MODELO: Dict[str, frozenset] = {
+    "beta1": frozenset(k for k in FEATURE_ORDER["beta1"]
+                       if k.startswith(("grandes_", "chicos_"))),
 }
 
 

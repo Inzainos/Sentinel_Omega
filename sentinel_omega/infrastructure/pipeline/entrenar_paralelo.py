@@ -42,9 +42,13 @@ import logging
 import multiprocessing as mp
 import shutil
 import sqlite3
+
+from sentinel_omega.core.errores_sql import falta_esquema
+from sentinel_omega.core.firmas.signature_engine import asegurar_columna_bandas
 import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional
+from sentinel_omega.infrastructure.database.schema import ESPERA_CANDADO_S
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +114,7 @@ def entrenar_reconocimiento_paralelo(
                 resultados.append(res)
 
         # Unión: pegar las firmas y la auditoría de cada copia en la base madre.
-        destino = sqlite3.connect(db_path)
+        destino = sqlite3.connect(db_path, timeout=ESPERA_CANDADO_S)
         total_firmas = 0
         for res in resultados:
             # Idempotente: la copia partió del estado de db_path y lo re-generó
@@ -124,10 +128,17 @@ def entrenar_reconocimiento_paralelo(
             # Insertamos firma por firma para remapear firma_id (AUTOINCREMENT
             # difiere entre la copia y el destino) y arrastrar sus eventos
             # (tabla hija normalizada) con el id nuevo.
+            # Bandas (2026-12-14): la banda de cada firma viaja con ella. Sin
+            # esto la unión las tiraba y la memoria paralela quedaba sin banda.
+            con_b = "bandas_json" in {
+                r[1] for r in origen.execute("PRAGMA table_info(TBL_FIRMAS)")}
+            if con_b:
+                asegurar_columna_bandas(destino)
             filas = origen.execute(
                 "SELECT firma_id, bot_name, event_class, id_nodo, features_json, "
-                "ventana_horas, recurrencia, estado, primera_vista, ultima_vista "
-                "FROM TBL_FIRMAS WHERE bot_name = ?",
+                "ventana_horas, recurrencia, estado, primera_vista, ultima_vista"
+                + (", bandas_json" if con_b else "") +
+                " FROM TBL_FIRMAS WHERE bot_name = ?",
                 (res["bot"],),
             ).fetchall()
             for fila in filas:
@@ -136,7 +147,9 @@ def entrenar_reconocimiento_paralelo(
                     "INSERT INTO TBL_FIRMAS "
                     "(bot_name, event_class, id_nodo, features_json, "
                     " ventana_horas, recurrencia, estado, primera_vista, "
-                    " ultima_vista) VALUES (?,?,?,?,?,?,?,?,?)", fila[1:],
+                    " ultima_vista" + (", bandas_json" if con_b else "") +
+                    ") VALUES (?,?,?,?,?,?,?,?,?" + (",?" if con_b else "") + ")",
+                    fila[1:],
                 )
                 new_fid = cur.lastrowid
                 try:
@@ -149,8 +162,9 @@ def entrenar_reconocimiento_paralelo(
                         "(firma_id, evento_ref, ts_evento, orden) VALUES (?,?,?,?)",
                         [(new_fid, ev[0], ev[1], ev[2]) for ev in eventos],
                     )
-                except sqlite3.OperationalError:
-                    pass
+                except sqlite3.OperationalError as e:
+                    if not falta_esquema(e):
+                        raise
             total_firmas += len(filas)
             # Auditoría fase='reconocimiento' del Juez (disjunta por bot)
             try:
@@ -167,8 +181,9 @@ def entrenar_reconocimiento_paralelo(
                     " verdad, resultado, severidad, reincidencia, detalles_json, "
                     " resuelto_at, fase) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", audit,
                 )
-            except sqlite3.OperationalError:
-                pass
+            except sqlite3.OperationalError as e:
+                if not falta_esquema(e):
+                    raise
             origen.close()
             # La copia se borra EN CUANTO se unen sus filas, no al final. Con
             # ocho vivas a la vez el pico son 7,4 GB; así queda en una. Medido:

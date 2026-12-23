@@ -2,7 +2,12 @@
 Description=Timer mantenimiento diario Sentinel Omega
 
 [Timer]
-OnCalendar=daily
+# F1-2 P1 (2026-11-25): 00:45 en vez de 00:00 (daily). A las 00:00 chocaba
+# con la corrida 00:00 de rutinas (generar_reporte + verificacion_juez):
+# dos escritores a la misma hora, lock 00:26:27 y barrido cancelado
+# (Fase 3, seccion 1). A las 00:45 rutinas no corre generar_reporte ni
+# verificacion (solo H%2==0 y M<15) y MNT-09 dead-letter no toca PRO.db.
+OnCalendar=*-*-* 00:45:00
 Persistent=true
 
 [Install]

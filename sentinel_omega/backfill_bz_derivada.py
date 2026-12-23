@@ -1,17 +1,14 @@
-import sqlite3
-import pandas as pd
+"""OBSOLETO desde el 2026-12-22 (normalización del clima espacial).
 
-DB = '/home/deamon/workspaces/sentinel_omega/data/SENTINEL_OMEGA_PRO.db'
-conn = sqlite3.connect(DB)
+Recalculaba `bz_derivada` sobre `tbl_clima_espacial_raw` con
+`diff().fillna(0.0)`, que FABRICABA una derivada 0 tras cada hueco de Bz.
+Hoy la derivada es un cálculo con su propia tabla (`calc_clima_bz_derivada`,
+la escribe el ciclo vivo y el backcast de OMNI2) y la historia está congelada
+en `fact_clima_legado` (decisión del Capitán, opción A). Este script ya no
+escribe nada: correrlo solo explica por qué.
+"""
+import sys
 
-df = pd.read_sql('SELECT timestamp_blk, bz_promedio FROM tbl_clima_espacial_raw ORDER BY timestamp_blk', conn)
-df['bz_derivada'] = df['bz_promedio'].diff().fillna(0.0)
-
-cursor = conn.cursor()
-cursor.execute('BEGIN TRANSACTION')
-n = 0
-for _, row in df.iterrows():
-    cursor.execute('UPDATE tbl_clima_espacial_raw SET bz_derivada = ? WHERE timestamp_blk = ?', (row['bz_derivada'], row['timestamp_blk']))
-    n += 1
-cursor.execute('COMMIT')
-print(f'Updated {n} rows with bz_derivada.')
+if __name__ == "__main__":
+    print(__doc__)
+    sys.exit(2)

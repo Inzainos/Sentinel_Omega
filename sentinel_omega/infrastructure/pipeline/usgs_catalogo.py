@@ -6,9 +6,12 @@ va en la tercera coordenada. Vacio queda NULL. Un 0 se queda 0.
 """
 from __future__ import annotations
 
+import bisect
 import json
 import math
 from datetime import datetime, timedelta, timezone
+
+from sentinel_omega.core.sismicidad import _haversine_km
 
 LIMITE_USGS = 20000
 # Mismo corte que precursor_types.detect_tsunami_potential (depth_km < 70).
@@ -108,6 +111,40 @@ def fila_de_feature(feature):
         "cdi": _numero(props.get("cdi")),
         "felt": _numero(props.get("felt"), entero=True),
         "sig": _numero(props.get("sig"), entero=True),
+        "segmento": segmento_de(depth_km),
+    }
+
+
+def fila_de_csv(fila):
+    """Una fila del catálogo desde una fila del CSV de FDSN (el del backcast),
+    o None si falta id, coordenada, magnitud o tiempo. Lo que el CSV no trae
+    (tsunami, alert, mmi, cdi, felt, sig) queda NULL: no se inventa."""
+    def _de(clave):
+        valor = fila.get(clave) if hasattr(fila, "get") else None
+        if valor is None or (isinstance(valor, float) and math.isnan(valor)):
+            return None
+        return valor
+
+    usgs_id = _texto(_de("id"))
+    lat, lon, mag = _numero(_de("latitude")), _numero(_de("longitude")), _numero(_de("mag"))
+    cuando = _de("time")
+    if not usgs_id or lat is None or lon is None or mag is None or cuando is None:
+        return None
+    if isinstance(cuando, str):
+        cuando = datetime.fromisoformat(cuando.replace("Z", "+00:00"))
+    if getattr(cuando, "tzinfo", None) is not None:
+        cuando = cuando.astimezone(timezone.utc).replace(tzinfo=None)
+    depth_km = _numero(_de("depth"))
+    return {
+        "usgs_id": usgs_id,
+        "time_utc": cuando.strftime("%Y-%m-%d %H:%M:%S.%f"),
+        "lat": lat, "lon": lon, "mag": mag, "depth_km": depth_km,
+        "mag_type": _texto(_de("magType")),
+        "event_type": _texto(_de("type")),
+        "place": _texto(_de("place")),
+        "status": _texto(_de("status")),
+        "tsunami": None, "alert": None, "mmi": None, "cdi": None,
+        "felt": None, "sig": None,
         "segmento": segmento_de(depth_km),
     }
 
@@ -238,3 +275,188 @@ def upsert_fila(conn, fila, id_nodo, topologia_version):
             fila["segmento"],
         ),
     )
+
+
+# Para decidir que un id que USGS ya no publica fue sustituido por otro.
+CERCA_PRELIMINAR = (60.0, 300.0, 1.5)   # segundos, km, magnitud
+CERCA_SSN = (30.0, 200.0, 1.0)
+GRACIA_HORAS = 24          # lo más nuevo puede seguir en revisión
+TOLERANCIA_CONTEO = 0.01   # entre `count` y `query` puede entrar algún sismo
+
+
+def _epoch(time_utc):
+    return datetime.fromisoformat(str(time_utc)).replace(
+        tzinfo=timezone.utc).timestamp()
+
+
+def _oficial_cercano(t, lat, lon, mag, oficiales, tiempos, limites):
+    """Id oficial más parecido dentro de los límites, o None."""
+    seg, km, dmag = limites
+    mejor = None
+    for k in range(bisect.bisect_left(tiempos, t - seg),
+                   bisect.bisect_right(tiempos, t + seg)):
+        to, fila = oficiales[k]
+        dist = _haversine_km(lat, lon, fila["lat"], fila["lon"])
+        if dist >= km or (mag is not None and abs(mag - fila["mag"]) > dmag):
+            continue
+        parecido = abs(to - t) / seg + dist / km
+        if mejor is None or parecido < mejor[0]:
+            mejor = (parecido, fila["usgs_id"])
+    return mejor[1] if mejor else None
+
+
+def reconciliar_catalogo(db_path, dias=45, pedir=pedir_http, ahora=None):
+    """Deja los últimos `dias` días como los publica hoy el USGS.
+
+    El ciclo vivo guarda la primera versión de cada sismo. USGS la revisa
+    después: cambia magnitudes, sustituye ids preliminares y retira avisos
+    falsos (un «M7.0» del centro de tsunamis traía la fecha de otro día). Aquí
+    se corrigen la fuente y `TBL_HISTORICO_SISMICO`, sin borrar filas: lo que ya
+    no vale se marca en `duplicado_de` con el id oficial, o 'RETIRADO_USGS'.
+
+    Baja primero y escribe después, en una sola transacción. Si la bajada falla
+    o no cuadra con el conteo del servicio, lanza RuntimeError y no cambia nada.
+    """
+    from sentinel_omega.core import sismicidad
+    from sentinel_omega.core.shared.geometria_uvg import nodo_mas_cercano
+    from sentinel_omega.infrastructure.database.schema import conexion_de_lote
+    from sentinel_omega.infrastructure.pipeline.topologia_cascada import (
+        calcular_version_topologia,
+    )
+
+    fin = ahora or datetime.now(timezone.utc)
+    inicio = fin - timedelta(days=dias)
+    minmag = sismicidad.MAG_CHICO_MIN
+    status, cuerpo = pedir("count", _params(inicio, fin, minmag))
+    if status != 200:
+        raise RuntimeError(f"USGS count respondio {status}")
+    esperados = int(str(cuerpo).strip() or "0")
+    filas = descargar_rango(inicio, fin, minmag, pedir)
+    if not filas or abs(len(filas) - esperados) > max(
+            2, esperados * TOLERANCIA_CONTEO):
+        raise RuntimeError(
+            f"USGS anuncia {esperados} sismos y bajaron {len(filas)}: "
+            "no se cambia nada")
+
+    publicados = {f["usgs_id"]: f for f in filas}
+    oficiales = sorted(
+        ((_epoch(f["time_utc"]), f) for f in filas
+         if f["event_type"] in (None, "earthquake")), key=lambda x: x[0])
+    tiempos = [t for t, _ in oficiales]
+    t_ini = inicio.timestamp()
+    t_corte = (fin - timedelta(hours=GRACIA_HORAS)).timestamp()
+    stats = {"publicados": len(filas), "insertados": 0, "actualizados": 0,
+             "viva_actualizados": 0, "marcados": 0, "retirados": 0,
+             "desmarcados": 0, "bloques_refrescados": 0}
+    bloques = set()
+
+    def marca_de(usgs_id, t, lat, lon, mag):
+        """(tocar, valor nuevo de duplicado_de) para un id no publicado."""
+        ssn = sismicidad.red_de(usgs_id) == "ssnmx"
+        if not t_ini <= t <= t_corte:
+            return False, None
+        oficial = _oficial_cercano(t, lat, lon, mag, oficiales, tiempos,
+                                   CERCA_SSN if ssn else CERCA_PRELIMINAR)
+        if oficial:
+            return True, oficial
+        # Un sismo del SSN sin pareja es un sismo que USGS no registra.
+        return (False, None) if ssn else (True, "RETIRADO_USGS")
+
+    conn = conexion_de_lote(db_path)
+    try:
+        asegurar_columnas(conn)
+        sismicidad.asegurar_columnas(conn)
+        conn.commit()
+        version = calcular_version_topologia()
+        # Con holgura: la hora de un sismo revisado pudo salirse del periodo.
+        desde = (inicio - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+        locales = {r[0]: r[1:] for r in conn.execute(
+            "SELECT usgs_id, time_utc, lat, lon, mag, id_nodo, duplicado_de, "
+            "depth_km, mag_type, event_type, place, status, sig "
+            "FROM tbl_eventos_sismicos_fuente WHERE time_utc >= ?", (desde,))}
+
+        for uid, f in publicados.items():
+            local = locales.get(uid)
+            if local is None and (f["event_type"] not in (None, "earthquake")
+                                  or f["mag"] < minmag):
+                continue
+            nodo = int(nodo_mas_cercano(f["lat"], f["lon"])["id"])
+            if local is not None:
+                if local[5] is not None:
+                    conn.execute("UPDATE tbl_eventos_sismicos_fuente SET "
+                                 "duplicado_de = NULL WHERE usgs_id = ?", (uid,))
+                    stats["desmarcados"] += 1
+                elif local[:5] + local[6:] == (
+                        f["time_utc"], f["lat"], f["lon"], f["mag"], nodo,
+                        f["depth_km"], f["mag_type"], f["event_type"],
+                        f["place"], f["status"], f["sig"]):
+                    continue
+                bloques.add((local[0][:13] + ":00", local[4]))
+            upsert_fila(conn, f, nodo, version)
+            stats["actualizados" if local is not None else "insertados"] += 1
+            bloques.add((f["time_utc"][:13] + ":00", nodo))
+
+        for uid, (cuando, lat, lon, mag, nodo, marca, *_r) in locales.items():
+            if uid in publicados or marca is not None:
+                continue
+            tocar, valor = marca_de(uid, _epoch(cuando), lat, lon, mag)
+            if tocar:
+                conn.execute("UPDATE tbl_eventos_sismicos_fuente SET "
+                             "duplicado_de = ? WHERE usgs_id = ?", (valor, uid))
+                stats["retirados" if valor == "RETIRADO_USGS" else "marcados"] += 1
+                bloques.add((cuando[:13] + ":00", nodo))
+
+        for uid, t, lat, lon, mag, marca in conn.execute(
+                "SELECT event_id, timestamp, lat, lon, magnitude, duplicado_de "
+                "FROM TBL_HISTORICO_SISMICO WHERE timestamp >= ?",
+                (t_ini - 86400,)).fetchall():
+            f = publicados.get(uid)
+            if f is not None:
+                stats["viva_actualizados"] += conn.execute(
+                    "UPDATE TBL_HISTORICO_SISMICO SET timestamp=?1, lat=?2, "
+                    "lon=?3, magnitude=?4, depth_km=COALESCE(?5, depth_km), "
+                    "mag_type=COALESCE(?6, mag_type), "
+                    "region=COALESCE(?7, region), duplicado_de=NULL "
+                    "WHERE event_id=?8 AND (ABS(timestamp-?1)>0.01 OR lat<>?2 "
+                    "OR lon<>?3 OR magnitude<>?4 "
+                    "OR depth_km IS NOT COALESCE(?5, depth_km) "
+                    "OR mag_type IS NOT COALESCE(?6, mag_type) "
+                    "OR region IS NOT COALESCE(?7, region) "
+                    "OR duplicado_de IS NOT NULL)",
+                    (_epoch(f["time_utc"]), f["lat"], f["lon"], f["mag"],
+                     f["depth_km"], f["mag_type"], f["place"], uid)).rowcount
+            elif marca is None:
+                tocar, valor = marca_de(uid, float(t), lat, lon, mag)
+                if tocar:
+                    conn.execute("UPDATE TBL_HISTORICO_SISMICO SET "
+                                 "duplicado_de = ? WHERE event_id = ?",
+                                 (valor, uid))
+
+        for blk, nodo in sorted(bloques):
+            sismicidad.refrescar_bloque(conn, blk, nodo)
+        stats["bloques_refrescados"] = len(bloques)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return stats
+
+
+def main(argv=None):
+    import argparse
+
+    ap = argparse.ArgumentParser(description="Catálogo del USGS")
+    ap.add_argument("--reconciliar", action="store_true", required=True,
+                    help="corrige los últimos días con lo que publica hoy USGS")
+    ap.add_argument("--dias", type=int, default=45)
+    ap.add_argument("--db", required=True)
+    args = ap.parse_args(argv)
+    print(json.dumps(reconciliar_catalogo(args.db, dias=args.dias),
+                     ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -2,7 +2,8 @@
 NOAA Hazards API connectors — Hurricanes and Tsunamis.
 
 Sources:
-  - NHC (National Hurricane Center) — Active tropical cyclones GeoJSON
+  - NHC (National Hurricane Center) — Active tropical cyclones
+    (`CurrentStorms.json`, actualizado ~cada 2 min)
   - PTWC/NTWC (Pacific/National Tsunami Warning Center) — Active warnings
   - NOAA Tides & Currents — Sea level anomalies
 
@@ -14,12 +15,23 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from sentinel_omega.infrastructure.api._http import get_session
+from sentinel_omega.infrastructure.api._redact import sin_credenciales
+from sentinel_omega.infrastructure.api.circuit_breaker import circuit
 
 logger = logging.getLogger(__name__)
 
 TIMEOUT = 15
 
-NHC_ACTIVE_URL = "https://www.nhc.noaa.gov/CurrentSurges.json"
+# 2026-11-10 (P2): `CurrentSurges.json` NO EXISTE — 404 en cada ciclo desde
+# que se audita (691 líneas en el log actual). La fuente viva es
+# `CurrentStorms.json`: lista de tormentas activas con posición, intensidad,
+# movimiento y enlaces a cada producto. Verificado 2026-11-10 20:24 UTC:
+# 1 tormenta activa (Pena, CP4, TS 35 kt, 11.1N 164.7W). El viejo endpoint
+# mentía además en el log ("may be no active storms") ante un 404.
+NHC_ACTIVE_URL = "https://www.nhc.noaa.gov/CurrentStorms.json"
+# Base del archivo GIS por tormenta/aviso (los zip/KMZ que enlaza cada
+# entrada de CurrentStorms.json: forecast/track/cone/best_track). Es un
+# prefijo de ruta, no un feed: no se le pega directo.
 NHC_GIS_URL = "https://www.nhc.noaa.gov/gis/forecast/archive/"
 NHC_CYCLONES_URL = "https://www.nhc.noaa.gov/productexamples/NHC_JSON_Sample.json"
 NHC_ATLANTIC_RSS = "https://www.nhc.noaa.gov/nhc_at5.xml"
@@ -32,13 +44,13 @@ TSUNAMI_SOURCES_URL = "https://www.ngdc.noaa.gov/hazel/hazard-service/api/v1/tsu
 @dataclass
 class TropicalCyclone:
     name: str
-    category: int
+    category: Optional[int]
     lat: float
     lon: float
-    max_wind_kt: float
-    pressure_mb: float
-    movement_dir: str
-    movement_speed_kt: float
+    max_wind_kt: Optional[float]
+    pressure_mb: Optional[float]
+    movement_dir: Optional[str]
+    movement_speed_kt: Optional[float]
     basin: str
 
 
@@ -56,40 +68,87 @@ class TsunamiEvent:
     country: str
 
 
-def fetch_active_hurricanes() -> List[TropicalCyclone]:
-    """Fetch active tropical cyclones from NOAA NHC GeoJSON."""
-    url = "https://www.nhc.noaa.gov/CurrentSurges.json"
+def _categoria_saffir_simpson(viento_kt: Optional[float]) -> Optional[int]:
+    """Categoría Saffir-Simpson por viento máximo sostenido (kt).
+
+    0 = depresión/tormenta tropical (<64 kt, sin categoría de huracán).
+    La clasificación de CurrentStorms.json (`TS`/`HU`/…) no trae el número,
+    así que se deriva del viento, que sí viene. Sin viento: categoría NULL.
+    """
+    if viento_kt is None:
+        return None
+    if viento_kt >= 137:
+        return 5
+    if viento_kt >= 113:
+        return 4
+    if viento_kt >= 96:
+        return 3
+    if viento_kt >= 83:
+        return 2
+    if viento_kt >= 64:
+        return 1
+    return 0
+
+
+def _cuenca_desde_id(storm_id: str) -> str:
+    """Cuenca por prefijo del id NHC (`cp042026` → CP, `al…` → AT, `ep…` → EP)."""
+    prefijo = (storm_id or "")[:2].lower()
+    return {"cp": "CP", "al": "AT", "ep": "EP"}.get(prefijo, "AT")
+
+
+@circuit("nhc")
+def fetch_active_hurricanes() -> Optional[List[TropicalCyclone]]:
+    """Fetch active tropical cyclones from NHC CurrentStorms.json.
+
+    `[]` significa SIN tormentas activas (el feed responde 200 con
+    `activeStorms: []`). Un fallo de red/parseo devuelve `None` y se registra
+    como ERROR (fuente inalcanzable), nunca como "no hay tormentas".
+    """
     try:
-        resp = get_session().get(url, timeout=TIMEOUT)
+        resp = get_session().get(NHC_ACTIVE_URL, timeout=TIMEOUT)
         resp.raise_for_status()
         data = resp.json()
 
+        def numero_o_none(valor):
+            if valor is None or valor == "":
+                return None
+            try:
+                return float(valor)
+            except (TypeError, ValueError):
+                return None
+
         cyclones = []
-        features = data.get("features", [])
-        for feat in features:
-            props = feat.get("properties", {})
-            geom = feat.get("geometry", {})
-            coords = geom.get("coordinates", [0, 0])
+        for storm in data.get("activeStorms", []) or []:
+            viento = numero_o_none(storm.get("intensity"))
+            presion = numero_o_none(storm.get("pressure"))
+            try:
+                lat = float(storm.get("latitudeNumeric"))
+                lon = float(storm.get("longitudeNumeric"))
+            except (TypeError, ValueError):
+                continue
+            mov_dir = storm.get("movementDir")
+            mov_spd = numero_o_none(storm.get("movementSpeed"))
 
             cyclones.append(TropicalCyclone(
-                name=props.get("STORMNAME", "Unknown"),
-                category=int(props.get("SSNUM", 0)),
-                lat=float(coords[1]) if len(coords) > 1 else 0.0,
-                lon=float(coords[0]) if coords else 0.0,
-                max_wind_kt=float(props.get("MAXWIND", 0)),
-                pressure_mb=float(props.get("MSLP", 1013)),
-                movement_dir=props.get("MOVEDIR", "N"),
-                movement_speed_kt=float(props.get("MOVESPD", 0)),
-                basin=props.get("BASIN", "AT"),
+                name=str(storm.get("name") or "Unknown"),
+                category=_categoria_saffir_simpson(viento),
+                lat=lat,
+                lon=lon,
+                max_wind_kt=viento,
+                pressure_mb=presion,
+                movement_dir=str(mov_dir) if mov_dir is not None else None,
+                movement_speed_kt=mov_spd,
+                basin=_cuenca_desde_id(str(storm.get("id") or "")),
             ))
 
         logger.info(f"NHC: {len(cyclones)} active tropical cyclones")
         return cyclones
     except Exception as e:
-        logger.warning(f"NHC fetch failed (may be no active storms): {e}")
-        return []
+        logger.error(f"NHC fetch failed (fuente inalcanzable, NO 'sin tormentas'): {sin_credenciales(e)}")
+        return None
 
 
+@circuit("ngdc")
 def fetch_historical_tsunamis(
     min_year: int = 2000,
     min_magnitude: float = 6.0,
@@ -126,7 +185,7 @@ def fetch_historical_tsunamis(
         logger.info(f"NGDC: {len(events)} historical tsunami events since {min_year}")
         return events
     except Exception as e:
-        logger.warning(f"NGDC tsunami fetch failed: {e}")
+        logger.warning(f"NGDC tsunami fetch failed: {sin_credenciales(e)}")
         return []
 
 

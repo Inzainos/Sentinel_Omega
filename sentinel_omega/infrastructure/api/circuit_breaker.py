@@ -4,6 +4,17 @@ from dataclasses import dataclass
 from typing import Callable, Optional, Dict
 from functools import wraps
 logger=logging.getLogger(__name__)
+# P6 (2026-11-13) — PUNTO CIEGO DOCUMENTADO: el wrapper solo registra el
+# fallo cuando la excepción PROPAGA. Los fetchers capturan la excepción y
+# devuelven None -> `record_success()` -> el breaker nunca se abre ante
+# fallos suaves (un feed que devuelve None 288 veces/día no dispara nada;
+# es el mismo patrón que `google_trends.py` ya documenta y rodea con su
+# breaker manual). `circuit(..., none_is_failure=True)` hace que un None
+# cuente como fallo. Default False a posta: varios fetchers devuelven
+# None legítimo ("sin dato", p. ej. ventana vacía o feed sin eventos) y
+# contar eso como fallo abriría el breaker por ausencia de dato, no por
+# caída. Activar por feed, con decisión del Vigía, solo donde None
+# significa "el feed falló".
 @dataclass
 class CircuitConfig:
     failure_threshold: int=5
@@ -52,7 +63,7 @@ def get_breaker(name, config=None):
     with _lock:
         if name not in _breakers: _breakers[name]=CircuitBreaker(name,config)
         return _breakers[name]
-def circuit(name, config=None):
+def circuit(name, config=None, none_is_failure=False):
     def deco(fn):
         br=get_breaker(name,config)
         @wraps(fn)
@@ -60,7 +71,12 @@ def circuit(name, config=None):
             if not br.allow():
                 logger.warning(f"[CB:{name}] blocked {fn.__name__} ({br.state})"); return None
             try:
-                r=fn(*a,**kw); br.record_success(); return r
+                r=fn(*a,**kw)
+                if r is None and none_is_failure:
+                    br.record_failure()
+                else:
+                    br.record_success()
+                return r
             except Exception:
                 br.record_failure(); raise
         return wrapper

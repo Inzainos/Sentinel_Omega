@@ -14,6 +14,17 @@ Protocol (from sentinel_omega.docx):
     a high-similarity match means "this looks like what preceded event X".
   - ZERO synthetic data: features are computed only from non-NULL backcast
     rows; missing variables simply stay absent from the vector.
+
+Reconstrucción de TBL_FIRMAS (nota P2, 2026-11-10, medida en vivo con
+sqlite3 mode=ro sobre SENTINEL_OMEGA_PRO.db):
+  - consolidada 2,645 · nueva 1,361 · observada 668 · recurrente 872
+    (total 5,546). La auditoría cita 23,274 consolidadas al 2026-10-18:
+    ese era el conteo ANTES de la poda/discriminación que dejó 2,645.
+  - Exigibles (verificación parte 2, 2026-11-10): 1,049 con flag /
+    1,137 con lift>=2.0 — NO 1,277 (ese número no se reproduce).
+  - Existe TBL_FIRMAS_pre_discriminacion_20261008_050214 (respaldo de la
+    poda, no tocar — decisión D7). La reconstrucción exacta (qué filtro
+    dejó 23,274 -> 2,645) sigue SIN verificar: no se reconstruyó aquí.
 """
 
 import json
@@ -24,6 +35,10 @@ from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
+
+from sentinel_omega.core.errores_sql import falta_esquema
+from sentinel_omega.core.firmas import bandas as _bandas
+from sentinel_omega.core.sismicidad import MAG_GRANDE, rasgos_por_tamano
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +162,53 @@ SIMILARITY_MATCH = 0.85     # same firma family
 # tocarlo.
 SIMILARITY_ALERT = 0.75
 
+# ─── Bandas de similitud por bot (A.13, 2026-12-05) ───────────────────────
+#
+# Calibración `deploy/calibrar_umbral_similitud.py` contra la tabla
+# reconstruida el 2026-12-05 (46,657 firmas; 250 ventanas de evento + 250
+# de calma, SEMILLA=23; 120 firmas consolidadas por bot, orden determinista
+# por hash). Criterio: umbral de la rejilla (0.55-0.90) con mayor lift y
+# pe >= 1%. Resultados en `deploy/umbrales_por_bot.json`.
+#
+#     bot      dims  umbral  lift    pe      pc
+#     padre     48    0.75   2.38x  0.037   0.013
+#     beta1     21    0.70   3.73x  0.230   0.059
+#     beta2     12    0.70   1.14x  0.177   0.155  (curva plana)
+#     omega      9    0.80   1.03x  0.136   0.132  (curva plana)
+#     alfa1     11    0.75   1.01x  0.343   0.339  (curva plana)
+#     loki       8    0.65   1.09x  0.420   0.384  (curva casi plana)
+#     delta      7    0.60   1.29x  0.212   0.163  (el argmax 0.85/1.30x
+#                                                descansa en pe=1.2%,
+#                                                ~3 ventanas: se toma
+#                                                0.60, mismo lift con
+#                                                17x más emparejamientos)
+#     alfa2      6     —      —      <0.01   <0.01  (sin banda medible:
+#                                                pe < 1% en toda la
+#                                                rejilla; cae al global)
+#
+# `SIMILARITY_ALERT` (0.75) queda como fallback para bots sin banda medida
+# y para las llamadas sin bot (el aviso en vivo, `launcher.py:1489`).
+SIMILARITY_ALERT_POR_BOT: Dict[str, float] = {
+    "padre": 0.75,
+    # 0.70 -> 0.75 el 2026-12-15. A.13 juzgó cada firma por separado, pero el bot
+    # reconoce si empareja CUALQUIERA de sus ~2.700 exigibles: con 0.70 alguna
+    # emparejaba en el 70 % de la calma. En ventanas ajenas a la selección: 0.70
+    # -> evento 0.925 / calma 0.695; 0.75 -> 0.822 / 0.217.
+    "beta1": 0.75,
+    "beta2": 0.70,
+    "omega": 0.80,
+    "alfa1": 0.75,
+    "loki": 0.65,
+    "delta": 0.60,
+}
+
+
+def umbral_para(bot: Optional[str]) -> float:
+    """La banda de similitud de un bot, o el global si no tiene banda medida."""
+    if bot is None:
+        return SIMILARITY_ALERT
+    return SIMILARITY_ALERT_POR_BOT.get(bot, SIMILARITY_ALERT)
+
 # ─── Pesos de discriminación por rasgo (2026-10-07) ──────────────────────────
 #
 # Las tres funciones de similitud promediaban la penalización sobre TODAS las
@@ -254,12 +316,13 @@ def _stats(values: List[float]) -> Optional[Tuple[float, float, float, float]]:
     return float(arr.mean()), float(arr.min()), float(arr.max()), float(arr.std())
 
 
+class _CatalogoVacio(Exception):
+    """El catálogo de desgasificación existe pero no tiene filas."""
+
+
 def _tiene_columna(conn, tabla: str, columna: str) -> bool:
     """¿Existe la columna? Los esquemas antiguos pueden no tenerla."""
-    try:
-        return any(r[1] == columna for r in conn.execute(f"PRAGMA table_info({tabla})"))
-    except sqlite3.Error:
-        return False
+    return any(r[1] == columna for r in conn.execute(f"PRAGMA table_info({tabla})"))
 
 
 
@@ -272,12 +335,13 @@ _COLS_SISMOS_VENTANA = (
 
 
 def _sismos_de_ventana(conn, ts_evento: str, id_nodo: int) -> Dict[str, float]:
-    """Agregados de los sismos ya guardados en la ventana, anteriores al evento.
+    """Agregados de los sismos grandes (M≥4.5) de la ventana, anteriores al evento.
 
     El sismo que se predice no entra: el corte es time_utc < ts_evento, el
     mismo de sismo_count_win. Lo que no es earthquake no entra a depth,
     segmento, mag_type, tsunami, alert, mmi, cdi, felt ni sig. event_type
     sí se cuenta, para dejar fuera del resto lo que no sea earthquake.
+    Los chicos tienen sus propios rasgos (`sismicidad.rasgos_por_tamano`).
 
     Si falta la medición, la clave no se escribe (NULL). Un 0 medido se
     queda 0. Estas claves no alargan el vector ONNX.
@@ -285,13 +349,20 @@ def _sismos_de_ventana(conn, ts_evento: str, id_nodo: int) -> Dict[str, float]:
     if not all(_tiene_columna(conn, "tbl_eventos_sismicos_fuente", c)
                for c in _COLS_SISMOS_VENTANA):
         return {}
+    # Los que no son sismo se cuentan aparte, así que aquí solo se quitan los
+    # repetidos: `filtro_validos` quitaría también los otros tipos.
+    sin_repetidos = (
+        "AND duplicado_de IS NULL "
+        if _tiene_columna(conn, "tbl_eventos_sismicos_fuente", "duplicado_de")
+        else "")
     filas = conn.execute(
         "SELECT depth_km, segmento, mag_type, event_type, tsunami, "
         "alert, mmi, cdi, felt, sig "
         "FROM tbl_eventos_sismicos_fuente "
-        "WHERE id_nodo = ? AND time_utc < ? "
+        "WHERE id_nodo = ? AND time_utc < ? " + sin_repetidos +
+        "AND mag >= ? "
         "AND time_utc >= datetime(?, ?)",
-        (id_nodo, ts_evento, ts_evento, "-%d hours" % VENTANA_HORAS),
+        (id_nodo, ts_evento, MAG_GRANDE, ts_evento, "-%d hours" % VENTANA_HORAS),
     ).fetchall()
     if not filas:
         return {}
@@ -339,6 +410,55 @@ def _sismos_de_ventana(conn, ts_evento: str, id_nodo: int) -> Dict[str, float]:
     return out
 
 
+def _rasgos_xray(conn: sqlite3.Connection, ts_evento: str) -> Dict[str, float]:
+    """xray_mean / xray_max de la ventana (banda larga 0,1–0,8 nm).
+
+    Hora por hora: el histórico CIENTÍFICO de NCEI (`tbl_xray_historico`,
+    1995→) manda donde existe; el vivo solo cubre las horas que aquél aún no
+    tiene. Así la firma deja de ir en NULL antes de 2026-09 y no hereda las
+    horas subestimadas del vivo (bug de hora parcial, corregido 2026-12-14).
+    Sin ninguna hora → dict vacío (rasgo ausente, nunca 0).
+    """
+    params = (ts_evento, ts_evento, f"-{VENTANA_HORAS} hours")
+    filas: List[Tuple[Any, Any]] = []
+    try:
+        filas = conn.execute(
+            "SELECT flux_max, flux_avg FROM tbl_xray_historico "
+            "WHERE banda='0.1-0.8nm' "
+            "AND timestamp_blk < ? AND timestamp_blk >= datetime(?, ?) "
+            "UNION ALL "
+            "SELECT v.flux_max, v.flux_avg FROM tbl_xray_vivo v "
+            "WHERE v.banda='0.1-0.8nm' "
+            "AND v.timestamp_blk < ? AND v.timestamp_blk >= datetime(?, ?) "
+            "AND NOT EXISTS (SELECT 1 FROM tbl_xray_historico h "
+            "                WHERE h.timestamp_blk = v.timestamp_blk)",
+            params + params,
+        ).fetchall()
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
+        # Sin tabla histórica todavía: solo el vivo (comportamiento previo).
+        try:
+            filas = conn.execute(
+                "SELECT flux_max, flux_avg FROM tbl_xray_vivo "
+                "WHERE banda='0.1-0.8nm' "
+                "AND timestamp_blk < ? AND timestamp_blk >= datetime(?, ?)",
+                params,
+            ).fetchall()
+        except sqlite3.OperationalError as e:
+            if not falta_esquema(e):
+                raise
+            return {}
+    out: Dict[str, float] = {}
+    picos = [r[0] for r in filas if r[0] is not None]
+    medias = [r[1] for r in filas if r[1] is not None]
+    if medias:
+        out["xray_mean"] = float(np.mean(medias))
+    if picos:
+        out["xray_max"] = float(max(picos))
+    return out
+
+
 def extraer_features_ventana(
     conn: sqlite3.Connection,
     ts_evento: str,
@@ -352,13 +472,13 @@ def extraer_features_ventana(
     # `densidad_protones` se añadió el 2026-10-02 y puede faltar en un esquema
     # viejo: se pide solo si existe, igual que el resto de las lecturas
     # defensivas de este módulo.
-    hay_densidad = _tiene_columna(conn, "tbl_clima_espacial_raw",
+    hay_densidad = _tiene_columna(conn, "view_clima_espacial",
                                   "densidad_protones")
     q_win = (
         "SELECT bz_promedio, bz_min, bz_derivada, viento_solar_avg, "
         "viento_solar_max, kp_promedio, kp_max, proton_flux_10mev"
         + (", densidad_protones " if hay_densidad else " ")
-        + "FROM tbl_clima_espacial_raw "
+        + "FROM view_clima_espacial "
         "WHERE timestamp_blk < ? AND timestamp_blk >= datetime(?, ?) "
         "ORDER BY timestamp_blk"
     )
@@ -419,23 +539,26 @@ def extraer_features_ventana(
 
     # Seismic context at the same node: foreshocks / quiescence / swarm
     sis = conn.execute(
-        "SELECT COALESCE(SUM(sismo_count),0), COALESCE(MAX(sismo_max_mag),0) "
-        "FROM tbl_historico_sismico_raw "
+        "SELECT COALESCE(SUM(sismo_count),0), "
+        "COALESCE(MAX(CASE WHEN sismo_max_mag >= ? THEN sismo_max_mag END),0) "
+        "FROM mat_sismicidad_hora_nodo "
         "WHERE id_nodo = ? AND timestamp_blk < ? "
         "AND timestamp_blk >= datetime(?, ?)",
-        (id_nodo, ts_evento, ts_evento, f"-{VENTANA_HORAS} hours"),
+        (MAG_GRANDE, id_nodo, ts_evento, ts_evento, f"-{VENTANA_HORAS} hours"),
     ).fetchone()
     features["sismo_count_win"] = float(sis[0])
     features["sismo_max_mag_win"] = float(sis[1])
     features.update(_sismos_de_ventana(conn, ts_evento, id_nodo))
 
+    features.update(rasgos_por_tamano(conn, ts_evento, id_nodo))
+
     # Lunar state at event time (tidal trigger context)
     luna = conn.execute(
-        "SELECT fase_lunar_pct, es_sicigia, lod_ms FROM tbl_astronomia_cinematica "
+        "SELECT fase_lunar_pct, es_sicigia, lod_ms FROM view_astronomia_cinematica "
         "WHERE timestamp_blk <= ? ORDER BY timestamp_blk DESC LIMIT 1",
         (ts_evento,),
-    ).fetchone() if _tiene_columna(conn, "tbl_astronomia_cinematica", "lod_ms") else conn.execute(
-        "SELECT fase_lunar_pct, es_sicigia, NULL FROM tbl_astronomia_cinematica "
+    ).fetchone() if _tiene_columna(conn, "view_astronomia_cinematica", "lod_ms") else conn.execute(
+        "SELECT fase_lunar_pct, es_sicigia, NULL FROM view_astronomia_cinematica "
         "WHERE timestamp_blk <= ? ORDER BY timestamp_blk DESC LIMIT 1",
         (ts_evento,),
     ).fetchone()
@@ -449,7 +572,7 @@ def extraer_features_ventana(
 
     # Financial psyche (2014+) — Delta's domain: volatility pattern + net move
     btc = conn.execute(
-        "SELECT volatilidad_24h, btc_precio_usd FROM tbl_psique_financiera "
+        "SELECT volatilidad_24h, btc_precio_usd FROM view_psique_financiera "
         "WHERE timestamp_blk < ? AND timestamp_blk >= datetime(?, ?) "
         "AND volatilidad_24h IS NOT NULL "
         "ORDER BY timestamp_blk",
@@ -463,7 +586,7 @@ def extraer_features_ventana(
         if len(precios) >= 2 and precios[0]:
             features["btc_ret_win"] = (precios[-1] - precios[0]) / precios[0] * 100
         btc72 = conn.execute(
-            "SELECT AVG(volatilidad_24h) FROM tbl_psique_financiera "
+            "SELECT AVG(volatilidad_24h) FROM view_psique_financiera "
             "WHERE timestamp_blk < ? AND timestamp_blk >= datetime(?, ?) "
             "AND volatilidad_24h IS NOT NULL",
             (ts_evento, ts_evento, f"-{SUBVENTANA_HORAS} hours"),
@@ -476,15 +599,34 @@ def extraer_features_ventana(
     # (fin de semana) no cuentan: se promedia solo lo medido.
     try:
         vix_win = conn.execute(
-            "SELECT AVG(vix) FROM tbl_psique_financiera "
+            "SELECT AVG(vix) FROM view_psique_financiera "
             "WHERE timestamp_blk < ? AND timestamp_blk >= datetime(?, ?) "
             "AND vix IS NOT NULL",
             (ts_evento, ts_evento, f"-{VENTANA_HORAS} hours"),
         ).fetchone()
         if vix_win and vix_win[0] is not None:
             features["vix"] = float(vix_win[0])
-    except sqlite3.OperationalError:
-        pass    # esquema sin la columna: la feature simplemente no se añade
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
+        # esquema sin la columna: la feature simplemente no se añade
+
+    # H11 (2026-12-09): cobertura psique de la ventana, en días distintos
+    # con datos — la métrica del marcado del hueco (2026-01-02 → 2026-11-14).
+    # La tabla era diaria 2014–2025 y horaria desde el 14 nov 2026; una
+    # ventana sana tiene 13–15 días en ambas épocas, en el hueco 0.
+    # Clave de metadatos: NO está en FEATURE_KEYS, así que no entra al
+    # vector (`_vector`) ni a las `sub` de los bots. Umbral calibrado en
+    # `entrenamiento.py` (UMBRAL_DIAS_PSIQUE_H11 = 7, mitad de ventana).
+    dias_psique = conn.execute(
+        "SELECT COUNT(DISTINCT DATE(timestamp_blk)) "
+        "FROM view_psique_financiera "
+        "WHERE timestamp_blk < ? AND timestamp_blk >= datetime(?, ?)",
+        (ts_evento, ts_evento, f"-{VENTANA_HORAS} hours"),
+    ).fetchone()
+    features["psique_dias_ventana"] = (
+        int(dias_psique[0]) if dias_psique and dias_psique[0] is not None else 0
+    )
 
     # Volcanic degassing (Beta-2's domain) — global planetary SO2 state.
     # 14-day window + 90-day charge context. Zero eruptions in the window is
@@ -495,7 +637,7 @@ def extraer_features_ventana(
             "SELECT COUNT(*) FROM tbl_desgasificacion_raw"
         ).fetchone()
         if not catalogo or catalogo[0] == 0:
-            raise sqlite3.OperationalError("catalog empty")
+            raise _CatalogoVacio
         des = conn.execute(
             "SELECT COALESCE(SUM(so2_kt),0), COUNT(*) "
             "FROM tbl_desgasificacion_raw "
@@ -512,12 +654,15 @@ def extraer_features_ventana(
         features["erupciones_win"] = float(des[1])
         features["so2_kt_90d"] = float(des90[0])
         features["erupciones_90d"] = float(des90[1])
-    except sqlite3.OperationalError:
-        pass  # table not present in this database
+    except _CatalogoVacio:
+        pass
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise  # table not present in this database → rasgo ausente
 
     # Near sub-window (last 72h)
     near = conn.execute(
-        "SELECT AVG(bz_promedio), MAX(kp_max) FROM tbl_clima_espacial_raw "
+        "SELECT AVG(bz_promedio), MAX(kp_max) FROM view_clima_espacial "
         "WHERE timestamp_blk < ? AND timestamp_blk >= datetime(?, ?)",
         (ts_evento, ts_evento, f"-{SUBVENTANA_HORAS} hours"),
     ).fetchone()
@@ -526,7 +671,7 @@ def extraer_features_ventana(
     if near and near[1] is not None:
         features["kp_max_72h"] = float(near[1])
     sis72 = conn.execute(
-        "SELECT COALESCE(SUM(sismo_count),0) FROM tbl_historico_sismico_raw "
+        "SELECT COALESCE(SUM(sismo_count),0) FROM mat_sismicidad_hora_nodo "
         "WHERE id_nodo = ? AND timestamp_blk < ? "
         "AND timestamp_blk >= datetime(?, ?)",
         (id_nodo, ts_evento, ts_evento, f"-{SUBVENTANA_HORAS} hours"),
@@ -567,36 +712,28 @@ def extraer_features_ventana(
             revisitas = [r[3] for r in sat if r[3] is not None]
             if revisitas:
                 features["satellite_revisita_dias"] = float(np.mean(revisitas))
-    except Exception:
-        pass  # tabla no existe aún → features de alfa2 ausentes (NaN en vector)
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
+        # tabla no existe aún → features de alfa2 ausentes (NaN en vector)
 
     # ── rayos X GOES (alfa2) + tendencias (delta) ───────────────────────────
-    try:
-        xr = conn.execute(
-            "SELECT flux_max, flux_avg FROM tbl_xray_vivo "
-            "WHERE timestamp_blk < ? AND timestamp_blk >= datetime(?, ?)",
-            (ts_evento, ts_evento, f"-{VENTANA_HORAS} hours"),
-        ).fetchall()
-        picos = [r[0] for r in xr if r[0] is not None]
-        medias = [r[1] for r in xr if r[1] is not None]
-        if medias:
-            features["xray_mean"] = float(np.mean(medias))
-        if picos:
-            features["xray_max"] = float(max(picos))
-    except Exception:
-        pass  # sin tabla aún → alfa2 arranca con el vector incompleto
+    features.update(_rasgos_xray(conn, ts_evento))
 
     try:
+        # Solo Google Trends (escala 0-100), de su propia tabla desde el
+        # 2026-12-22; Wikipedia vive en fact_atencion_wiki y no entra al rasgo.
         tr = conn.execute(
-            "SELECT solar_interest FROM tbl_trends_vivo "
+            "SELECT solar_interest FROM fact_atencion_trends "
             "WHERE fecha < date(?) AND fecha >= date(?, ?)",
             (ts_evento, ts_evento, f"-{VENTANA_HORAS // 24} days"),
         ).fetchall()
         vals = [r[0] for r in tr if r[0] is not None]
         if vals:
             features["trends_mean"] = float(np.mean(vals))
-    except Exception:
-        pass
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
 
     # Delta cross-correlation coupling (tbl_delta_cross).
     # Populated in live operation by the delta_enriched pipeline.
@@ -616,8 +753,10 @@ def extraer_features_ventana(
             features["delta_geo_coupling"] = float(dc[1])
         if dc and dc[2] is not None:
             features["delta_schumann_coupling"] = float(dc[2])
-    except Exception:
-        pass  # tabla no existe aún → features delta_cross ausentes (NaN en vector)
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
+        # tabla no existe aún → features delta_cross ausentes (NaN en vector)
 
     # ── beta2: marea terrestre en la ventana de la firma ─────────────────────
     # No se consulta ninguna tabla: se CALCULA por efemérides, así que cubre el
@@ -744,6 +883,104 @@ def similitud(a: Dict[str, float], b: Dict[str, float]) -> float:
     return similitud_vec(_vector(a), _vector(b))
 
 
+# ─── Bandas (2026-12-14): un solo punto de decisión para todos ──────────────
+#
+# Todo consumidor que compara un avistamiento contra una FIRMA pasa por aquí,
+# para que entrenar y servir usen la misma vara (la lección del Kp). Con
+# BANDAS_ACTIVAS y una firma con banda utilizable (≥ MIN_DIMENSIONES_COMPARABLES
+# rasgos con dominio medido) decide el QUÓRUM contra su umbral de aviso; si no,
+# la similitud relativa de siempre contra su umbral de siempre. Cada criterio
+# se compara con SU umbral: las dos escalas no se mezclan.
+
+def asegurar_columna_bandas(conn: sqlite3.Connection) -> bool:
+    """Migración forward-only: `TBL_FIRMAS.bandas_json` (TEXT, NULL = sin banda)."""
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(TBL_FIRMAS)")}
+    except sqlite3.Error as exc:
+        logger.warning("no se pudo leer el esquema de TBL_FIRMAS: %s", exc)
+        return False
+    if not cols:
+        return False
+    if "bandas_json" not in cols:
+        conn.execute("ALTER TABLE TBL_FIRMAS ADD COLUMN bandas_json TEXT")
+        conn.commit()
+        logger.info("TBL_FIRMAS: columna bandas_json añadida")
+    return True
+
+
+def _tiene_columna_bandas(conn: sqlite3.Connection) -> bool:
+    return "bandas_json" in {r[1] for r in conn.execute("PRAGMA table_info(TBL_FIRMAS)")}
+
+
+def evaluar_firma(
+    features: Dict[str, float],
+    firma_features: Dict[str, float],
+    banda: Optional[Dict[str, List[float]]] = None,
+    bot: Optional[str] = None,
+    umbral_relativo: Optional[float] = None,
+) -> Tuple[float, float]:
+    """(similitud, umbral que le corresponde). Reconoce si similitud ≥ umbral."""
+    if umbral_relativo is None:
+        umbral_relativo = umbral_para(bot)
+    if _bandas.BANDAS_ACTIVAS and banda and bot is not None:
+        r = _bandas.evaluar_banda(features, banda, bot, _PESOS_DISCRIMINACION,
+                                  MIN_DIMENSIONES_COMPARABLES)
+        if r is not None:
+            q, cuenta = r
+            return q, _bandas.umbral_aviso(bot, cuenta)
+    return similitud(features, firma_features), umbral_relativo
+
+
+def _umbrales_quorum(cuenta: np.ndarray, bots: Optional[List[str]] = None,
+                     bot: Optional[str] = None, aviso: bool = True) -> np.ndarray:
+    """Umbral de quórum por fila: el calibrado del bot (aviso) o, sin él, el
+    binomial de emparejamiento para los rasgos comparables de esa fila."""
+    base = np.array([_bandas.minimo_emparejamiento(int(c)) for c in cuenta], dtype=float)
+    if not aviso:
+        return base
+    if bots is None:
+        if bot is not None and bot in _bandas.UMBRAL_QUORUM:
+            return np.full(cuenta.shape, _bandas.UMBRAL_QUORUM[bot])
+        return base
+    cal = np.array([_bandas.UMBRAL_QUORUM.get(b, np.nan) for b in bots], dtype=float)
+    return np.where(np.isfinite(cal), cal, base)
+
+
+def reconocimientos_contra(
+    v: np.ndarray,
+    matriz: np.ndarray,
+    umbrales_relativos: np.ndarray,
+    bots: Optional[List[str]] = None,
+    bandas_arr: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
+) -> np.ndarray:
+    """Versión de matriz de `evaluar_firma`: ¿reconoce cada firma a `v`?
+
+    `bandas_arr` = (N, centro, M2) alineados con las filas de `matriz`, y
+    `bots` el bot de cada fila (su dominio). Sin bandas activas es
+    exactamente `similitudes_contra(v, matriz) >= umbrales_relativos`.
+    """
+    rel = similitudes_contra(v, matriz) >= umbrales_relativos
+    if not (_bandas.BANDAS_ACTIVAS and bandas_arr is not None and bots is not None):
+        return rel
+    N, Mb, M2b = bandas_arr
+    vt = _bandas.transformar(v)
+    q, cuenta, _ = _bandas.similitudes_bandas_detalle(
+        vt, Mb, N, M2b, _bandas.sigma2_de(bots), _PESOS_DISCRIMINACION,
+        MIN_DIMENSIONES_COMPARABLES)
+    con_banda = cuenta >= MIN_DIMENSIONES_COMPARABLES
+    return np.where(con_banda, q >= _umbrales_quorum(cuenta, bots=bots), rel)
+
+
+# A5 (2026-12-14): la Fase 1 presenta los eventos en bloques mezclados, así que
+# el avistamiento que llega NO es necesariamente el más reciente. Las vistas se
+# guardan como mínimo y máximo, no como «el último que llegó».
+_VISTAS_SQL = (
+    "ultima_vista = CASE WHEN ultima_vista IS NULL OR ultima_vista < ? "
+    "THEN ? ELSE ultima_vista END, "
+    "primera_vista = CASE WHEN primera_vista IS NULL OR primera_vista > ? "
+    "THEN ? ELSE primera_vista END")
+
+
 class _ClaseEnMemoria:
     """Las firmas de un (bot, clase) como matriz viva, no rearmada cada vez.
 
@@ -757,9 +994,10 @@ class _ClaseEnMemoria:
     que antes.
     """
 
-    __slots__ = ("ids", "jsons", "recurrencias", "eventos", "_buf", "n", "_dim")
+    __slots__ = ("ids", "jsons", "recurrencias", "eventos", "_buf", "n", "_dim",
+                 "con_bandas", "bandas", "_bn", "_bm", "_bm2")
 
-    def __init__(self) -> None:
+    def __init__(self, con_bandas: bool = False) -> None:
         self.ids: List[int] = []
         self.jsons: List[str] = []
         self.recurrencias: List[int] = []
@@ -767,6 +1005,23 @@ class _ClaseEnMemoria:
         self._buf: Optional[np.ndarray] = None
         self.n = 0
         self._dim = 0
+        # Bandas (2026-12-14): (n, centro, M2) por rasgo en escala natural,
+        # en buffers paralelos a `_buf`. Solo existen con BANDAS_ACTIVAS: con
+        # la bandera apagada la clase es la de siempre.
+        self.con_bandas = con_bandas
+        self.bandas: List[Optional[Dict[str, List[float]]]] = []
+        self._bn: Optional[np.ndarray] = None
+        self._bm: Optional[np.ndarray] = None
+        self._bm2: Optional[np.ndarray] = None
+
+    def _crecer(self, buf: np.ndarray, relleno: float) -> np.ndarray:
+        mayor = np.full((buf.shape[0] * 2, buf.shape[1]), relleno, dtype=buf.dtype)
+        mayor[: self.n] = buf[: self.n]
+        return mayor
+
+    def _poner_banda(self, i: int, banda: Optional[Dict[str, List[float]]]) -> None:
+        n, m, m2 = _bandas.arrays_de_banda(banda)
+        self._bn[i], self._bm[i], self._bm2[i] = n, m, m2
 
     def agregar(
         self,
@@ -775,18 +1030,30 @@ class _ClaseEnMemoria:
         recurrencia: int,
         eventos_json: Optional[str],
         vector: Optional[np.ndarray],
+        banda: Optional[Dict[str, List[float]]] = None,
     ) -> None:
         if vector is None:
             raise ValueError("una firma sin vector no puede entrar en la matriz")
         if self._buf is None:
             self._dim = int(vector.shape[0])
             self._buf = np.empty((max(8, 16), self._dim), dtype=vector.dtype)
+            if self.con_bandas:
+                self._bn = np.zeros_like(self._buf)
+                self._bm = np.full_like(self._buf, np.nan)
+                self._bm2 = np.zeros_like(self._buf)
         if self.n == self._buf.shape[0]:
             mayor = np.empty((self._buf.shape[0] * 2, self._dim),
                              dtype=self._buf.dtype)
             mayor[: self.n] = self._buf[: self.n]
             self._buf = mayor
+            if self.con_bandas:
+                self._bn = self._crecer(self._bn, 0.0)
+                self._bm = self._crecer(self._bm, np.nan)
+                self._bm2 = self._crecer(self._bm2, 0.0)
         self._buf[self.n] = vector
+        if self.con_bandas:
+            self._poner_banda(self.n, banda)
+            self.bandas.append(banda)
         self.ids.append(firma_id)
         self.jsons.append(features_json)
         self.recurrencias.append(recurrencia)
@@ -799,10 +1066,18 @@ class _ClaseEnMemoria:
         features_json: str,
         recurrencia: int,
         vector: np.ndarray,
+        banda: Optional[Dict[str, List[float]]] = None,
     ) -> None:
         self.jsons[i] = features_json
         self.recurrencias[i] = recurrencia
         self._buf[i] = vector
+        if self.con_bandas:
+            self.bandas[i] = banda
+            self._poner_banda(i, banda)
+
+    def arrays_banda(self) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(N, centro, M2) de las filas en uso — vistas, no copias."""
+        return self._bn[: self.n], self._bm[: self.n], self._bm2[: self.n]
 
     def fila(self, i: int) -> Tuple[int, str, int, Optional[str]]:
         """La tupla que `registrar` esperaba del SELECT, en el mismo orden."""
@@ -876,10 +1151,9 @@ def _filtro_exigible(conn: sqlite3.Connection) -> str:
     NULL cuenta como exigible: una firma que nadie ha medido todavía no se
     demota en silencio. Lo que se excluye es lo MEDIDO y reprobado.
     """
-    try:
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(TBL_FIRMAS)")}
-    except sqlite3.Error:
-        return ""
+    # Sin `try`: en una tabla ausente el PRAGMA devuelve cero filas, así que un
+    # error aquí es un fallo real, y callarlo leería TODAS las consolidadas.
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(TBL_FIRMAS)")}
     if "exigible" in cols:
         return " AND COALESCE(exigible, 1) = 1"
     logger.debug("TBL_FIRMAS sin columna `exigible`: se leen todas las "
@@ -919,9 +1193,9 @@ def resumen_nulo_lag(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
             " SUM(lag_promedio_h IS NOT NULL AND lag_calma_n > 0),"
             " SUM(lag_promedio_h IS NOT NULL AND lag_calma_n IS NULL),"
             " SUM(lag_medido_at IS NOT NULL AND lag_promedio_h IS NULL)"
-            f" FROM TBL_FIRMAS WHERE {donde}").fetchone()
+            f" FROM view_firmas WHERE {donde}").fetchone()
         fuera = conn.execute(
-            "SELECT SUM(lag_promedio_h IS NOT NULL) FROM TBL_FIRMAS "
+            "SELECT SUM(lag_promedio_h IS NOT NULL) FROM view_firmas "
             f"WHERE NOT ({donde})").fetchone()
     except sqlite3.Error as exc:
         logger.warning("no se pudo resumir el nulo del lag: %s", exc)
@@ -970,6 +1244,12 @@ class FirmaMemoria:
         # entran en la comparación: los otros escritores de TBL_FIRMAS tocan
         # `lag_promedio_h`/`lag_n`, que no van en el vector, o corren fuera.
         self._clases: Dict[Tuple[str, str], _ClaseEnMemoria] = {}
+        # Bandas: se fija al crear la instancia (entrenar y servir no se
+        # separan a mitad de una corrida).
+        self._con_bandas = bool(_bandas.BANDAS_ACTIVAS)
+        if self._con_bandas:
+            asegurar_columna_bandas(conn)
+            _bandas.cargar_si_hace_falta(conn)
 
     def olvidar_matrices(self) -> None:
         """Tirar las matrices cacheadas. Necesario si alguien de fuera escribe
@@ -981,18 +1261,20 @@ class FirmaMemoria:
         c = self._clases.get(clave)
         if c is None:
             filas = self._conn.execute(
-                "SELECT firma_id, features_json, recurrencia, eventos_json "
-                "FROM TBL_FIRMAS WHERE bot_name = ? AND event_class = ? "
+                "SELECT firma_id, features_json, recurrencia, eventos_json"
+                + (", bandas_json" if self._con_bandas else "") +
+                " FROM view_firmas WHERE bot_name = ? AND event_class = ? "
                 # El orden es explícito para que `argmax` rompa los empates
                 # igual siempre. `firma_id` es INTEGER PRIMARY KEY, así que es
                 # el mismo orden que devolvía el barrido sin ORDER BY.
                 "ORDER BY firma_id",
                 (bot_name, event_class),
             ).fetchall()
-            c = _ClaseEnMemoria()
+            c = _ClaseEnMemoria(con_bandas=self._con_bandas)
             for f in filas:
                 c.agregar(f[0], f[1], f[2], f[3],
-                          self._vector_de_firma(f[0], f[1]))
+                          self._vector_de_firma(f[0], f[1]),
+                          _bandas.banda_desde_json(f[4]) if self._con_bandas else None)
             self._clases[clave] = c
         return c
 
@@ -1030,7 +1312,13 @@ class FirmaMemoria:
         v_evento = _vector(features)
         best_id, best_sim, best_row = None, 0.0, None
         best_i = -1
-        if clase.n:
+        vt = _bandas.transformar(v_evento) if self._con_bandas else None
+        if clase.n and self._con_bandas:
+            best_i = self._mejor_con_bandas(clase, v_evento, vt, bot_name)
+            if best_i >= 0:
+                best_id, best_row = clase.ids[best_i], clase.fila(best_i)
+                best_sim = 1.0      # ya pasó SU criterio; se fusiona abajo
+        elif clase.n:
             sims = similitudes_contra(v_evento, clase.matriz())
             i = int(np.argmax(sims))
             if sims[i] > 0.0:
@@ -1050,15 +1338,31 @@ class FirmaMemoria:
                     merged[k] = v
             estado = _estado(recurrencia)
             nuevo_json = json.dumps(merged)
-            self._conn.execute(
-                "UPDATE TBL_FIRMAS SET features_json = ?, recurrencia = ?, "
-                "estado = ?, ultima_vista = ? WHERE firma_id = ?",
-                (nuevo_json, recurrencia, estado, ts_evento, best_id),
-            )
+            if self._con_bandas:
+                # Welford de la banda; la recurrencia aporta su varianza
+                # dentro de firma al dominio del bot. Una firma anterior a las
+                # bandas empieza la suya con este avistamiento (no se inventa
+                # la varianza de lo que no se guardó).
+                banda = _bandas.actualizar_banda(clase.bandas[best_i], vt, bot_name,
+                                                 ts_evento)
+                self._conn.execute(
+                    "UPDATE TBL_FIRMAS SET features_json = ?, recurrencia = ?, "
+                    "estado = ?, " + _VISTAS_SQL + ", bandas_json = ? WHERE firma_id = ?",
+                    (nuevo_json, recurrencia, estado, ts_evento, ts_evento,
+                     ts_evento, ts_evento, _bandas.banda_json(banda), best_id),
+                )
+            else:
+                banda = None
+                self._conn.execute(
+                    "UPDATE TBL_FIRMAS SET features_json = ?, recurrencia = ?, "
+                    "estado = ?, " + _VISTAS_SQL + " WHERE firma_id = ?",
+                    (nuevo_json, recurrencia, estado, ts_evento, ts_evento,
+                     ts_evento, ts_evento, best_id),
+                )
             # La media corrida cambió el vector de ESA firma: se actualiza su
             # fila, no la matriz entera.
             clase.actualizar(best_i, nuevo_json, recurrencia,
-                             self._vector_de_firma(best_id, nuevo_json))
+                             self._vector_de_firma(best_id, nuevo_json), banda)
             # 1NF + muestreo: el evento es una FILA (append O(1)), y solo
             # guardamos los primeros CAP_EVENTOS_MUESTRA — el conteo fiel es
             # `recurrencia`. No escribimos la serie entera (era O(n²) y bulto).
@@ -1071,14 +1375,25 @@ class FirmaMemoria:
             self._conn.commit()
             return best_id, estado, False
 
-        cur = self._conn.execute(
-            "INSERT INTO TBL_FIRMAS "
-            "(bot_name, event_class, id_nodo, features_json, ventana_horas, "
-            " recurrencia, estado, primera_vista, ultima_vista) "
-            "VALUES (?, ?, ?, ?, ?, 1, 'nueva', ?, ?)",
-            (bot_name, event_class, id_nodo, json.dumps(features),
-             VENTANA_HORAS, ts_evento, ts_evento),
-        )
+        banda = _bandas.banda_nueva(vt, ts_evento) if self._con_bandas else None
+        if banda is not None:
+            cur = self._conn.execute(
+                "INSERT INTO TBL_FIRMAS "
+                "(bot_name, event_class, id_nodo, features_json, ventana_horas, "
+                " recurrencia, estado, primera_vista, ultima_vista, bandas_json) "
+                "VALUES (?, ?, ?, ?, ?, 1, 'nueva', ?, ?, ?)",
+                (bot_name, event_class, id_nodo, json.dumps(features),
+                 VENTANA_HORAS, ts_evento, ts_evento, _bandas.banda_json(banda)),
+            )
+        else:
+            cur = self._conn.execute(
+                "INSERT INTO TBL_FIRMAS "
+                "(bot_name, event_class, id_nodo, features_json, ventana_horas, "
+                " recurrencia, estado, primera_vista, ultima_vista) "
+                "VALUES (?, ?, ?, ?, ?, 1, 'nueva', ?, ?)",
+                (bot_name, event_class, id_nodo, json.dumps(features),
+                 VENTANA_HORAS, ts_evento, ts_evento),
+            )
         firma_id = cur.lastrowid
         self._conn.execute(
             "INSERT OR IGNORE INTO tbl_firma_eventos "
@@ -1090,8 +1405,38 @@ class FirmaMemoria:
         # el id es AUTOINCREMENT, así que la nueva siempre es la mayor.
         nuevo_json = json.dumps(features)
         clase.agregar(firma_id, nuevo_json, 1, None,
-                      self._vector_de_firma(firma_id, nuevo_json))
+                      self._vector_de_firma(firma_id, nuevo_json), banda)
         return firma_id, "nueva", True
+
+    def _mejor_con_bandas(self, clase: "_ClaseEnMemoria", v_evento: np.ndarray,
+                          vt: np.ndarray, bot_name: str) -> int:
+        """Índice de la firma con la que se fusiona el avistamiento, o -1.
+
+        Firma con banda utilizable: pasa si su quórum alcanza el de
+        EMPAREJAMIENTO (binomial de Z para sus rasgos comparables). Firma sin
+        banda utilizable (arranque del preentrenamiento, dominio aún sin
+        g.l.): el criterio relativo de siempre contra SIMILARITY_MATCH. Entre
+        las que pasan gana el mayor quórum/similitud; empata la más cercana a
+        su centro (|z| medio), y luego la más antigua (orden de firma_id).
+        """
+        N, Mb, M2b = clase.arrays_banda()
+        q, cuenta, zmed = _bandas.similitudes_bandas_detalle(
+            vt, Mb, N, M2b, _bandas.dominio(bot_name).sigma2(),
+            _PESOS_DISCRIMINACION, MIN_DIMENSIONES_COMPARABLES)
+        con_banda = cuenta >= MIN_DIMENSIONES_COMPARABLES
+        puntaje = np.where(con_banda, q, 0.0)
+        pasa = con_banda & (q >= _umbrales_quorum(cuenta, aviso=False))
+        sin = ~con_banda
+        if sin.any():
+            rel = similitudes_contra(v_evento, clase.matriz()[sin])
+            puntaje[sin] = rel
+            pasa[sin] = rel >= SIMILARITY_MATCH
+        if not pasa.any():
+            return -1
+        idx = np.flatnonzero(pasa)
+        orden = np.lexsort((idx, np.where(con_banda[idx], zmed[idx], np.inf),
+                            -puntaje[idx]))
+        return int(idx[orden[0]])
 
     def consolidadas(self, bot_name: Optional[str] = None) -> List[Dict[str, Any]]:
         """Las firmas EXIGIBLES: consolidadas por recurrencia y que discriminan.
@@ -1121,8 +1466,10 @@ class FirmaMemoria:
         (`exigible IS NULL`) cuenta como exigible --- no se demota a nadie en
         silencio por no haberla mirado todavía.
         """
+        con_b = self._con_bandas and _tiene_columna_bandas(self._conn)
         q = ("SELECT firma_id, bot_name, event_class, id_nodo, features_json, "
-             "recurrencia, estado FROM TBL_FIRMAS WHERE estado = 'consolidada'"
+             "recurrencia, estado" + (", bandas_json" if con_b else ", NULL") +
+             " FROM view_firmas WHERE estado = 'consolidada'"
              + _filtro_exigible(self._conn))
         params: tuple = ()
         if bot_name:
@@ -1133,6 +1480,7 @@ class FirmaMemoria:
                 "firma_id": r[0], "bot_name": r[1], "event_class": r[2],
                 "id_nodo": r[3], "features": json.loads(r[4]),
                 "recurrencia": r[5], "estado": r[6],
+                "banda": _bandas.banda_desde_json(r[7]),
             }
             for r in self._conn.execute(q, params).fetchall()
         ]
@@ -1140,7 +1488,7 @@ class FirmaMemoria:
     def match_estado_actual(
         self,
         features: Dict[str, float],
-        umbral: float = SIMILARITY_ALERT,
+        umbral: Optional[float] = None,
         bot: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Compare the live state against consolidated firmas.
@@ -1176,10 +1524,13 @@ class FirmaMemoria:
         emparejamiento propio por bot; dejar que influya en la decisión es otro
         cambio, y ese sí mueve veredictos.
         """
+        if umbral is None:
+            umbral = umbral_para(bot)
         matches = []
         for firma in self.consolidadas(bot_name=bot):
-            sim = similitud(features, firma["features"])
-            if sim >= umbral:
+            sim, umbral_f = evaluar_firma(features, firma["features"],
+                                          firma["banda"], firma["bot_name"], umbral)
+            if sim >= umbral_f:
                 matches.append({
                     "firma_id": firma["firma_id"],
                     "bot_name": firma["bot_name"],
@@ -1192,7 +1543,7 @@ class FirmaMemoria:
 
     def stats(self) -> Dict[str, int]:
         rows = self._conn.execute(
-            "SELECT estado, COUNT(*) FROM TBL_FIRMAS GROUP BY estado"
+            "SELECT estado, COUNT(*) FROM view_firmas GROUP BY estado"
         ).fetchall()
         out = {estado: n for estado, n in rows}
         out["total"] = sum(out.values())

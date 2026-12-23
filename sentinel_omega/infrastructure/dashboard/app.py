@@ -243,7 +243,7 @@ def render_precursor_risk():
         st.markdown(f"- **Presión**: {latest['presion_hpa']:.0f} hPa")
         st.markdown("- **LOD**: " + ("sin dato" if latest['lod_ms'] is None or latest['lod_ms'] != latest['lod_ms'] else f"{latest['lod_ms']:.2f} ms"))
         st.markdown(f"- **Fase Lunar**: {latest['fase_lunar']:.2f}")
-        st.markdown(f"- **Protones**: {latest['protones']:.1f}")
+        st.markdown("- **Protones**: " + ("sin dato" if latest['protones'] is None or latest['protones'] != latest['protones'] else f"{latest['protones']:.2f} pfu"))
 
     if len(records) > 1:
         st.markdown("---")
@@ -897,6 +897,24 @@ def _render_node_saturation(repo: SentinelRepository, region_filter: str = "All"
 
     st.markdown("---")
     st.markdown("**Ranking de Saturación de Nodos**")
+    # A2 (2026-12-14): la saturación YA NO está congelada --- el barrido
+    # diario (red_uvg.actualizar_red) la escribe como percentil de la energía
+    # de 30 d contra la historia propia del nodo; NULL si no hay historia.
+    # Se muestra la marca real y se avisa si pasa de 48 h sin escribirse.
+    try:
+        _ultima = repo._conn.execute(
+            "SELECT MAX(intensidad_at) FROM TBL_NODOS_TOPOLOGIA").fetchone()[0]
+    except Exception:  # noqa: BLE001 — columna A2 aún no migrada
+        _ultima = None
+    if not _ultima:
+        st.warning("Saturación sin recálculo registrado (intensidad_at vacío): "
+                   "no leer como estado vivo.")
+    elif (pd.Timestamp.utcnow().tz_localize(None) - pd.Timestamp(_ultima)) > pd.Timedelta(hours=48):
+        st.warning(f"Saturación rancia: último recálculo {_ultima} (>48 h). "
+                   "Revisar el barrido diario (paso red_uvg).")
+    else:
+        st.caption(f"Saturación = percentil de la energía sísmica de 30 d contra la historia "
+                   f"del propio nodo · recalculada a diario · último recálculo {_ultima} UTC")
 
     tipo_colors = {"real": "#00c853", "ghost": "#ff9100", "geobattery": "#2979ff"}
 

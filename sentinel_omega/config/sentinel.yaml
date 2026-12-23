@@ -37,26 +37,37 @@ pipeline:
   locf_enabled: true
   max_lookback_days: 90
   min_data_points: 10
-  enable_satellite: false
-  enable_jupiter: true
+  # El runner ejecuta satélite por defecto; Júpiter está retirado desde 2026-10-18.
+  enable_satellite: true
+  enable_jupiter: false
 models:
-  enabled: true
+  # Todos los ONNX están deshabilitados por compuerta de habilidad. Sin mocks.
+  enabled: false
   models_dir: "models"
-  fallback_to_mock: true
+  fallback_to_mock: false
   use_gpu: true
 precursor:
-  phantom_threshold: 10.0
+  # D1 2026-11-12: valores del MOTOR (risk_calculator.py: 11.5/28.6/
+  # 77.7, percentiles 50/90/98). Los anteriores (5/10/20/30) eran una
+  # CUARTA escala distinta de V32 (5/15/30) y del motor.
+  # OJO: esta sección NO SE LEE: load_config()
+  # (config/sentinel_config.py) solo fusiona database, wal, juez y
+  # telegram; ningún código lee la clave `precursor` (grep repo
+  # 2026-11-12: 0 lectores). Se actualiza para no mentir si alguien
+  # la lee mañana, no porque el sistema la use. `phantom_threshold`
+  # es el HIGH del motor, el que usa _scan_fantasma como gate.
+  phantom_threshold: 28.6
   risk_levels:
-    low: 5.0
-    moderate: 10.0
-    high: 20.0
-    critical: 30.0
+    low: 0.0
+    moderate: 11.5
+    high: 28.6
+    critical: 77.7
 wal:
   # El registro de escritura (WAL) llego a 999,8 MB el 2026-09-25, mas que la
   # base, porque el volcado automatico de SQLite venia fallando: un lector de
   # larga vida mantiene una instantanea abierta y no se pueden reclamar las
   # paginas. Y una copia hecha con `cp` en ese estado NO incluye el WAL.
-  umbral_mb: 800        # el ciclo lo revisa y vuelca si lo pasa
+  umbral_mb: 200        # P2 2026-11-10: bajado de 800; el ciclo lo revisa y vuelca si lo pasa
   vaciado_diario: true  # y a medianoche, con el barrido, pase lo que pase
 juez:
   # Peso con el que vota cada bot. false = paseo multiplicativo (el de siempre);

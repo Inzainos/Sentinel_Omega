@@ -38,6 +38,8 @@ def base(tmp_path):
          ("f2", "alfa1", "SISMO_M5", 96.0, 12),
          ("f3", "loki", "SISMO_M6", None, 5)],
     )
+    from sentinel_omega.infrastructure.database import por_modelo as _pm
+    _pm.asegurar(conn)   # vistas por modelo (2026-12-22)
     conn.commit()
     return conn
 

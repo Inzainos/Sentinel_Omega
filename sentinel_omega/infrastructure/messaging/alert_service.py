@@ -49,20 +49,6 @@ def _strip_tags(html: str) -> str:
     )
 class AlertTemplates:
     @staticmethod
-    def centinela_critico(risk: float, bz: float, wind: float, schumann: Optional[float] = None, severity: Severity = Severity.ROJO) -> FormattedMessage:
-        subj = f"[SENTINEL] ALERTA CRITICA — Fantasma {risk:.2f}"
-        extra = f"\n🌐 Schumann: {schumann:.2f} Hz — latido electromagnético de la Tierra." if schumann else ""
-        html = (
-            f"🔴 <b>ALERTA CRITICA</b>\n\n"
-            f"⚠️ Fantasma: <b>{risk:.2f}</b> — índice 0–10 de estrés geofísico "
-            f"(Bz² + viento solar + Schumann). No es un pronóstico de sismo ni de epicentro.\n"
-            f"🧲 Bz: {bz:.1f} nT — componente norte-sur del campo; negativo profundo = grieta en el escudo.\n"
-            f"💨 Viento: {wind:.0f} km/s — flujo solar sobre la magnetosfera.{extra}\n"
-            f"<i>{_now_utc_str()}</i>"
-        )
-        md = f"**ALERTA CRITICA**\n\nFantasma: **{risk:.2f}** (estrés geofísico, no pronóstico)\nBz: {bz:.1f} nT | Viento: {wind:.0f} km/s{extra}"
-        return FormattedMessage(html=html, markdown=md, plain=_strip_tags(html), subject=subj, severity=severity, alert_type="CRITICO")
-    @staticmethod
     def centinela_grieta(bz: float) -> FormattedMessage:
         subj = f"[SENTINEL] GRIETA — Bz {bz:.1f} nT"
         html = (
@@ -274,12 +260,12 @@ class AlertTemplates:
     @staticmethod
     def muro_breach(muro_tipo: str, walls_active: Optional[int] = None, novel: bool = False) -> FormattedMessage:
         subj = f"[SENTINEL] MURO {'NUEVO ' if novel else ''}{muro_tipo}"
-        n = f"{walls_active}/5" if walls_active is not None else "n/d"
+        n = f"{walls_active}/4" if walls_active is not None else "n/d"  # H-M3: 4 muros (D11)
         kind = "MURO_BREACH_NUEVO" if novel else "MURO_BREACH"
         html = (
             f"🧱 <b>MURO {'SIN PRECEDENTES' if novel else 'BREACH'}</b>\n\n"
             f"<b>Tipo:</b> <code>{muro_tipo}</code>  <b>Activos:</b> <code>{n}</code>\n"
-            f"<b>Qué significa:</b> cuántas de las 5 barreras de precursores se encendieron. "
+            f"<b>Qué significa:</b> cuántas de las 4 barreras de precursores se encendieron. "
             f"{'Este tipo de rotura no tenía registro previo.' if novel else 'Ya se había visto este tipo; entra al reporte horario.'}\n"
             f"<i>{_now_utc_str()}</i>"
         )
@@ -310,7 +296,7 @@ class AlertTemplates:
         html = (
             f"<b>SENTINEL OMEGA - RESUMEN</b>\n"
             f"<b>Fantasma:</b> <code>{fantasma:.1f}</code> — estrés geofísico  "
-            f"<b>Muro:</b> <code>{muro}</code> — barreras 1–5  "
+            f"<b>Muro:</b> <code>{muro}</code> — barreras 1–4  "
             f"<b>Precursores:</b> <code>{n}</code>\n"
             f"{tabla}"
             f"<b>Consenso:</b> {consenso or ''}\n"
@@ -352,6 +338,54 @@ class AlertTemplates:
             severity=Severity.AZUL,
             alert_type="HEARTBEAT",
         )
+
+# ─── Historial por alerta (corrección 2026-12-19) ─────────────────────
+# La detección TSUNAMI del 2026-12-18 no dejó rastro verificable de su
+# despacho: la cola de Telegram no guarda historial por alerta y el
+# correo (tbl_correo_salida) nunca estuvo cableado. Cada despacho de
+# AlertService deja ahora una fila en tbl_alertas_historial con tipo,
+# severidad, canal y acción (sent/buffered/failed/log). Fail-soft: si
+# la DB no responde, la alerta sigue su camino y el fallo se registra.
+def _registrar_historial(msg, canal: str, accion: str, detalle: str = "") -> None:
+    try:
+        import sqlite3
+        from sentinel_omega.infrastructure.database.ruta_db import (
+            ruta_db_canonica,
+        )
+        ruta = ruta_db_canonica()
+        # Nunca crear la DB: ruta_db es puerto de solo lectura y la
+        # suite apunta SENTINEL_DB a un archivo inexistente a propósito;
+        # crearlo aquí cambiaba el comportamiento de los lectores que
+        # distinguen ausencia de presencia (test_mensajes, 2026-12-19).
+        if not ruta.exists():
+            return
+        conn = sqlite3.connect(str(ruta), timeout=5.0)
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS tbl_alertas_historial ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "creado_at TEXT NOT NULL DEFAULT (datetime('now')), "
+                "alert_type TEXT NOT NULL, severity TEXT, subject TEXT, "
+                "canal TEXT NOT NULL, accion TEXT NOT NULL, detalle TEXT)"
+            )
+            conn.execute(
+                "INSERT INTO tbl_alertas_historial "
+                "(alert_type, severity, subject, canal, accion, detalle) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (msg.alert_type, msg.severity.value,
+                 # Criterio Ciberseguridad 2026-12-19: historial sin
+                 # payload sensible — hash del asunto, no el texto.
+                 "sha256:" + __import__("hashlib").sha256(
+                     msg.subject.encode("utf-8")).hexdigest()[:16],
+                 canal, accion, detalle[:500]),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 — fail-soft, nunca bloquea
+        logger.warning("historial de alerta no registrado (%s): %s",
+                       msg.alert_type, exc)
+
 class AlertService:
     def __init__(self, dry_run: Optional[bool] = None):
         if dry_run is None: dry_run = os.environ.get("SENTINEL_DRY_RUN","").lower() in ("1","true","yes")
@@ -362,31 +396,35 @@ class AlertService:
         if "log" in channels:
             logger.info(f"ALERT [{msg.severity.value}/{msg.alert_type}] {msg.subject}")
             results["log"] = True
+            _registrar_historial(msg, "log", "log")
         if "telegram" in channels:
             try:
                 from sentinel_omega.infrastructure.messaging.consenso_vigilante import get_vigilante
                 vig = get_vigilante(dry_run=self.dry_run)
                 routed = vig.ingest(msg, extra=extra, conn=conn)
-                results["telegram"] = bool(routed.get("sent") or routed.get("action") == "buffered")
+                # P2 2026-11-10: `sent` y `buffered` SEPARADOS (antes
+                # `telegram` era True en ambos casos y no se distinguía un
+                # envío real de un aviso en cola). `telegram` se conserva
+                # como OR por retrocompatibilidad con llamadores que solo
+                # miran si el aviso quedó entregado o en cola.
+                results["telegram_sent"] = bool(routed.get("sent"))
+                results["telegram_buffered"] = routed.get("action") == "buffered"
+                results["telegram"] = results["telegram_sent"] or results["telegram_buffered"]
                 results["telegram_action"] = routed.get("action")  # type: ignore[assignment]
+                _registrar_historial(
+                    msg, "telegram",
+                    "sent" if results["telegram_sent"]
+                    else "buffered" if results["telegram_buffered"]
+                    else str(routed.get("action") or "sin_accion"))
             except Exception as e:
                 from sentinel_omega.infrastructure.api.telegram import sin_token
                 logger.error("Telegram vigilante dispatch failed: %s", sin_token(e))
                 results["telegram"] = False
+                _registrar_historial(msg, "telegram", "failed",
+                                     type(e).__name__)
         return results
     def flush_digest(self, snapshot: Optional[Dict]=None) -> bool:
         """Hourly concentrado. Always attempts to send (dry_run logs only)."""
         from sentinel_omega.infrastructure.messaging.consenso_vigilante import get_vigilante
         rec = get_vigilante(dry_run=self.dry_run).flush_digest(force=True, snapshot=snapshot)
         return bool(rec.sent)
-    def centinela_threat(self, risk: float, bz: float, wind: float, schumann: Optional[float]=None) -> Optional[FormattedMessage]:
-        th_warn = float(os.environ.get("TG_TH_RISK_WARN","0.60"))
-        th_crit = float(os.environ.get("TG_TH_RISK_CRIT","0.75"))
-        th_bz = float(os.environ.get("TG_TH_BZ_CRACK","-5.0"))
-        th_wind = float(os.environ.get("TG_TH_WIND_STORM","600"))
-        r = risk/10.0 if risk>1.5 else risk
-        if r >= th_crit: return AlertTemplates.centinela_critico(r, bz, wind, schumann)
-        if bz <= th_bz: return AlertTemplates.centinela_grieta(bz)
-        if wind >= th_wind: return AlertTemplates.centinela_tormenta(wind)
-        if r >= th_warn: return AlertTemplates.centinela_advertencia(r, bz, wind)
-        return None

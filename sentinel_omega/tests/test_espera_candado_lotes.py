@@ -242,6 +242,8 @@ def test_disciplina_en_seco_no_escribe_ni_castiga(tmp_path, monkeypatch):
             "CREATE TABLE tbl_clima_espacial_raw (timestamp_blk TEXT);"
             "INSERT INTO tbl_clima_espacial_raw VALUES ('2026-08-01 00:00');"
         )
+        from sentinel_omega.infrastructure.database import clima_espacial as _ce
+        _ce.asegurar(c)  # historia → fact_clima_legado + vista (2026-12-22)
         c.commit()
         c.close()
         return db

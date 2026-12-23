@@ -13,7 +13,9 @@ import logging
 import re
 import sqlite3
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Set
+
+from sentinel_omega.core.errores_sql import falta_esquema
 
 logger = logging.getLogger(__name__)
 
@@ -40,9 +42,11 @@ def cargar_pesos(
     inventa un mérito que no se ha podido medir.
     """
     try:
-        rows = conn.execute("SELECT bot_name, peso FROM TBL_PESOS_BOTS").fetchall()
+        rows = conn.execute("SELECT bot_name, peso FROM view_pesos_bots").fetchall()
         pesos = {bot: peso for bot, peso in rows}
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
         pesos = {}
     if not por_merito:
         return pesos
@@ -67,6 +71,44 @@ def cargar_pesos(
     return pesos
 
 
+def bots_sin_evidencia(
+    conn: sqlite3.Connection,
+    minimo_ventanas: int = 50,
+    minimo_eventos: int = 20,
+    minimo_por_clase: Optional[int] = None,
+) -> Set[str]:
+    """Bots con peso almacenado sin merito ni competencia medidos (P1-B, M3-M30).
+
+    El universo son los bots de TBL_PESOS_BOTS; un bot tiene evidencia si
+    aparece en `pesos_por_merito` (merito contra el silencio, fase viva) o
+    en `pesos_por_competencia` (competencia por clase, trasfondo/viva). Los
+    demas no han sido medidos: el Padre no debe degradarles la ALERTA a
+    WATCH solo porque su peso almacenado este bajo el umbral (GO del
+    Capitan 2026-12-04, P1 opcion B). Los nombres salen en minuscula, como
+    los devuelve `pesos_por_merito` / `pesos_por_competencia`.
+    """
+    if minimo_por_clase is None:
+        # MINIMO_POR_CLASE se define mas abajo en este modulo; se resuelve
+        # en llamada, no en la firma, para no romper la importacion.
+        minimo_por_clase = MINIMO_POR_CLASE
+    try:
+        almacenados = {
+            r[0].lower()
+            for r in conn.execute("SELECT bot_name FROM view_pesos_bots").fetchall()
+            if r[0]
+        }
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
+        return set()
+    con_evidencia = set(
+        pesos_por_merito(
+            conn, minimo_ventanas=minimo_ventanas, minimo_eventos=minimo_eventos
+        )
+    ) | set(pesos_por_competencia(conn, minimo_por_clase))
+    return almacenados - con_evidencia
+
+
 def _ajustar(
     conn: sqlite3.Connection,
     bot: str,
@@ -75,7 +117,7 @@ def _ajustar(
     techo: float = PESO_MAX,
 ) -> float:
     row = conn.execute(
-        "SELECT peso FROM TBL_PESOS_BOTS WHERE bot_name = ?", (bot,)
+        "SELECT peso FROM view_pesos_bots WHERE bot_name = ?", (bot,)
     ).fetchone()
     peso_actual = row[0] if row else PESO_DEFAULT
     nuevo = max(PESO_MIN, min(PESO_MAX, peso_actual * factor))
@@ -110,9 +152,11 @@ def castigar(
     base_geo protocol: the punishment scales with the gravity of the error —
     missing an M7 hurts far more than missing an M5 (gravedad M5=1, M6=2,
     M7=3; decay factor raised to gravedad). The Padre pays double.
+    Un FALSO_POSITIVO pasa gravedad=0.5 (P2-A): la mitad de
+    castigo que fallar un M5.
     """
     base = CASTIGO_PADRE if es_padre else CASTIGO_HIJO
-    factor = base ** max(1.0, gravedad)
+    factor = base ** max(0.0, gravedad)
     nuevo = _ajustar(conn, bot, factor, es_fallo=True)
     logger.warning(
         f"CASTIGO {'x2 (PADRE)' if es_padre else 'x1'} a {bot} "
@@ -125,6 +169,7 @@ def reforzar(
     conn: sqlite3.Connection,
     bot: str,
     hasta: float = PESO_BASELINE,
+    parte: float = 1.0,
 ) -> float:
     """Mild reinforcement when the bot recognizes a known signature.
 
@@ -132,8 +177,11 @@ def reforzar(
     doing your job doesn't earn extra weight, it just repairs punishment.
     Attention redistribution (the bot saw what the Padre missed) may pass
     hasta=PESO_MAX to reward above baseline.
+
+    `parte`: fracción del refuerzo que toca cuando varias predicciones
+    comparten el mismo sismo (ver `Juez._parte`).
     """
-    return _ajustar(conn, bot, REFUERZO, es_fallo=False, techo=hasta)
+    return _ajustar(conn, bot, REFUERZO ** parte, es_fallo=False, techo=hasta)
 
 
 # ─── Peso por MÉRITO: relativo a quedarse callado ────────────────────────────
@@ -159,6 +207,12 @@ def reforzar(
 # datos reales da dispersión 0.298 y deja ver lo que el paseo escondía: beta2 es
 # el único bot que le gana al silencio (11 de 37 eventos con 1 falsa alarma),
 # mientras delta, alfa2 y loki no abren la boca jamás.
+#
+# 2026-11-26 (opción B, GO Elán 00:28): el coste es por EPISODIO, no por
+# ventana (ver `coste_por_episodio` en baseline.py). Con la cuenta por
+# ventana, Delta pagaba 169 por 5 episodios de falsa alarma y quedaba en
+# 0.5324; por episodio paga 5 y queda en 1.0172, y alfa1 (12 de 29 eventos
+# distintos) queda primero con 1.3552. Ningún bot bajo 0.6.
 
 def merito_relativo(
     conn: sqlite3.Connection,
@@ -182,8 +236,19 @@ def merito_relativo(
     falsas alarmas» de alfa1 eran **8 episodios** (precisión 12,5 %, la mejor de
     los nueve) y las «11 detecciones» de beta2 eran **una**. Con esa cuenta el
     mérito castigaba al bot más preciso y premiaba al de una sola observación.
+
+    El coste, en cambio, siguió por ventana hasta el 2026-11-26: cada
+    ciclo con FP sumaba 1 y cada ciclo con fallo sumaba 10, así que una
+    alarma sostenida de 12 días costaba 169 y un evento 24. La opción B
+    (GO Elán 2026-11-26 00:28) lo pone por episodio: una racha de alarma
+    sin hueco mayor que 3 h es 1 falsa alarma, y un evento distinto
+    perdido es 1 fallo. El freno de evidencia y la precisión ya eran
+    por episodio; ahora el coste también. Los descriptivos por ventana
+    (ventanas, detectados, fallos, falsos_positivos, alarmas,
+    precisión) se conservan tal cual.
     """
     from sentinel_omega.core.precursor.baseline import (
+        coste_por_episodio,
         evaluar_episodios,
         evaluar_veredictos,
     )
@@ -195,7 +260,9 @@ def merito_relativo(
             "AND resultado != 'PENDIENTE' AND verdad != ''",
             (bot.lower(),),
         ).fetchall()
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
         return None
     filas = [(v, r) for _, v, r in filas_ts]
     if len(filas) < minimo_ventanas:
@@ -209,9 +276,21 @@ def merito_relativo(
         )
         return None
     m = evaluar_veredictos(filas, sev_fallo, sev_falso_positivo)
-    if m is None or m.coste_mudo <= 0:
+    if m is None:
         return None
-    ahorro = (m.coste_mudo - m.coste_sistema) / m.coste_mudo
+    # Opción B (2026-11-26, GO Elán 00:28; spec Datos
+    # ANALISIS_DATOS_DELTA_MERITO_2026-11-26.md §3): el coste del
+    # mérito es por EPISODIO, no por ventana. Termina el fix
+    # 2026-09-25 ("la unidad es el EPISODIO"), que solo había
+    # llegado al freno de evidencia y a la precisión: una alarma
+    # sostenida contaba como decenas de falsas alarmas (Delta: 169
+    # ciclos por 5 episodios) y un evento como hasta 24 fallos.
+    # `evaluar_veredictos` sigue por ventana para Molchan y los
+    # descriptivos; el coste del mérito sale de `coste_por_episodio`.
+    ce = coste_por_episodio(filas_ts, sev_fallo, sev_falso_positivo)
+    if ce is None or ce["coste_mudo"] <= 0:
+        return None
+    ahorro = (ce["coste_mudo"] - ce["coste_sistema"]) / ce["coste_mudo"]
     # `umbral_rentable` sale de la asimetría del Juez: con omitir=10 y falsa
     # alarma=1, alarmar sale a cuenta cuando la probabilidad de evento en la
     # ventana supera 1/(10+1) = 9,1 %. `precision` es esa probabilidad medida:
@@ -226,13 +305,15 @@ def merito_relativo(
         "detectados": m.detectados,
         "fallos": m.fallos,
         "falsos_positivos": m.falsos_positivos,
-        "coste": m.coste_sistema,
-        "coste_mudo": m.coste_mudo,
+        "coste": ce["coste_sistema"],
+        "coste_mudo": ce["coste_mudo"],
         "ahorro": ahorro,
         "alarmas": m.alarmas,
         "episodios": episodios["episodios"],
         "episodios_con_evento": episodios["episodios_con_evento"],
         "eventos_distintos": episodios["eventos_distintos"],
+        "episodios_falsa_alarma": ce["episodios_falsa_alarma"],
+        "eventos_perdidos": ce["eventos_perdidos"],
         "precision_episodios": episodios["precision"],
         "precision": precision,
         "umbral_rentable": m.umbral_rentable,
@@ -257,7 +338,9 @@ def pesos_por_merito(
                 "WHERE fase = 'viva'"
             ).fetchall()
         ]
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
         return {}
     fuera = {}
     for bot in bots:
@@ -315,11 +398,16 @@ def competencia_por_clase(
         filas = conn.execute(
             "SELECT LOWER(bot_name), verdad, resultado FROM TBL_JUEZ_AUDITORIA "
             f"WHERE fase IN ({','.join('?' * len(FASES_QUE_DISCRIMINAN))}) "
+            # Redundante a propósito: habilita el índice parcial
+            # idx_juez_discrimina (juez.py) y evita leer la tabla entera.
+            "AND fase != 'reconocimiento' "
             "AND resultado IN ('ACIERTO', 'FALLO') AND verdad != '' "
             "AND verdad NOT LIKE 'sin eventos%'",
             FASES_QUE_DISCRIMINAN,
         ).fetchall()
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
         return {}
 
     crudo: Dict[str, Dict[str, list]] = {}
@@ -409,6 +497,8 @@ def guardar_competencia(
         return 0
     momento = float(ts if ts is not None else time.time())
     conn.execute(SQL_TABLA_COMPETENCIA)
+    from sentinel_omega.infrastructure.database import por_modelo as _pm
+    _pm.asegurar(conn)   # vistas por modelo (2026-12-22)
     filas = [
         (momento, bot, clase, d["vistos"], d["total"], d["tasa"])
         for bot, clases in perfil.items()
@@ -435,10 +525,12 @@ def tendencia_competencia(
     """
     try:
         filas = conn.execute(
-            "SELECT bot_name, clase, ts, tasa FROM tbl_competencia_historico "
+            "SELECT bot_name, clase, ts, tasa FROM view_competencia "
             "ORDER BY bot_name, clase, ts"
         ).fetchall()
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
         return {}
     series: Dict[str, Dict[str, list]] = {}
     for bot, clase, ts, tasa in filas:

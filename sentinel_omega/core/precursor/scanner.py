@@ -17,6 +17,9 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
+from sentinel_omega.core.precursor.risk_calculator import (
+    RISK_THRESHOLDS,
+)
 from sentinel_omega.core.precursor.precursor_types import (
     PrecursorType,
     PRECURSOR_DISPLAY_NAMES,
@@ -34,6 +37,53 @@ from sentinel_omega.core.precursor.precursor_types import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Ítem 19 / D4 (2026-11-12): la regla Schumann está DESHABILITADA por
+# diseño mientras no haya una fuente de FRECUENCIA calibrada en vivo
+# (schumann_hz es 100 % NULL en TBL_PRECURSORES_COSMICOS; la actividad
+# retomó el 2026-11-13 vía ResonanceOne pero sin Hz). Los umbrales de
+# abajo YA están recalibrados a la escala real 0–100 (medidos
+# 2026-11-12, DB viva modo ro): actividad limpia post-2026-10-09
+# (n=928, sin la era fabricada 21.46 ni el brote 19.5 del 6–7 nov):
+# p50=1.88, p90=3.17, p95=3.17, p98=3.88, p99=4.45, máx=4.46;
+# máx WPC histórico observado 8.3 %; clamp del fallback ≤10.
+#   bonus ≥5.0: por encima del p99 limpio (4.45), por debajo del máx
+#     WPC (8.3): solo dispara en actividad extrema (0/928 en la
+#     muestra limpia — es un umbral de extremo, no de rutina).
+#   gate <8.0: la actividad sola solo dispara at/por encima del máx
+#     WPC histórico. Los viejos 150/200 eran ~18×/~24× ese máx.
+# Para re-activar: poner SCHUMANN_RULE_ENABLED = True cuando exista
+# Hz calibrada (Eskdalemuir es la candidata) y re-medir los umbrales.
+SCHUMANN_RULE_ENABLED = False
+SCHUMANN_ACTIVITY_BONUS = 5.0
+SCHUMANN_ACTIVITY_EXTREMA = 8.0
+_SCHUMANN_RULE_DISABLED_CALLS = 0
+
+# Cadencia de la serie Kp viva (item 22, 2026-11-12): GFZ a 3 h
+# (56 muestras = 7 d). La usa _scan_silent_trigger para convertir
+# muestras en horas; antes era un 3 magico en `len * 3`.
+KP_CADENCE_H = 3.0
+
+
+def _schumann_rule_disabled() -> bool:
+    """Gate explícito de la regla Schumann (ítem 19): True mientras
+    esté deshabilitada. Cuenta las llamadas y loguea UNA vez por
+    proceso para que el silencio sea distinguible de 'no hay anomalía'."""
+    global _SCHUMANN_RULE_DISABLED_CALLS
+    if not SCHUMANN_RULE_ENABLED:
+        _SCHUMANN_RULE_DISABLED_CALLS += 1
+        if _SCHUMANN_RULE_DISABLED_CALLS == 1:
+            logger.warning(
+                "Regla Schumann DESHABILITADA (D4/ítem 19): sin Hz calibrada; "
+                "_scan_schumann y _scan_precipitacion retornan []"
+            )
+        return True
+    return False
+
+
+# P2 2026-11-10: TSUNAMI solo cuenta sismos dentro de esta ventana (días).
+# Un M7 de hace un mes no es un precursor de hoy.
+TSUNAMI_VENTANA_DIAS = 7
 
 # Precipitation scanner confidence thresholds
 _PREC_HUMIDITY_HIGH = 80.0
@@ -70,6 +120,7 @@ class PrecursorScanner:
         hurricane_data: Optional[Dict[str, Any]] = None,
         financial_data: Optional[Dict[str, Any]] = None,
         risk: Optional[Any] = None,
+        rayos_data: Optional[Dict[str, Any]] = None,
     ) -> List[PrecursorDetection]:
         detections: List[PrecursorDetection] = []
 
@@ -118,12 +169,23 @@ class PrecursorScanner:
             _skp = np.asarray(kp_series, dtype=float)
             _skp = _skp[np.isfinite(_skp)]
             if _skp.size:
+                # Ítem 22 (2026-11-12): la serie es GFZ a 3 h (56 muestras
+                # = 7 d). Las dos compuertas calibran sobre el Kp RECIENTE,
+                # no sobre la ventana entera:
+                #   * tormenta_solar lee kp_max(6 h) >= 5 (recalib. 2026-10-12):
+                #     máximo de los últimos 2 bloques = 6 h.
+                #   * perturbación lee kp_max_2h: a 3 h de resolución el corte
+                #     de 2 h no se puede resolver; el último bloque (3 h) es
+                #     el corte honesto más cercano. Un máximo de 7 d dejaría
+                #     la perturbación encendida días después de la tormenta
+                #     (el defecto del corte de 24 h, 2026-10-13).
+                # kp_mean (sin uso en scan) se deja como media de la serie.
                 kp_mean = float(_skp.mean())
-                kp_max = float(_skp.max())
-                kp_max_2h = float(_skp[-120:].max())
+                kp_max = float(_skp[-2:].max())
+                kp_max_2h = float(_skp[-1:].max())
 
-        detections.extend(self._scan_blue_jets(atmospheric))
-        detections.extend(self._scan_sprites_rojos(atmospheric))
+        detections.extend(self._scan_rayos(rayos_data, PrecursorType.BLUE_JET))
+        detections.extend(self._scan_rayos(rayos_data, PrecursorType.SPRITE_ROJO))
         detections.extend(self._scan_niebla_tule(atmospheric))
         detections.extend(self._scan_silent_trigger(kp_series))
         detections.extend(
@@ -150,39 +212,42 @@ class PrecursorScanner:
 
         return detections
 
-    def _scan_blue_jets(
-        self, atmospheric: List[Dict[str, Any]]
+    def _scan_rayos(
+        self, rayos_data: Optional[Dict[str, Any]], tipo: "PrecursorType"
     ) -> List[PrecursorDetection]:
+        """Condiciones favorables a TLE desde la densidad de rayos GOES GLM.
+
+        Reemplaza (2026-12-14, decisión del Capitán) las reglas de clima OWM
+        de 4 estaciones que nunca dispararon. Sin datos GLM o sin umbral
+        calibrado (P99 con >= 7 días) no hay detección: se dice, no se inventa.
+        """
+        if not rayos_data or not rayos_data.get("calibrado"):
+            return []
+        es_jet = tipo == PrecursorType.BLUE_JET
+        umbral = rayos_data.get("umbral_densidad" if es_jet else "umbral_energia")
         results = []
-        for reading in atmospheric:
-            # Sin dato → sin detección (regla 7/8): un campo ausente ya no
-            # simula tormenta despejada (weather_id 800) ni 20 °C.
-            temp_c = reading.get("temp_c")
-            weather_id = reading.get("weather_id")
-            pressure = reading.get("pressure_hpa")
-            if temp_c is None or weather_id is None:
+        for nodo, d in (rayos_data.get("nodos") or {}).items():
+            valor = d.get("densidad" if es_jet else "energia_max")
+            disparo = (detect_blue_jet(valor, umbral) if es_jet
+                       else detect_sprite_rojo(valor, umbral))
+            if not disparo:
                 continue
-
-            if detect_blue_jet(temp_c, weather_id, pressure):
-                confidence = 0.7
-                if pressure is not None and pressure < 1008:
-                    confidence += 0.1
-                if temp_c > 30:
-                    confidence += 0.1
-
-                results.append(PrecursorDetection(
-                    tipo=PrecursorType.BLUE_JET,
-                    display_name=PRECURSOR_DISPLAY_NAMES[PrecursorType.BLUE_JET],
-                    station=reading.get("station", "unknown"),
-                    lat=reading.get("lat"),
-                    lon=reading.get("lon"),
-                    confidence=min(confidence, 0.95),
-                    values={
-                        "temp_c": temp_c,
-                        "weather_id": weather_id,
-                        "pressure_hpa": pressure,
-                    },
-                ))
+            results.append(PrecursorDetection(
+                tipo=tipo,
+                display_name=PRECURSOR_DISPLAY_NAMES[tipo],
+                station=f"nodo_{nodo}",
+                lat=d.get("lat"),
+                lon=d.get("lon"),
+                # Confianza fija y moderada: es una condición, no una
+                # observación del fenómeno.
+                confidence=0.6,
+                values={
+                    ("densidad_rayos_s" if es_jet else "energia_max_j"): valor,
+                    "umbral_p99": umbral,
+                    "n_archivos": d.get("n_archivos"),
+                    "fuente": "GOES GLM L2 LCFA",
+                },
+            ))
         return results
 
     def _scan_niebla_tule(
@@ -224,7 +289,14 @@ class PrecursorScanner:
             return []
 
         kp_list = list(kp_series[-24:]) if len(kp_series) > 24 else list(kp_series)
-        if not detect_silent_trigger(kp_list):
+        # H-C5: min_hours se pasa de verdad (antes el detector lo ignoraba)
+        # y la cadencia es la GFZ de 3 h (item 22), no 1 min. La ventana
+        # sigue siendo 24 muestras = 72 h de calma exigida; el cambio no
+        # mueve el comportamiento vivo, solo hace vivir el parametro y
+        # nombra la unidad.
+        if not detect_silent_trigger(
+            kp_list, min_hours=12.0, sample_hours=KP_CADENCE_H
+        ):
             return []
 
         kp_mean = sum(kp_list) / len(kp_list)
@@ -245,7 +317,7 @@ class PrecursorScanner:
                 "kp_median": float(np.median(kp_list)),
                 "kp_max": float(max(kp_list)),
                 "kp_mean": kp_mean,
-                "calm_duration_h": len(kp_list) * 3,
+                "calm_duration_h": len(kp_list) * KP_CADENCE_H,
             },
         )]
 
@@ -255,11 +327,11 @@ class PrecursorScanner:
 
         FANTASMA figuraba en WALL_MEMBERS[WALL_GEOFISICO] desde siempre, pero
         ningún scanner lo emitía: el índice central del sistema nunca llegaba
-        al Muro. Umbral HIGH (>=15) según los niveles documentados
-        (LOW<5, MODERATE 5-15, HIGH 15-30, CRITICAL>=30); sobre 3.380 ciclos
-        reales MODERATE es el estado normal (77%) y HIGH aparece en el 22.8%,
-        así que discrimina. Se elige HIGH y no CRITICAL por la pérdida
-        asimétrica (miss = 10x).
+        al Muro. Umbral HIGH del MOTOR (RISK_THRESHOLDS, D1 2026-11-12:
+        LOW<11.5, MODERATE 11.5-28.6, HIGH 28.6-77.7, CRITICAL>=77.7;
+        percentiles 50/90/98 recalibrados 2026-09-25). Se elige HIGH y no
+        CRITICAL por la pérdida asimétrica (miss = 10x). (Las cifras 77% /
+        22.8% del comentario anterior eran de la era V32 y ya no aplican.)
         """
         if risk is None:
             return []
@@ -270,7 +342,7 @@ class PrecursorScanner:
             valor = float(valor)
         except (TypeError, ValueError):
             return []
-        if valor < 15.0:
+        if valor < RISK_THRESHOLDS["HIGH"]:
             return []
         nivel = str(getattr(risk, "risk_level", "") or "")
         return [PrecursorDetection(
@@ -279,7 +351,7 @@ class PrecursorScanner:
             station="global",
             lat=None,
             lon=None,
-            confidence=0.85 if valor >= 30.0 else 0.7,
+            confidence=0.85 if valor >= RISK_THRESHOLDS["CRITICAL"] else 0.7,
             values={"fantasma": round(valor, 2), "nivel_riesgo": nivel},
         )]
 
@@ -366,21 +438,26 @@ class PrecursorScanner:
         # RUTA SILENCIADA POR DISEÑO desde el retiro del Hz (2026-10-09):
         # el fetcher ya no fabrica `7,83 + actividad×0,02`, así que
         # `schumann_hz` llega None SIEMPRE y esta detección no dispara.
-        # Se mantiene la rama completa para el día que exista una fuente de
-        # FRECUENCIA calibrada en vivo (Eskdalemuir es la candidata); mientras
-        # tanto, inventar un umbral sobre la ACTIVIDAD sin su distribución
-        # medida sería numerología (regla 8).
+        # Además está DESHABILITADA explícitamente (SCHUMANN_RULE_ENABLED =
+        # False, ítem 19): el gate de abajo es la marca, no el silencio
+        # implícito del hz None. Se mantiene la rama completa para el día
+        # que exista una fuente de FRECUENCIA calibrada en vivo (Eskdalemuir
+        # es la candidata). Umbrales recalibrados a la escala real 0–100
+        # (ver constantes SCHUMANN_ACTIVITY_* arriba; regla 8: calibrar,
+        # no adivinar).
+        if _schumann_rule_disabled():
+            return []
         if schumann_hz is None:
             return []
 
         deviation = abs(schumann_hz - 7.83)
-        if deviation < 0.5 and (schumann_pct is None or schumann_pct < 150):
+        if deviation < 0.5 and (schumann_pct is None or schumann_pct < SCHUMANN_ACTIVITY_EXTREMA):
             return []
 
         confidence = 0.5
         if deviation >= 1.0:
             confidence += 0.2
-        if schumann_pct is not None and schumann_pct >= 200:
+        if schumann_pct is not None and schumann_pct >= SCHUMANN_ACTIVITY_BONUS:
             confidence += 0.15
 
         return [PrecursorDetection(
@@ -484,43 +561,6 @@ class PrecursorScanner:
             },
         )]
 
-    def _scan_sprites_rojos(
-        self, atmospheric: List[Dict[str, Any]]
-    ) -> List[PrecursorDetection]:
-        results = []
-        for reading in atmospheric:
-            weather_id = reading.get("weather_id")
-            temp_c = reading.get("temp_c")
-            pressure = reading.get("pressure_hpa")
-            clouds = reading.get("clouds_pct")
-            # Sin dato → sin evaluación de sprite (regla 7/8): antes
-            # weather_id 800/20 °C simulaban cielo despejado medido.
-            if None in (weather_id, temp_c, pressure, clouds):
-                continue
-
-            if detect_sprite_rojo(weather_id, temp_c, pressure, clouds):
-                confidence = 0.65
-                if pressure < 1000:
-                    confidence += 0.15
-                if temp_c > 32:
-                    confidence += 0.1
-
-                results.append(PrecursorDetection(
-                    tipo=PrecursorType.SPRITE_ROJO,
-                    display_name=PRECURSOR_DISPLAY_NAMES[PrecursorType.SPRITE_ROJO],
-                    station=reading.get("station", "unknown"),
-                    lat=reading.get("lat"),
-                    lon=reading.get("lon"),
-                    confidence=min(confidence, 0.95),
-                    values={
-                        "weather_id": weather_id,
-                        "temp_c": temp_c,
-                        "pressure_hpa": pressure,
-                        "clouds_pct": clouds,
-                    },
-                ))
-        return results
-
     def _scan_hurricanes(
         self, hurricane_data: Dict[str, Any]
     ) -> List[PrecursorDetection]:
@@ -585,6 +625,44 @@ class PrecursorScanner:
         if not np.isfinite(depth_km):
             return []
 
+        # P2 2026-11-10: acotar a sismos RECIENTES. beta1 trae
+        # "seismic_events" con timestamp (epoch) por sismo; si está presente
+        # se usa el sismo de mayor magnitud DENTRO de la ventana y su propia
+        # profundidad. Sin esa lista (llamadores viejos / tests) se conserva
+        # el comportamiento anterior y se deja un warning.
+        edad_max_dias = None
+        # `sismos_grandes`: M7+ de toda la ventana, que el tope de 500 de
+        # `seismic_events` puede dejar fuera cuando hay réplicas.
+        events = None
+        if isinstance(beta1_data, dict):
+            events = (list(beta1_data.get("seismic_events") or [])
+                      + list(beta1_data.get("sismos_grandes") or []))
+        if events:
+            ahora = time.time()
+            recientes = []
+            for e in events:
+                if not isinstance(e, dict):
+                    continue
+                try:
+                    t_ev = float(e.get("timestamp"))
+                    mag_ev = float(e.get("magnitude"))
+                except (TypeError, ValueError):
+                    continue
+                if ahora - TSUNAMI_VENTANA_DIAS * 86400 <= t_ev <= ahora:
+                    recientes.append((mag_ev, e, t_ev))
+            if not recientes:
+                return []
+            max_mag, ev_max, t_max = max(recientes, key=lambda p: p[0])
+            edad_max_dias = (ahora - t_max) / 86400.0
+            try:
+                depth_ev = float(ev_max.get("depth_km"))
+                if np.isfinite(depth_ev):
+                    depth_km = depth_ev
+            except (TypeError, ValueError):
+                pass  # el sismo ganador no trae profundidad: queda la de beta1
+        else:
+            logger.warning("TSUNAMI sin seismic_events: fallback a magnitudes+max_quake_depth_km (sin ventana temporal)")
+
         if not detect_tsunami_potential(max_mag, depth_km):
             return []
 
@@ -604,23 +682,36 @@ class PrecursorScanner:
             values={
                 "magnitude": max_mag,
                 "depth_km": depth_km,
+                # edad en días del sismo que disparó el aviso (None en fallback)
+                "max_quake_age_days": round(edad_max_dias, 2) if edad_max_dias is not None else None,
             },
         )]
 
     def _scan_financial_correlation(
         self, financial_data: Dict[str, Any]
     ) -> List[PrecursorDetection]:
-        fear_greed = financial_data.get("fear_greed", 50)
-        vix = financial_data.get("vix", 20.0)
-        btc_change = financial_data.get("btc_change_pct", 0.0)
+        # P2 2026-11-10: sin defaults inventados. Si falta alguno de los
+        # tres datos de mercado (fear_greed, vix, btc_change_pct) NO se emite
+        # correlación: antes 50/20.0/0.0 fabricaban "neutral" con datos
+        # ausentes. market_signal sí conserva su default "neutral".
+        # F-DELTA-3 (2026-11-13): market_signal NO se cuenta. Es un eco de
+        # `delta_composite_score > 0.6` (pipeline) y "alert" implica ya FGI
+        # extremo + VIX extremo, así que nunca añade una detección: el
+        # conteo es ≥2 de las 3 señales independientes (FGI, VIX, BTC).
+        # market_signal se sigue registrando en `values` para trazabilidad.
+        fear_greed = financial_data.get("fear_greed")
+        vix = financial_data.get("vix")
+        btc_change = financial_data.get("btc_change_pct")
         market_signal = financial_data.get("market_signal", "neutral")
+        if fear_greed is None or vix is None or btc_change is None:
+            logger.debug("CORRELACION_FINANCIERA omitida: faltan datos de mercado (fear_greed/vix/btc_change_pct)")
+            return []
 
         extreme_fear = fear_greed < 20
         vix_spike = vix > 30
         btc_crash = btc_change < -10.0
-        bearish = market_signal in ("bearish", "alert")
 
-        active_signals = sum([extreme_fear, vix_spike, btc_crash, bearish])
+        active_signals = sum([extreme_fear, vix_spike, btc_crash])
         if active_signals < 2:
             return []
 
@@ -662,7 +753,11 @@ class PrecursorScanner:
         fórmula usaba la «frecuencia» fabricada como escala modal, o sea
         que medía una recta sobre un conteo de píxeles. Con hz=None SIEMPRE
         retorna vacío; se mantiene por si una frecuencia calibrada vuelve.
+        Además está DESHABILITADA explícitamente (SCHUMANN_RULE_ENABLED =
+        False, ítem 19): mismo gate que _scan_schumann.
         """
+        if _schumann_rule_disabled():
+            return []
         if schumann_hz is None or schumann_hz <= 0:
             return []
 

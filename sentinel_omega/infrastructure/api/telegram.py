@@ -23,37 +23,44 @@ import logging
 import os
 import re
 import time
+from enum import Enum
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Optional, Tuple
 
-# Import alert queue from consensus-expert-agent
-import sys
-from pathlib import Path
+# La cola vive en el paquete Sentinel (retiro del Concilio, 2026-12-08):
+# sentinel_omega/infrastructure/messaging/alert_queue.py. CONSENSUS_PATHS
+# se retiró con el Concilio: ya no hay repo hermano que buscar en disco
+# ni sys.path que tocar. El import es directo del paquete; si falla, el
+# fallback de abajo (_AlertPriorityFallback + envío directo por Bot API)
+# sigue siendo la última línea, como antes.
 
-# Try multiple possible locations for consensus-expert-agent
-CONSENSUS_PATHS = [
-    Path("/home/deamon/consensus-expert-agent"),  # Standard location
-    Path(os.environ.get("CONSENSUS_EXPERT_AGENT_ROOT", "")) if os.environ.get("CONSENSUS_EXPERT_AGENT_ROOT") else None,
-    Path(os.environ.get("SENTINEL_OMEGA_ROOT", "/home/deamon/workspaces/sentinel_omega")).parent / "consensus-expert-agent",
-]
+# Fallback si el módulo de la cola no está en el paquete: `AlertPriority`
+# SIEMPRE existe. En limpio el import de arriba falla y el nombre quedaba
+# sin ligar → NameError en send_alert() (medido 2026-11-10,
+# test_el_recorte_no_puede_partir_una_etiqueta). Si el import real tiene
+# éxito, re-liga el nombre al Enum de alert_queue con los mismos
+# miembros/valores.
+class _AlertPriorityFallback(Enum):
+    CRITICAL = "critical"
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+    HEARTBEAT = "heartbeat"
+    SYSTEM = "system"
+
+
+AlertPriority = _AlertPriorityFallback
 
 ALERT_QUEUE_AVAILABLE = False
-for p in CONSENSUS_PATHS:
-    if p and p.exists() and str(p) not in sys.path:
-        sys.path.insert(0, str(p))
-        try:
-            from alert_queue import (
-                alert_queue, Alert, AlertPriority,
-                queue_alert, queue_critical, queue_warning, queue_info,
-                queue_heartbeat, queue_system
-            )
-            ALERT_QUEUE_AVAILABLE = True
-            break
-        except ImportError:
-            continue
-        finally:
-            if str(p) in sys.path:
-                sys.path.remove(str(p))
+try:
+    from sentinel_omega.infrastructure.messaging.alert_queue import (
+        alert_queue, Alert, AlertPriority,
+        queue_alert, queue_critical, queue_warning, queue_info,
+        queue_heartbeat, queue_system,
+    )
+    ALERT_QUEUE_AVAILABLE = True
+except ImportError:
+    pass
 
 if not ALERT_QUEUE_AVAILABLE:
     logger = logging.getLogger(__name__)
@@ -196,27 +203,14 @@ def sin_token(texto: object) -> str:
     el nuevo. Se enmascara por patrón --- `<dígitos>:<35 caracteres>` --- y no
     comparando contra la variable de entorno, para que también cubra un token
     de otro bot que aparezca en el mismo mensaje.
-    """
-    import re
 
-    # Dos detalles que hacen la diferencia entre enmascarar y fingir que se
-    # enmascara, los dos aprendidos a golpes el 2026-09-27:
-    #
-    #   * sin `\b` delante: en `.../bot8412345678:AAH…` la `t` y el dígito son
-    #     los dos caracteres de palabra, así que NO hay frontera y el patrón con
-    #     `\b` no casaba --- por eso una primera pasada dejó el log intacto
-    #   * `{30,}` en vez de `{35}`: el token suele traer 35 caracteres tras los
-    #     dos puntos, pero no está garantizado, y un patrón clavado en 35 falla
-    #     EN SILENCIO con uno de 36. Enmascarar de más es inofensivo; de menos,
-    #     es una fuga
-    texto = re.sub(
-        r"(?<![0-9])[0-9]{8,10}:[A-Za-z0-9_-]{30,}",
-        "<TOKEN>", str(texto),
-    )
-    # Segunda red: el tramo `/bot<lo-que-sea>:<lo-que-sea>/` de la URL de la
-    # API se redacta aunque el token no tenga la forma canónica (uno truncado,
-    # uno de pruebas), para que la URL de la petición nunca salga con token.
-    return re.sub(r"/bot[^/\s]*:[^/\s]*/", "/bot<TOKEN>/", texto)
+    Desde el 2026-10-25 delega en `_redact.sin_credenciales`, que además
+    enmascara query-params de credencial (`appid=`, `api_key=`, …): el
+    mismo patrón de fuga medido ese día con la llave de OWM en el mismo log.
+    """
+    from sentinel_omega.infrastructure.api._redact import sin_credenciales
+
+    return sin_credenciales(texto)
 
 
 def _registrar_si_no_ok(resp: object, operacion: str) -> None:
@@ -253,7 +247,7 @@ TIMEOUT = 10
 
 # Umbrales estilo Centinela V2 (fantasma 0–10 o 0–1 se normaliza)
 TH_RISK_WARN = float(os.environ.get("TG_TH_RISK_WARN", "0.60"))
-TH_RISK_CRIT = float(os.environ.get("TG_TH_RISK_CRIT", "0.75"))
+TH_RISK_CRIT = float(os.environ.get("TG_TH_RISK_CRIT", "2.9"))
 TH_BZ_CRACK = float(os.environ.get("TG_TH_BZ_CRACK", "-5.0"))
 TH_WIND_STORM = float(os.environ.get("TG_TH_WIND_STORM", "600"))
 COOLDOWN_S = int(os.environ.get("TELEGRAM_COOLDOWN_S", "1800"))
@@ -299,11 +293,49 @@ def _get_credentials() -> Optional[Tuple[str, str]]:
     return token, chat_id
 
 
-def send_alert(message: str, parse_mode: str = "HTML", reply_markup: Optional[dict] = None) -> bool:
-    """Envío directo (sin gate). Preferir send_alert_gated en ciclos.
-    
-    NUEVO: Si alert queue está disponible, escribe a cola en lugar de enviar directo.
+# Severidad → prioridad de cola. `queue_critical` / `queue_warning` /
+# `queue_info` se importan del hermano pero NO se usan aquí a propósito:
+# en checkout limpio no existen y el test que fuerza
+# ALERT_QUEUE_AVAILABLE=True solo remienda `queue_alert`; todo el camino
+# de cola pasa por `queue_alert(título, mensaje, prioridad, parse_mode)`.
+_PRIORIDAD_CRITICA = ("CRIT", "SYSTEM_DEAD")
+_PRIORIDAD_ALTA = (
+    "GRIETA", "TORMENTA", "FULGURACION_X", "FULGURACION_M",
+    "MURO_BREACH", "RISK_ELEVATED", "CONSENSUS_ALERT",
+    "COLOR_ALTO", "SISMO_FUERTE",
+)
+
+
+def _prioridad_para(alert_type: str):
+    """Prioridad de cola para un alert_type (CRITICO/GRIETA/...).
+
+    Antes todo viajaba como "Direct Alert"/MEDIUM en FIFO: un CRÍTICO,
+    un digesto y una plantilla eran indistinguibles en la cola.
     """
+    t = (alert_type or "").upper()
+    if "HEARTBEAT" in t:
+        return AlertPriority.HEARTBEAT
+    if any(k in t for k in _PRIORIDAD_CRITICA):
+        return AlertPriority.CRITICAL
+    if any(k in t for k in _PRIORIDAD_ALTA):
+        return AlertPriority.HIGH
+    return AlertPriority.MEDIUM
+
+
+def send_alert(message: str, parse_mode: str = "HTML", reply_markup: Optional[dict] = None,
+               alert_type: str = "Direct Alert") -> bool:
+    """Envío directo (sin gate). Preferir send_alert_gated en ciclos.
+
+    NUEVO: Si alert queue está disponible, escribe a cola en lugar de enviar directo.
+    `alert_type` es el título en la cola y decide la prioridad
+    (_prioridad_para): un CRITICO ya no viaja como "Direct Alert"/MEDIUM
+    en FIFO con el resto.
+    """
+    # SENTINEL_DRY_RUN: ni cola ni Bot API (igual que send_photo). Las
+    # plantillas P2H–P24H iban directo sin respetar el dry-run.
+    if os.environ.get("SENTINEL_DRY_RUN", "").lower() in ("1", "true", "yes"):
+        logger.info("[DRY_RUN] Telegram alert skipped (not queued/sent): %s", alert_type)
+        return True
     # Recortar ANTES de sanear, y sanear en los DOS caminos.
     #
     # El orden importa: un recorte después del saneo puede partir una etiqueta
@@ -320,7 +352,8 @@ def send_alert(message: str, parse_mode: str = "HTML", reply_markup: Optional[di
     if (parse_mode or "").upper() == "HTML":
         message = sanear_html_telegram(message)
     if ALERT_QUEUE_AVAILABLE:
-        queue_alert("Direct Alert", message, AlertPriority.MEDIUM, parse_mode)
+        queue_alert(alert_type or "Direct Alert", message,
+                    _prioridad_para(alert_type), parse_mode)
         return True
 
     # Fallback: envío directo legacy
@@ -359,7 +392,8 @@ def send_alert_gated(
     if not _GATE.allow(alert_type, cooldown=cooldown):
         logger.debug(f"Telegram gated skip: {alert_type}")
         return False
-    return send_alert(message, parse_mode=parse_mode, reply_markup=reply_markup)
+    return send_alert(message, parse_mode=parse_mode, reply_markup=reply_markup,
+                      alert_type=alert_type)
 
 
 
@@ -588,6 +622,36 @@ def hz_schumann_valido(v) -> Optional[float]:
     return f
 
 
+def _nivel_fantasma_mini(mini: float) -> Tuple[str, str]:
+    """
+    Nivel del Fantasma en MINI (bandas del digesto 12/29/78, display de
+    las bandas del motor 11.5/28.6/77.7). Devuelve (nivel, banda).
+    U-N1: en los bordes (11.5–12, 28.6–29, 77.7–78) el nivel puede
+    diferir un paso del nivel_riesgo del motor; es la misma discrepancia
+    que el digesto ya tiene.
+    """
+    if mini >= 78:
+        return ("CRITICAL", "≥78")
+    if mini >= 29:
+        return ("HIGH", "29–78")
+    if mini >= 12:
+        return ("MODERATE", "12–29")
+    return ("LOW", "<12")
+
+
+def _riesgo_muro(walls_active: int) -> str:
+    """Etiqueta de riesgo del Muro por muros activos (D11, igual que MuroResult.risk_label)."""
+    if walls_active >= 4:
+        return "CRÍTICO"
+    if walls_active >= 3:
+        return "ALTO"
+    if walls_active >= 2:
+        return "MODERADO"
+    if walls_active >= 1:
+        return "BAJO"
+    return "NORMAL"
+
+
 def format_centinela_threat(
     risk: float,
     bz: float,
@@ -596,21 +660,44 @@ def format_centinela_threat(
     schumann_act: Optional[float] = None,
     goes_flare: Optional[Dict] = None,
     alfa2_thermal: Optional[Dict] = None,
+    muro_walls_active: Optional[int] = None,
+    muro_total_walls: Optional[int] = None,
+    muro_breach: bool = False,
 ) -> Optional[Tuple[str, str]]:
     """
     Prioridades Centinela V2. Devuelve (alert_type, html) o None.
-    risk: fantasma 0–1 (si viene 0–10 se escala).
+    risk: fantasma en MINI (ej. 12.8); si viene en escala 0–10 se escala
+    a /10 para los umbrales (legado). El mensaje muestra el MINI con nivel.
+    Orden (Q-C2): GRIETA → CRITICO → TORMENTA → ADVERTENCIA. GRIETA antes
+    que CRITICO (ambas ROJO); TORMENTA después de CRITICO (es AMARILLO).
     """
-    r = float(risk)
-    if r > 1.5:  # escala antigua 0–10
-        r = r / 10.0
+    mini = float(risk)
+    r = mini / 10.0 if mini > 1.5 else mini  # escala antigua 0–10
     bz = float(bz)
     wind = float(wind)
     schumann = hz_schumann_valido(schumann)
+
+    # Texto corto (2026-12-15): una lectura por línea y el umbral una vez.
+    nivel, _banda = _nivel_fantasma_mini(mini)
+    from sentinel_omega.infrastructure.messaging.lenguaje_claro import NIVEL_TXT
+    indice_linea = f"Índice: {mini:.1f}, {NIVEL_TXT.get(nivel, nivel)}"
+    bz_linea = f"Campo magnético (Bz): {bz:.1f} nT"
+    wind_linea = f"Viento solar: {wind:.0f} km/s"
+    muro_linea = ""
+    if muro_walls_active is not None and muro_total_walls is not None:
+        muro_linea = f"\nMuros activos: {muro_walls_active} de {muro_total_walls}"
+
+    # Schumann: Hz solo si es lectura válida; actividad solo si hay lectura.
+    # Van en las cuatro ramas: el reorder Q-C2 puede hacer que GRIETA gane
+    # con los mismos inputs que antes daban CRITICO, y el contexto Schumann
+    # no debe perderse (test_hz_schumann_rango).
+    schumann_linea = ""
+    if schumann is not None:
+        schumann_linea = f"\nSchumann: {schumann:.2f} Hz"
     act_linea = ""
     if schumann_act is not None:
         try:
-            act_linea = (f"\n🌐 Schumann: actividad {float(schumann_act):.1f} %"
+            act_linea = (f"\nSchumann: actividad {float(schumann_act):.1f} %"
                          " (frecuencia sin medir)")
         except (TypeError, ValueError):
             act_linea = ""
@@ -621,57 +708,50 @@ def format_centinela_threat(
         fx = goes_flare.get("flux_max")
         cls = goes_flare.get("flare_class")
         if fx and cls:
-            emoji = "☀️" if cls in ("X", "M") else "🌤️"
-            flare_line = f"\n{emoji} GOES: clase {cls} (flux {fx:.1e} W/m²)"
+            from sentinel_omega.infrastructure.messaging.lenguaje_claro import clase_goes
+            flare_line = f"\nFulguración solar: clase {clase_goes(fx) or cls}"
 
     # Alfa-2 thermal context
     thermal_line = ""
     if alfa2_thermal:
         n_zones = alfa2_thermal.get("zones_with_anomalies", 0)
-        max_anom = alfa2_thermal.get("max_anomalies", 0)
         if n_zones > 0:
-            thermal_line = f"\n🛰️ Alfa-2: {n_zones} zona(s) sin precedente térmico (máx {max_anom} anomalías)"
+            thermal_line = f"\nCalor inusual por satélite: {n_zones} zona(s)"
 
-    if r >= TH_RISK_CRIT:
-        return (
-            "CRITICO",
-            f"🔴 <b>ALERTA CRÍTICA</b>\n\n"
-            f"⚠️ Fantasma: <b>{r:.2f}</b> (CRITICAL ≥0.75)\n"
-            f"🧲 Bz: {bz:.1f} nT {'🔴 SUR' if bz < 0 else '⚪ NORTE'}\n"
-            f"💨 Viento: {wind:.0f} km/s\n"
-            + (f"\n🌐 Schumann: {schumann:.2f} Hz" if schumann is not None else "")
-            + act_linea
-            + flare_line
-            + thermal_line,
-        )
+    contexto = schumann_linea + act_linea + flare_line + thermal_line
+    pie = ("\n\nNo es un pronóstico de sismo."
+           "\n<i>Te aviso otra vez solo si empeora o si vuelve después de 3 h.</i>")
+
+    # Q-C2 (b): GRIETA antes que CRITICO (ambas ROJO); TORMENTA después
+    # de CRITICO (es AMARILLO — ponerla antes degradaría un ROJO).
     if bz <= TH_BZ_CRACK:
         return (
             "GRIETA",
-            f"🛡️ <b>FALLO DE ESCUDO (GRIETA)</b>\n\n"
-            f"Bz colapsado: <b>{bz:.1f} nT</b> (sur)\n"
-            f"Posible entrada de energía solar.\n"
-            f"Viento: {wind:.0f} km/s"
-            + flare_line
-            + thermal_line,
+            f"🛡 <b>Grieta magnética: Bz {bz:.1f} nT</b>\n"
+            f"El escudo de la Tierra se abrió hacia el sur y puede entrar energía "
+            f"solar. Se avisa desde {TH_BZ_CRACK:.0f} nT.\n\n"
+            f"{wind_linea}\n{indice_linea}" + muro_linea + contexto + pie,
+        )
+    if r >= TH_RISK_CRIT:
+        return (
+            "CRITICO",
+            f"🔺 <b>Índice {NIVEL_TXT.get(nivel, nivel)}: {mini:.1f}</b>\n"
+            f"Sol y campo magnético están más activos que en 9 de cada 10 "
+            f"lecturas de la historia.\n\n"
+            f"{bz_linea}\n{wind_linea}" + muro_linea + contexto + pie,
         )
     if wind >= TH_WIND_STORM:
         return (
             "TORMENTA",
-            f"🌪️ <b>TORMENTA SOLAR</b>\n\n"
-            f"Viento: <b>{wind:.0f} km/s</b>\n"
-            f"Presión sobre magnetosfera.\n"
-            f"Bz: {bz:.1f} nT"
-            + flare_line
-            + thermal_line,
+            f"🌪 <b>Viento solar de tormenta: {wind:.0f} km/s</b>\n"
+            f"Lo normal son unos 400; se avisa desde {TH_WIND_STORM:.0f}.\n\n"
+            f"{bz_linea}\n{indice_linea}" + muro_linea + contexto + pie,
         )
     if r >= TH_RISK_WARN:
         return (
             "ADVERTENCIA",
-            f"🟠 <b>ACTIVIDAD ELEVADA</b>\n\n"
-            f"Fantasma: {r:.2f} (WARN ≥0.60)\n"
-            f"Bz: {bz:.1f} nT | Viento: {wind:.0f} km/s"
-            + flare_line
-            + thermal_line,
+            f"<b>Índice {mini:.1f}, {NIVEL_TXT.get(nivel, nivel)}</b>\n"
+            f"{bz_linea}\n{wind_linea}" + muro_linea + contexto,
         )
     return None
 
@@ -701,30 +781,20 @@ def format_fulguracion_alert(flux_max: float, flare_details: Optional[Dict] = No
     fx = float(flux_max)
     if fx < 1e-6:  # below C-class
         return None
-    if fx >= 1e-4:
-        clase, emoji, sev_name = "X", "☀️", "X_CLASS"
-        impacto = "⚠️ <b>ALTO IMPACTO</b>: Eyección de masa coronal probable — posible tormenta geomagnética G3+ en 24-72 h. Revisar Kp/Bz en próximas horas."
-    elif fx >= 1e-5:
-        clase, emoji, sev_name = "M", "☀️", "M_CLASS"
-        impacto = "⚠️ <b>IMPACTO MODERADO</b>: CME posible — vigilar Kp/Bz próximo 24-48 h. Alfa-2 en WATCH."
-    else:
-        clase, emoji, sev_name = "C", "☀️", "C_CLASS"
-        impacto = "ℹ️ <b>BAJO IMPACTO</b>: Fulguración menor — sin CME esperada. Alfa-2 monitorea."
-    
-    detalles_extra = ""
-    if flare_details:
-        if flare_details.get("xray_mean"):
-            detalles_extra += f"\nFlux X-ray medio: <code>{flare_details['xray_mean']:.1e} W/m²</code>"
-        if flare_details.get("duracion_min"):
-            detalles_extra += f"\nDuración estimada: <code>{flare_details['duracion_min']} min</code>"
-        if flare_details.get("region_noaa"):
-            detalles_extra += f"\nRegión NOAA: <code>{flare_details['region_noaa']}</code>"
-    
+    from sentinel_omega.infrastructure.messaging.lenguaje_claro import clase_goes
+    clase = "X" if fx >= 1e-4 else "M" if fx >= 1e-5 else "C"
+    impacto = {
+        "X": "Es de las más fuertes. Si lanzó una nube de plasma hacia la Tierra, "
+             "la tormenta magnética llegaría en 1 a 3 días.",
+        "M": "Es mediana. Si lanzó una nube de plasma hacia la Tierra, la "
+             "tormenta magnética llegaría en 1 a 3 días.",
+        "C": "Es menor y por lo común no tiene efecto en la Tierra.",
+    }[clase]
+    region = (flare_details or {}).get("region_noaa")
     return (
         f"FULGURACION_{clase}",
-        f"{emoji} <b>FULGURACIÓN GOES CLASE {clase}</b>  <i>(Alfa-2 solar)</i>\n\n"
-        f"Flux X-ray máximo: <b>{fx:.1e} W/m²</b>\n"
-        f"Clase NOAA: <code>{clase}</code> (X≥1e-4, M≥1e-5, C≥1e-6){detalles_extra}\n\n"
+        f"☀️ <b>Fulguración solar clase {clase_goes(fx)}</b>\n"
+        f"Máximo de las últimas 24 h.{f' Región {region}.' if region else ''}\n\n"
         f"{impacto}",
     )
 
@@ -745,6 +815,9 @@ def dispatch_cycle_alerts(
     xray_max: Optional[float] = None,
     goes_flare: Optional[Dict] = None,
     alfa2_thermal: Optional[Dict] = None,
+    muro_walls_active: Optional[int] = None,
+    muro_total_walls: Optional[int] = None,
+    muro_breach: bool = False,
 ) -> int:
     """
     Un solo punto de despacho por ciclo: Centinela + consenso + dual-ask + muro.
@@ -782,20 +855,26 @@ def dispatch_cycle_alerts(
             fantasma, bz, wind, schumann, schumann_act,
             goes_flare=goes_flare,
             alfa2_thermal=alfa2_thermal,
+            muro_walls_active=muro_walls_active,
+            muro_total_walls=muro_total_walls,
+            muro_breach=muro_breach,
         )
         if threat:
             atype, html = threat
             sev = Severity.ROJO if atype in ("CRITICO", "GRIETA") else Severity.AMARILLO
             # Routine centinela watches go to the hourly digest (not a page).
-            _ingest(html, atype, sev)
+            valor = {"GRIETA": -float(bz), "TORMENTA": float(wind),
+                     "CRITICO": float(fantasma)}.get(atype)
+            _ingest(html, atype, sev,
+                    extra=None if valor is None else {"valor_episodio": valor})
 
     # GOES X-ray flare (alfa2 domain): página inmediata para M/X, digest para C
     if xray_max is not None:
         flare = format_fulguracion_alert(xray_max, flare_details=goes_flare)
         if flare:
             atype, html = flare
-            sev = Severity.ROJO if "X_CLASS" in atype else Severity.AMARILLO
-            _ingest(html, atype, sev)
+            sev = Severity.ROJO if atype == "FULGURACION_X" else Severity.AMARILLO
+            _ingest(html, atype, sev, extra={"valor_episodio": float(xray_max)})
 
     if consensus_signal and consensus_signal.lower() in ("alert", "watch"):
         msg = format_consensus_alert(

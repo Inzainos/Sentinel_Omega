@@ -45,6 +45,8 @@ from typing import Any, Dict, Optional
 
 import numpy as np
 
+from sentinel_omega.core.errores_sql import falta_esquema
+from sentinel_omega.core.sismicidad import filtro_validos
 logger = logging.getLogger(__name__)
 
 # ── Configuración (espejo de la medición del audit) ──────────────────────────
@@ -88,7 +90,7 @@ def _ventana(conn: sqlite3.Connection, ts_ancla: str) -> list:
     ini = f"datetime('{ts_ancla[:19]}', '-{VENTANA_H} hours')"
     cols = ", ".join(col for _, col in SERIES)
     return conn.execute(
-        f"SELECT timestamp_blk, {cols} FROM tbl_clima_espacial_raw "
+        f"SELECT timestamp_blk, {cols} FROM view_clima_espacial "
         f"WHERE timestamp_blk >= {ini} AND timestamp_blk < '{ts_ancla[:19]}' "
         "ORDER BY timestamp_blk"
     ).fetchall()
@@ -160,7 +162,7 @@ def _muestrear_anclas(conn: sqlite3.Connection, n_m6=800, n_m5=800,
     anclas += [(ts, _familia(ec)) for ts, ec in filas]
     filas = conn.execute(
         "SELECT timestamp_blk, id_nodo, sismo_max_mag "
-        "FROM tbl_historico_sismico_raw WHERE sismo_max_mag >= 4.5 "
+        "FROM mat_sismicidad_hora_nodo WHERE sismo_max_mag >= 4.5 "
         "ORDER BY timestamp_blk"
     ).fetchall()
     vistos: dict = {}
@@ -270,7 +272,9 @@ def _cargar_centroides(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
         filas = conn.execute(
             f"SELECT clave, valor_json FROM {TABLA_TONOS}"
         ).fetchall()
-    except sqlite3.Error:
+    except sqlite3.OperationalError as e:
+        if not falta_esquema(e):
+            raise
         return None
     if not filas:
         return None
@@ -302,7 +306,7 @@ def tono_actual(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
                     "construir_centroides() (audit 2026-10-21)")
         return None
     fila = conn.execute(
-        "SELECT MAX(timestamp_blk) FROM tbl_clima_espacial_raw"
+        "SELECT MAX(timestamp_blk) FROM view_clima_espacial"
     ).fetchone()
     if not fila or not fila[0]:
         return None
@@ -363,7 +367,8 @@ def audit_tono_eventos(conn: sqlite3.Connection, desde_epoch: float) -> Dict[str
     desde = _dt.datetime.fromtimestamp(desde_epoch, tz=_dt.timezone.utc)
     filas = conn.execute(
         "SELECT timestamp, magnitude FROM TBL_HISTORICO_SISMICO "
-        "WHERE magnitude >= 4.5 AND timestamp >= ? ORDER BY timestamp",
+        "WHERE magnitude >= 4.5 AND timestamp >= ? "
+        f"AND {filtro_validos(conn, tabla='TBL_HISTORICO_SISMICO')} ORDER BY timestamp",
         (desde_epoch,),
     ).fetchall()
     eventos = []

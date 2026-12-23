@@ -57,7 +57,6 @@ Retirados (medido, no especulado):
 Muertos (medidos y documentados, no tocados):
 - Frecuencia Schumann: retirada, NULL en toda la cadena
 - ONNX: negados por la compuerta
-- Loki: posterior ~1e-112, decorativo
 
 ## Auto-reparación (3 capas, 2026-10-11)
 
@@ -82,3 +81,51 @@ El valor del proyecto ya no está en una predicción que no existe. Está en:
    dibujada como figura determinista
 
 Autor: Elán Zainos Corona (Fractal Core Research)
+
+## Estado 2026-11-13
+
+- **Financiero:** el fetch (VIX, FGI, BTC) corre cada ciclo y
+  `_persist_delta` lo escribe en `tbl_psique_financiera` desde el bloque
+  2026-11-14 04:00 UTC (F-DELTA-1 + H-DBA1, reloj de 30 días hacia ~14 dic).
+  El **muro** financiero está retirado desde el 2026-11-12 (el muro es de
+  4 frentes, breach ≥3); la fila "Financiero: Vivo cada ciclo" de la tabla
+  refiere al fetch/contexto delta, no a un quinto frente.
+- **Rama viva:** `local/drift-2026-11-12`, HEAD `1a48fe3`.
+
+## Estado 2026-12-02 — integridad de instrumentos
+
+- **Schumann:** WPC Tomsk y `resonanceone_index` viajan en escalas separadas,
+  con `fuente_timestamp` y atraso. Los eventos solo usan lecturas de sus 24 h
+  previas. 487 filas sin lecturas reales y el corte anómalo 2025-11-08 están
+  marcados en cuarentena, sin borrado ni cambio de sus valores.
+- **GOES:** clases M/X únicamente con la banda 0.1–0.8 nm; la banda
+  0.05–0.4 nm queda fuera de votos, rasgos, reportes y alertas.
+- **Atención pública:** `trends_mean` solo usa Google Trends (0–100), nunca
+  pageviews crudos de Wikipedia.
+- **Volcánico:** OWM no se convierte en kilotones NASA ni en erupciones. La
+  ausencia de SO₂ permanece `NULL` en ambos backfills.
+- **Delta/ONNX:** el fósil de 16 entradas está archivado; el vector actual es
+  de 18 y el modelo sigue deshabilitado/negado. Su ausencia no es un fallo.
+- **Defaults:** Bz todo-NaN es `NO_SIGNAL`; Luna/LOD/SO₂ sin medir son `NULL`,
+  no luna llena, rotación nominal ni baseline cero.
+- **E2E en copia:** `scripts/e2e_sandbox.py` validó dos corridas consecutivas
+  (`verified`) en espacio, tierra, atmósfera, finanzas, consenso, Juez,
+  snapshots Concilio y NASA, sin Telegram ni escrituras en producción.
+- **Archivo Schumann:** 2026-10-28 quedó recuperado como **2.08 WPC** desde el
+  espectrograma público 00:00 UTC. `apply_schumann_archive.py` rellena solo
+  huecos y conserva URL, timestamps y hashes independientes del JSON/PNG.
+- **NASA:** 2.986 observaciones fuente = 2.982 claves + 4 duplicados; un
+  duplicado exacto y tres conflictos SO₂ quedan íntegros en
+  `tbl_desgasificacion_conflictos`. OWM sigue sin convertirse en kilotones.
+
+## Scripts auxiliares del pipeline (auditados)
+
+- `scripts/backfill_schumann_missing.py`: acumula huecos; con `--procesar` solo
+  permite el corte UTC actual. Nunca escribe una lectura viva en una fecha pasada.
+- `scripts/backfill_schumann_diario.py`: igual restricción temporal; conserva
+  escala y procedencia de ResonanceOne.
+- `scripts/dry_run_importer.py`: validación local JSON/CSV de historia, sin red
+  ni escritura en BD. Requiere hash, URL y timestamp de la fuente.
+- `scripts/cuarentena_schumann.py`: dry-run por defecto; `--apply --db ...`
+  migra forward-only y marca cuarentena sin borrar filas. Verificado en copia
+  antes de aplicarse a producción.

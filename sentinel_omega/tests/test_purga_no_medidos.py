@@ -12,6 +12,10 @@ El 8,26 es `7.83 + 21.46 × 0.02`: la fundamental de libro más una actividad
 CONGELADA. El daño no es el valor, es que el ciclo en vivo entrega ausencia
 (0,0) y el entrenamiento entregaba 8,26: el modelo aprendía con un número y se
 le preguntaba con otro.
+
+La segunda fuente se retiró el 2026-12-04 (A.8, M3-M29/M31, GO del Capitán):
+`tbl_juez_rasgos_reconstruidos` se eliminó tras respaldo verificado y el
+entrenamiento ya no la lee. La purga sigue defendiendo `detalles_json`.
 """
 import numpy as np
 

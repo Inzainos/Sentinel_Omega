@@ -9,7 +9,7 @@ VETO power: no alert without cross-family validation.
 Hierarchy:
   - Padre validates SNT Families against 30-year history
   - Omega provides spatial/cosmic corroboration
-  - Loki provides Bayesian probability collapse (Final Act)
+  - Loki lifts confidence only on Carrington resonance (26–29 days)
 
 Corroboration (was \"Schumann correlation\", renamed 2026-10-10):
   The schumann_cymatics FAMILY (beta1 OR beta2) must be active for ALERT.
@@ -65,14 +65,50 @@ class GeodynamicPadre(PadreAgent):
         self.miss_penalty = 10.0
         self.false_alarm_penalty = 1.0
         self.pesos_bots: Dict[str, float] = {}
+        self.bots_sin_evidencia: set = set()
         self.asertividad_omega: float = 0.0
         self.asertividad_corum: float = 0.0
         self.omega_es_referencia: bool = False
         self.loki_probability: float = 0.0
         self.loki_threshold: float = 0.8
+        # MUERTA POR DISEÑO (J-3, medido 2026-11-12, EVALUACION_J3_2026-11-12.md):
+        # `loki_confirms` exige loki_probability >= 0.8, pero el máximo histórico
+        # del score crudo en fase viva es 0.7519 (ONNX; la regla llega a 0.70) y
+        # el Padre ve el score PONDERADO (máx efectivo 0.6174 con el peso en
+        # memoria 0.8212 del proceso actual). Con 0.70 tampoco confirmaría hoy.
+        # Además la rama-1 exige >= 2 alerts y en viva nunca coinciden dos
+        # (solo alfa2 alerta, 168 ciclos; beta1 una vez): 0/424 ciclos.
+        # El umbral NO decide si hay ALERT (las dos sub-ramas emiten ALERT; solo
+        # cambia el cap 0.98 vs 0.9), así que bajarlo no mueve ni la ganancia
+        # Molchan (0 ALERTs: indefinida bajo ambos umbrales) ni las falsas
+        # alarmas. No tocar este número sin revivir antes el segundo alertador
+        # y la escala efectiva del score; ver auditoria/J-agentes-y-restantes.md §J-3.
+        # Evidencia cimática del ciclo (2026-10-25): qué vísperas históricas
+        # empareja la figura viva. EVIDENCIA, no compuerta — la calibración
+        # (medir_cimatica_evidencia: 147 vísperas LOO vs 44 calmas) midió que
+        # la calma empareja IGUAL (ganancia ≤1.2×, invertida en sim alta):
+        # cablearla como umbral sería numerología con cara de filtro. Viaja
+        # en metadata para que el registro del ciclo y los reportes la
+        # lleven, con la etiqueta de CONTEXTO.
+        self.cimatica_evidencia: Optional[Dict[str, Any]] = None
+
+    def registrar_cimatica_evidencia(self, ev: Dict[str, Any]) -> None:
+        """El launcher la calcula cada ciclo (tiene el features viva) y se
+        la entrega; el siguiente evaluate_consensus la porta en metadata."""
+        self.cimatica_evidencia = ev or None
 
     def set_pesos(self, pesos: Dict[str, float]) -> None:
         self.pesos_bots = dict(pesos or {})
+
+    def set_bots_sin_evidencia(self, bots) -> None:
+        """Bots sin evidencia medida: el Padre no les degrada la ALERTA.
+
+        P1-B (M3-M30, GO del Capitán 2026-12-04). El launcher la alimenta
+        cada ciclo con `bots_sin_evidencia()` de core.juez.pesos. Por
+        defecto (vacío) la conducta es la de siempre: todo bot bajo el
+        umbral degrada. Los nombres se guardan en minúscula.
+        """
+        self.bots_sin_evidencia = {str(b).lower() for b in (bots or [])}
 
     def set_asertividades(self, omega: float, corum: float) -> None:
         self.asertividad_omega = float(omega or 0)
@@ -93,7 +129,12 @@ class GeodynamicPadre(PadreAgent):
                 continue
             signal_type = sig.signal_type
             if peso < self.PESO_DEMOTION_THRESHOLD and signal_type == SignalType.ALERT:
-                signal_type = SignalType.WATCH
+                # P1-B (M3-M30, GO del Capitán 2026-12-04): un bot SIN
+                # evidencia medida conserva su voz de alerta; solo se
+                # degrada al bot CON evidencia mala. Sin el flag (vacío)
+                # la conducta es la de siempre.
+                if name.lower() not in getattr(self, "bots_sin_evidencia", set()):
+                    signal_type = SignalType.WATCH
             weighted[name] = AgentSignal(
                 agent_name=sig.agent_name,
                 signal_type=signal_type,
@@ -243,6 +284,13 @@ class GeodynamicPadre(PadreAgent):
             # o no daba lo mismo, y su confirmación es imposible: posterior
             # ~1e-112). Solo sube la confianza cuando confirma.
             avg_conf = sum(s.confidence for s in alert_signals) / len(alert_signals)
+            # NOTA J-3 (2026-11-12): esta sub-rama (cap 0.98, "three acts") nunca ha
+            # disparado en producción (0 ALERTs del Padre en 424 ciclos-episodio
+            # vivos, 2026-10-05 -> 2026-11-12): loki_confirms es False siempre con
+            # el umbral 0.8 Y con 0.70 (máx efectivo 0.6174), y las condiciones de
+            # la rama-1 (>=2 alerts) tampoco se han dado nunca. Se conserva el código
+            # como documentación del diseño; si se quiere revivir, hace falta un
+            # segundo alertador antes que tocar el umbral.
             if loki_confirms:
                 final, reached, conf = SignalType.ALERT, True, min(
                     avg_conf + corroboracion * 0.15
@@ -289,4 +337,13 @@ class GeodynamicPadre(PadreAgent):
             all_sigs.append(omega_sig)
         if loki_sig:
             all_sigs.append(loki_sig)
-        return ConsensusResult(consensus_reached=reached, final_signal=final, confidence=conf, agent_signals=all_sigs, veto_active=veto_active, veto_reason=veto_reason, metadata={"families_active": active_families, "corroboracion_familiar": corroboracion, "cross_family": family_status, "note": note, "loki": loki_validation, **dual})
+        return ConsensusResult(consensus_reached=reached, final_signal=final, confidence=conf, agent_signals=all_sigs, veto_active=veto_active, veto_reason=veto_reason, metadata={
+            "families_active": active_families,
+            "corroboracion_familiar": corroboracion,
+            "cross_family": family_status,
+            "note": note,
+            "loki": loki_validation,
+            # Evidencia cimática — CONTEXTO etiquetado, nunca compuerta (la
+            # calibración va dentro del dict, en `calibracion`).
+            "cimatica_evidencia": self.cimatica_evidencia,
+            **dual})

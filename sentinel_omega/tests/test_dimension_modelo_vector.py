@@ -33,9 +33,12 @@ def test_el_descarte_se_dice_en_el_log(monkeypatch, caplog):
     """Si se descarta sin decirlo, el bot se queda en su rama de reglas para
     siempre y nadie sabe que hay un modelo inservible en `models/`."""
     import sentinel_omega.core.features_onnx as fo
+    from sentinel_omega.config.onnx_config import onnx_config
 
-    if try_load_onnx("alfa1")[0] is None:
-        pytest.skip("alfa1: sin modelo en disco")
+    # Habilitación local del instrumento: el archivo existe, pero producción
+    # mantiene alfa1 deshabilitado por compuerta.
+    monkeypatch.setattr(onnx_config.alfa1, "enabled", True)
+    assert try_load_onnx("alfa1")[0] is not None
     monkeypatch.setitem(fo.BOT_DIMS, "alfa1", BOT_DIMS["alfa1"] + 3)
     with caplog.at_level("ERROR"):
         assert inferencia_de("alfa1") is None

@@ -161,6 +161,17 @@ class TestBeta1MeasuredSchumann:
         assert signal.data["correlacion_TL"] is not None
         assert -1.0 <= signal.data["correlacion_TL"] <= 1.0
 
+    def test_figura_sin_luna_ni_lod_conserva_nulls(self):
+        agent = Beta1Agent()
+        agent.ingest({"kp_series": np.ones(56)})
+        figura = agent._generate_cymatic_figure()
+        assert figura["lunar_phase"] is None
+        assert figura["earth_rotation"] is None
+        tl = agent._compute_tl_features()
+        assert tl["fase_luna"] is None
+        assert tl["rotacion_tierra"] is None
+        assert tl["estado_TL"] is None
+
     def test_no_signal_without_kp(self):
         agent = Beta1Agent()
         agent.ingest({"schumann_frequency": 8.0, "schumann_activity": 100.0})
@@ -174,7 +185,11 @@ class TestBeta1MeasuredSchumann:
         agent = Beta1Agent()
         agent.ingest({"kp_series": np.ones(10)})
         assert not agent.health_check()
+        # Ítem 18 (2026-11-12): la ventana FFT es 56 muestras (7 días);
+        # 48 muestras (la ventana vieja de 6 días) ya NO bastan.
         agent.ingest({"kp_series": np.ones(48)})
+        assert not agent.health_check()
+        agent.ingest({"kp_series": np.ones(56)})
         assert agent.health_check()
 
 
@@ -337,22 +352,23 @@ class TestNodosTopologia:
         nodes = repo.get_nodos()
         assert nodes[0]["saturacion"] <= 1.0
 
-    def test_seed_has_125_nodes(self):
-        assert len(SEED_NODOS) == 125
+    def test_seed_has_129_nodes(self):
+        # 125 originales + 4 de A2 (2026-12-14)
+        assert len(SEED_NODOS) == 129
 
     def test_seed_node_types_distribution(self):
         real = [n for n in SEED_NODOS if n["tipo"] == "real"]
         ghost = [n for n in SEED_NODOS if n["tipo"] == "ghost"]
         geobat = [n for n in SEED_NODOS if n["tipo"] == "geobattery"]
-        assert len(real) == 50
-        assert len(ghost) == 50
-        assert len(geobat) == 25
+        assert len(real) == 51
+        assert len(ghost) == 52
+        assert len(geobat) == 26
 
     def test_seed_topology_inserts_all(self, repo):
         count = seed_topology(repo)
-        assert count == 125
+        assert count == 129
         nodes = repo.get_nodos()
-        assert len(nodes) == 125
+        assert len(nodes) == 129
 
     def test_node_saturation_ranking_filters_by_region(self, repo):
         repo.bulk_upsert_nodos([

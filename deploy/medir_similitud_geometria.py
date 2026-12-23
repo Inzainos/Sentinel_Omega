@@ -48,7 +48,7 @@ UMBRAL = 0.80
 def cargar_firmas(conn: sqlite3.Connection) -> dict:
     """Firmas exigibles con vector YA construido, por (bot, nodo)."""
     filas = conn.execute(
-        "SELECT bot_name, id_nodo, features_json FROM TBL_FIRMAS "
+        "SELECT bot_name, id_nodo, features_json FROM view_firmas "
         "WHERE estado='consolidada' AND COALESCE(exigible,1)=1"
     ).fetchall()
     por_nodo: dict = defaultdict(list)

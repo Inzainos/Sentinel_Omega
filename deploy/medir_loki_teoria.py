@@ -47,7 +47,7 @@ def cargar(conn: sqlite3.Connection):
     filas = conn.execute(
         "SELECT timestamp_blk, kp_max, kp_promedio, bz_promedio, bz_min, "
         "viento_solar_max, viento_solar_avg, proton_flux_10mev, densidad_protones "
-        "FROM tbl_clima_espacial_raw "
+        "FROM view_clima_espacial "
         "WHERE timestamp_blk < '2026-01-01' ORDER BY timestamp_blk"
     ).fetchall()
     cols = list(zip(*filas))

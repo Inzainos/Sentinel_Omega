@@ -17,6 +17,7 @@ import sqlite3
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
+from sentinel_omega.infrastructure.database.schema import ESPERA_CANDADO_S
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +66,11 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    # H06-3 hermano (2026-12-14): mismas columnas extra que archiva el volcado.
+    _hist = {r[1] for r in conn.execute("PRAGMA table_info(tbl_delta_cross_historico)")}
+    for col in ("trends_stress", "spy_close"):
+        if col not in _hist:
+            conn.execute(f"ALTER TABLE tbl_delta_cross_historico ADD COLUMN {col} REAL")
     conn.commit()
 
 
@@ -168,8 +174,19 @@ def _day_of(ts_blk: str) -> str:
     return str(ts_blk)[:10]
 
 
-def _composite_from_row(vix, fgi, spread, btc_vol) -> Tuple[float, str, float, float]:
-    """Honest composite from whatever columns are present. completeness = fraction measured."""
+def _composite_from_row(vix, fgi, spread, btc_vol) -> Tuple[Optional[float], str, float, float]:
+    """Honest composite from whatever columns are present. completeness = fraction measured.
+
+    D5 (H-FETCH, 2026-12-10): sin componentes no hay composite medido;
+    falta de dato = NULL (regla 7 del repo), no 0.0 (que parecía
+    "correlación cero"). El 0.0 numérico se conserva SOLO para derivar
+    régimen/confianza: el diseño literal (`score = ... if parts else None`)
+    rompería `score >= 0.6` cuando parts está vacío pero completeness > 0
+    (p. ej. spread >= 0 y vol < 5, sin vix/fgi — n_have 2, completeness
+    0.5, parts []); el composite que se PERSISTE es NULL. Lectores
+    verificados: `WHERE composite_score > 0` (:296) no cambia con NULL;
+    mantenimiento copia tal cual (:1677); el dashboard no lee historico.
+    """
     parts = []
     if fgi is not None:
         if fgi < 20:
@@ -208,12 +225,14 @@ def _composite_from_row(vix, fgi, spread, btc_vol) -> Tuple[float, str, float, f
     else:
         regime = "EQUILIBRIUM"
         conf = min(0.85, 0.2 + 0.2 * n_have + 0.4 * score)
-    return score, regime, conf, completeness
+    # D5: el composite persistido es NULL cuando no hubo componentes; el
+    # régimen y la confianza se derivan como antes (con el 0.0 numérico).
+    return (score if parts else None), regime, conf, completeness
 
 
 def backfill(db_path: str) -> Dict[str, Any]:
     """Join public series onto psique BTC days and write historico. DEV-safe."""
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=ESPERA_CANDADO_S)
     ensure_schema(conn)
     stats: Dict[str, Any] = {"psique_updated": 0, "historico_written": 0, "sources": {}}
 
@@ -225,6 +244,13 @@ def backfill(db_path: str) -> Dict[str, Any]:
     log_fetch(conn, "yahoo/^VIX", bool(vix) and err is None, len(vix), err or "")
     stats["sources"]["vix"] = {"n": len(vix), "error": err}
 
+    # Normalizado (2026-12-22): FRED T10Y2Y (10A−2A) y Yahoo ^TNX−^IRX
+    # (10A−3M) son medidas DISTINTAS: cada una va a su tabla. Antes las dos
+    # caían en la misma columna yield_spread según cuál respondiera.
+    from sentinel_omega.infrastructure.database import finanzas
+    finanzas.asegurar(conn)
+    dias_btc = {r[0] for r in conn.execute("SELECT fecha FROM fact_fin_btc_diario")}
+    tnx = irx = None
     spread, err = fetch_t10y2y_fred()
     if err or not spread:
         tnx, e1 = fetch_yahoo_history("^TNX", "2014-01-01")
@@ -245,8 +271,22 @@ def backfill(db_path: str) -> Dict[str, Any]:
         log_fetch(conn, "fred/T10Y2Y", True, len(spread), "")
     stats["sources"]["yield_spread"] = {"n": len(spread), "error": err}
 
+    # Cada API a su tabla diaria, solo en los días del histórico de BTC (los
+    # mismos días que antes recibían el UPDATE; no se estira la serie).
+    for dia in sorted(dias_btc):
+        if dia in vix:
+            finanzas.guardar_diario(conn, "fact_fin_vix_diario", dia, cierre=vix[dia])
+        if dia in fgi:
+            finanzas.guardar_diario(conn, "fact_fin_fear_greed_diario", dia, valor=fgi[dia])
+        if tnx and irx and dia in tnx and dia in irx:
+            finanzas.guardar_diario(conn, "fact_fin_tasas_diario", dia,
+                                    tnx_10y=tnx[dia], irx_3m=irx[dia])
+        elif dia in spread and not (tnx and irx):
+            finanzas.guardar_diario(conn, "fact_fin_t10y2y_diario", dia, valor=spread[dia])
+    conn.commit()
+
     rows = conn.execute(
-        "SELECT timestamp_blk, btc_precio_usd, volatilidad_24h FROM tbl_psique_financiera"
+        "SELECT timestamp_blk, btc_precio_usd, volatilidad_24h FROM view_psique_financiera"
     ).fetchall()
 
     hist_n = 0
@@ -256,17 +296,6 @@ def backfill(db_path: str) -> Dict[str, Any]:
         vix_v = vix.get(day)
         fgi_v = fgi.get(day)
         spr_v = spread.get(day)
-        flags = {
-            "vix": vix_v is not None,
-            "fear_greed": fgi_v is not None,
-            "yield_spread": spr_v is not None,
-            "btc": precio is not None,
-        }
-        conn.execute(
-            "UPDATE tbl_psique_financiera SET vix=?, fear_greed=?, yield_spread=?, fetch_flags=? "
-            "WHERE timestamp_blk=?",
-            (vix_v, fgi_v, spr_v, json.dumps(flags), ts_blk),
-        )
         upd_n += 1
         score, regime, conf, complete = _composite_from_row(vix_v, fgi_v, spr_v, vol)
         # sentiment_coupling uses FGI when present; others stay NULL (no invention)
@@ -295,9 +324,11 @@ def backfill(db_path: str) -> Dict[str, Any]:
     n_nonzero = conn.execute(
         "SELECT COUNT(*) FROM tbl_delta_cross_historico WHERE composite_score > 0"
     ).fetchone()[0]
-    n_vix = conn.execute("SELECT COUNT(*) FROM tbl_psique_financiera WHERE vix IS NOT NULL").fetchone()[0]
-    n_fgi = conn.execute("SELECT COUNT(*) FROM tbl_psique_financiera WHERE fear_greed IS NOT NULL").fetchone()[0]
-    n_spr = conn.execute("SELECT COUNT(*) FROM tbl_psique_financiera WHERE yield_spread IS NOT NULL").fetchone()[0]
+    n_vix = conn.execute("SELECT COUNT(*) FROM view_psique_financiera WHERE vix IS NOT NULL").fetchone()[0]
+    n_fgi = conn.execute("SELECT COUNT(*) FROM view_psique_financiera WHERE fear_greed IS NOT NULL").fetchone()[0]
+    n_spr = conn.execute(
+        "SELECT COUNT(*) FROM view_psique_financiera "
+        "WHERE yield_spread IS NOT NULL OR spread_10y2y IS NOT NULL").fetchone()[0]
     stats["historico_total"] = n_hist
     stats["historico_nonzero_score"] = n_nonzero
     stats["psique_vix"] = n_vix

@@ -85,9 +85,10 @@ def test_la_matriz_de_125_tiene_126_entradas():
     por_tipo = {}
     for n in MATRIZ_UVG_125:
         por_tipo[n["tipo"]] = por_tipo.get(n["tipo"], 0) + 1
-    assert len(MATRIZ_UVG_125) == 126, len(MATRIZ_UVG_125)
-    assert por_tipo == {"observacion": 1, "real": 50,
-                        "ghost": 50, "geobattery": 25}, por_tipo
+    # A2 (2026-12-14): +Baikal (real), +CCZ (geobattery), +2 polos (ghost).
+    assert len(MATRIZ_UVG_125) == 130, len(MATRIZ_UVG_125)
+    assert por_tipo == {"observacion": 1, "real": 51,
+                        "ghost": 52, "geobattery": 26}, por_tipo
 
 
 def test_la_distancia_coincide_con_un_haversine_independiente():

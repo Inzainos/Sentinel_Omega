@@ -79,9 +79,27 @@ class Juez:
                 "CREATE INDEX IF NOT EXISTS idx_juez_bot_id "
                 "ON TBL_JUEZ_AUDITORIA(bot_name, id)"
             )
+            # Los dos resúmenes que se recalculan al arrancar y tras cada
+            # verificación leían la tabla entera (1.6 GB cada vez, 2026-12-15).
+            # El parcial deja fuera el entrenamiento, que es casi todo.
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_juez_bot_res_sev "
+                "ON TBL_JUEZ_AUDITORIA(bot_name, resultado, severidad)"
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_juez_discrimina "
+                "ON TBL_JUEZ_AUDITORIA(fase, resultado, bot_name, verdad) "
+                "WHERE fase != 'reconocimiento'"
+            )
+            # Los pendientes se buscan en cada evento; por `fase` sola se leían
+            # todas las filas de la fase (80 % del SQL de la Fase 1).
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_juez_pendientes "
+                "ON TBL_JUEZ_AUDITORIA(fase) WHERE resultado = 'PENDIENTE'"
+            )
             self._conn.commit()
         except sqlite3.Error as e:
-            logger.debug("no se pudo crear idx_juez_bot_id: %s", e)
+            logger.warning("JUEZ: índices no creados, irá lento: %s", e)
         Juez._INDICES_LISTOS = True
 
     def reincidencia(self, bot_name: str) -> int:
@@ -108,15 +126,28 @@ class Juez:
         # segundos** de un entrenamiento de 40 eventos, el 62 % del tiempo.
         # Lo introduje yo el día anterior al añadir la racha; el índice que le
         # faltaba va en `asegurar_indices()`.
+        # `INDEXED BY` a propósito: sin estadísticas, SQLite prefería
+        # (bot_name, resultado, severidad) y ordenaba TODAS las filas del bot en
+        # cada evento; la Fase 1 llegó a 4 min por 1,000 sismos (2026-12-15).
         self.asegurar_indices()
-        filas = self._conn.execute(
-            "SELECT resultado FROM TBL_JUEZ_AUDITORIA "
+        consulta = (
+            "SELECT resultado FROM TBL_JUEZ_AUDITORIA {} "
             "WHERE bot_name = ? AND resultado IN ('FALLO', 'ACIERTO') "
             "AND verdad != '' AND verdad NOT LIKE 'sin eventos%' "
             "ORDER BY id DESC "
-            "LIMIT ?",
-            (bot_name, REINCIDENCIA_MAXIMA + 1),
-        ).fetchall()
+            "LIMIT ?"
+        )
+        valores = (bot_name, REINCIDENCIA_MAXIMA + 1)
+        try:
+            filas = self._conn.execute(
+                consulta.format("INDEXED BY idx_juez_bot_id"), valores).fetchall()
+        except sqlite3.OperationalError as e:
+            if "no such index" not in str(e):
+                raise
+            # Mismo resultado, solo más lento: una base sin el índice no debe
+            # dejar al Juez sin evaluar.
+            logger.warning("JUEZ: falta idx_juez_bot_id; la racha irá lenta")
+            filas = self._conn.execute(consulta.format(""), valores).fetchall()
         racha = 0
         for (res,) in filas:
             if res != "FALLO":
@@ -154,7 +185,7 @@ class Juez:
         predicción (y, si hay `zonas`, a <= radio_deg de alguna zona
         monitoreada). Cada dict: {"epoch": s, "lat": .., "lon": ..,
         "magnitude": ..}. Sin esto, un solo booleano global resuelve todas
-        las filas con la misma verdad — el criterio "hubo M4.5+ en la Tierra
+        las filas con la misma verdad — el criterio "hubo M5.5+ en la Tierra
         en 4 días" es cierto casi siempre y convierte la asertividad en el
         modelo nulo de Molchan (alertar-siempre gana). Con `eventos`, la
         vara es honesta: ventana propia + geografía monitoreada.
@@ -182,6 +213,7 @@ class Juez:
 
         resueltos = []
         for pid, ts, bot, pred, conf, ventana_h, det_json in pendientes:
+            parte = 1.0
             if now - ts < ventana_h * 3600:
                 continue  # window still open
 
@@ -208,13 +240,17 @@ class Juez:
                     eventos, ts, ventana_h, zonas_fila, radio_deg
                 )
                 evento_ocurrido = bool(matches)
+                mayor = max(matches, key=lambda m: m.get("magnitude") or 0.0) if matches else None
+                parte = self._parte(bot, ts, ventana_h, fase, mayor, radio_deg)
                 ambito = (
                     "nodos de la predicción" if es_zona_propia
                     else ("zonas monitoreadas" if zonas_fila else "global")
                 )
                 if matches:
                     mag_max = max(m.get("magnitude", 0.0) or 0.0 for m in matches)
-                    gravedad = 1.0 + max(0.0, mag_max - 4.5)
+                    # D2 (2026-11-12): la gravedad se mide desde el piso
+                    # exigible 5.5 — perder un M5.6 pesa 1.1, no 2.1.
+                    gravedad = 1.0 + max(0.0, mag_max - 5.5)
                     verdad = (
                         f"{len(matches)} eventos en ventana de {ventana_h}h "
                         f"(máx M{mag_max:.1f}, {ambito})"
@@ -262,6 +298,8 @@ class Juez:
                 # acierta si la reincidencia vale 1: con la racha o la firma
                 # conocida de por medio salía topada en 3.0 casi siempre.
                 "gravedad": float(max(1.0, gravedad)),
+                # Qué fracción del premio o castigo le toca a ESTA fila.
+                "parte": parte,
                 # La verdad VIAJA también. Sin ella, la disciplina no puede
                 # distinguir un acierto que costó algo (alarmó y ocurrió) de
                 # uno que salió gratis (calló y hubo calma), y acababa
@@ -278,6 +316,44 @@ class Juez:
         if resueltos:
             self._conn.commit()
         return resueltos
+
+    def _parte(self, bot: str, ts: float, ventana_h: int, fase: Optional[str],
+               evento: Optional[Dict[str, Any]], radio_deg: float) -> float:
+        """1/N, con N = predicciones del bot que comparten este mismo hecho.
+
+        Con ventanas de 72 h y una fila cada ~2 h, un solo sismo cae en unas 36
+        filas: sin repartir, se castigaría 36 veces. Así un sismo cuesta a lo más
+        UN castigo, proporcional a cuánto tiempo calló el bot, y tres días
+        seguidos de falsa alarma cuestan UNA falsa alarma. Al resolver una fila
+        ya existen todas las que cubrían su sismo, así que no hace falta estado.
+        """
+        if ventana_h <= 0:
+            return 1.0
+        ancho = ventana_h * 3600
+        sql = ("FROM TBL_JUEZ_AUDITORIA WHERE bot_name = ? AND ventana_h = ? "
+               "AND (? IS NULL OR fase = ?) AND timestamp ")
+        base = (bot, ventana_h, fase, fase)
+        if evento is None:
+            antes = self._conn.execute(
+                "SELECT COUNT(*) " + sql + "> ? AND timestamp <= ?",
+                base + (ts - ancho, ts)).fetchone()[0]
+            despues = self._conn.execute(
+                "SELECT COUNT(*) " + sql + ">= ? AND timestamp < ?",
+                base + (ts, ts + ancho)).fetchone()[0]
+            return 1.0 / max(1, antes, despues)
+        t = evento["epoch"]
+        n = 0
+        for (det,) in self._conn.execute(
+                "SELECT detalles_json " + sql + ">= ? AND timestamp <= ?",
+                base + (t - ancho, t)):
+            try:
+                nodos = json.loads(det or "{}").get("nodos") or []
+            except (json.JSONDecodeError, TypeError):
+                nodos = []
+            zonas = [(x["lat"], x["lon"]) for x in nodos
+                     if x.get("lat") is not None and x.get("lon") is not None]
+            n += bool(self._eventos_en_ventana([evento], t, 0, zonas or None, radio_deg))
+        return 1.0 / max(1, n)
 
     @staticmethod
     def _eventos_en_ventana(

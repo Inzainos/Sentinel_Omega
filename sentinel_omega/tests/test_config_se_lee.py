@@ -89,6 +89,8 @@ def test_el_peso_por_merito_llega_hasta_cargar_pesos():
     sembrar("g", [("sin eventos en ventana", "FALSO_POSITIVO")] * 60
             + [("M5.0", "FALLO")] * 25
             + [("sin eventos en ventana", "ACIERTO")] * 30)
+    from sentinel_omega.infrastructure.database import por_modelo as _pm
+    _pm.asegurar(conn)   # vistas por modelo (2026-12-22)
     conn.commit()
     assert cargar_pesos(conn)["g"] == 1.0                       # el almacenado
     assert cargar_pesos(conn, por_merito=True)["g"] < 1.0       # el medido

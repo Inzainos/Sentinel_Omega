@@ -17,7 +17,7 @@ from __future__ import annotations
 import sqlite3
 import sys
 
-DB = "/home/deamon/workspaces/sentinel_omega/data/SENTINEL_OMEGA_PRO.db"
+DB = "/home/deamon/Sentinel_Omega/sentinel_omega/data/SENTINEL_OMEGA_PRO.db"
 
 
 def seccion(t: str) -> None:
@@ -48,13 +48,13 @@ def main() -> int:
             SUM(estado='consolidada' AND COALESCE(exigible,0)=1) exig,
             ROUND(AVG(CASE WHEN COALESCE(exigible,0)=1
                            THEN discrimina_lift END), 2) lift
-          FROM TBL_FIRMAS GROUP BY bot_name ORDER BY tot DESC"""):
+          FROM view_firmas GROUP BY bot_name ORDER BY tot DESC"""):
         pct = (100.0 * r["exig"] / r["cons"]) if r["cons"] else None
         pct_s = f"{pct:12.1f}%" if pct is not None else "           —"
         print(f"  {r['bot_name']:8} {r['tot']:7} {r['cons']:10} {r['exig']:10} "
               f"{pct_s} {str(r['lift'] or '—'):>11}")
     t = q("SELECT COUNT(*) n, SUM(estado='consolidada') c, "
-          "SUM(estado='consolidada' AND COALESCE(exigible,0)=1) e FROM TBL_FIRMAS")
+          "SUM(estado='consolidada' AND COALESCE(exigible,0)=1) e FROM view_firmas")
     if t:
         print(f"  {'TOTAL':8} {t[0]['n']:7} {t[0]['c']:10} {t[0]['e']:10}")
 
@@ -62,14 +62,14 @@ def main() -> int:
     print(f"  {'bot':8} {'n':>5} {'causal':>8} {'falsa_al':>9} {'GANANCIA':>9} "
           f"{'consol. sin exigir':>19}")
     for r in q("SELECT bot, n, recon_causal, falsa_alarma, ganancia, "
-               "consolidadas_sin_exigir FROM tbl_sesgo_aprendizaje ORDER BY bot"):
+               "consolidadas_sin_exigir FROM view_sesgo_aprendizaje ORDER BY bot"):
         f = lambda v, d=3: (f"{v:.{d}f}" if isinstance(v, (int, float)) else "—")  # noqa: E731
         print(f"  {r['bot']:8} {r['n'] or 0:5} {f(r['recon_causal']):>8} "
               f"{f(r['falsa_alarma']):>9} {f(r['ganancia']):>9} "
               f"{str(r['consolidadas_sin_exigir'] if r['consolidadas_sin_exigir'] is not None else '—'):>19}")
 
     seccion("3. LAG --- cobertura y el nulo, sobre las exigibles")
-    sys.path.insert(0, "/home/deamon/workspaces")
+    sys.path.insert(0, "/home/deamon/Sentinel_Omega")
     try:
         from sentinel_omega.core.firmas.signature_engine import resumen_nulo_lag
         nl = resumen_nulo_lag(c)
@@ -109,7 +109,7 @@ def main() -> int:
         import json
         from pathlib import Path
         meta = json.loads(
-            (Path("/home/deamon/workspaces/sentinel_omega/models")
+            (Path("/home/deamon/Sentinel_Omega/sentinel_omega/models")
              / "models_meta.json").read_text())
         comp = meta.get("compuerta") or {}
         print(f"  metadato de {str(meta.get('retrained_at'))[:19]}")
@@ -130,9 +130,9 @@ def main() -> int:
         ("Juez fase viva (append-only, NO se borra)",
          "SELECT COUNT(*) FROM TBL_JUEZ_AUDITORIA WHERE fase='viva'"),
         ("catálogo sísmico (backcast)",
-         "SELECT COUNT(*) FROM tbl_historico_sismico_raw"),
+         "SELECT COUNT(*) FROM mat_sismicidad_hora_nodo"),
         ("clima espacial (backcast)",
-         "SELECT COUNT(*) FROM tbl_clima_espacial_raw"),
+         "SELECT COUNT(*) FROM view_clima_espacial"),
     ):
         r = q(sql)
         print(f"  {et:45} {r[0][0] if r else '—':>9}")

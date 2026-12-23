@@ -2,9 +2,15 @@
 Shadow Node Theory — Satellization Engine
 R(t) = a · t^b  (dominant / shadow ratio over time)
 
-Classification (v2.5.0):
-  b > 2.0  → Extreme satellization (no friction)
-  b > 1.0  → Fast satellization (Roche radius)
+Classification (v2.5.0, corregida 2026-11-26 — H02/C-M2):
+  b > 1.0  → SIN CLASIFICAR (UNCLASSIFIED): la RC1 (2026-10-02) muestra que
+             una curva realmente exponencial ajustada como ley de potencia
+             cae en b ≥ 1 en el 99,9 % de las réplicas (100 % en el conjunto
+             ACO) frente a 0,0 % donde el b real < 0,5 — por encima de b = 1
+             ningún régimen se afirma: se reporta el exponente y se deja sin
+             clasificar. Las bandas ROCHE_RADIUS y EXTREME quedan retiradas:
+             siguen en el enum (compatibilidad) pero _classify_regime ya no
+             las emite.
   b > 0.3  → Active satellization
   b > 0.05 → Gradual satellization
   b > -0.1 → Equilibrium / steady state
@@ -30,9 +36,14 @@ class DominanceRegime(Enum):
     EQUILIBRIUM = "equilibrium"
     SATELLIZATION_GRADUAL = "satellization_gradual"
     SATELLIZATION_ACTIVE = "satellization_active"
+    # Retiradas (H02, 2026-11-26): nunca emitidas por _classify_regime; se
+    # conservan para que el mapa de colores del dashboard (app.py:121-122)
+    # y cualquier código que las referencie sigan funcionando.
     ROCHE_RADIUS = "roche_radius"
     EXTREME = "extreme"
     LEAPFROG = "leapfrog"
+    # Por encima de b = 1 ningún régimen se afirma (RC1 2026-10-02).
+    UNCLASSIFIED = "unclassified"
 
 
 @dataclass
@@ -157,11 +168,12 @@ class SatellizationEngine:
         )
 
     def _classify_regime(self, b: float) -> DominanceRegime:
-        """Classification thresholds from SNT v2.5.0."""
-        if b > 2.0:
-            return DominanceRegime.EXTREME
-        elif b > 1.0:
-            return DominanceRegime.ROCHE_RADIUS
+        """Classification thresholds from SNT v2.5.0, corregidos H02
+        (2026-11-26): por encima de b = 1 ningún régimen se afirma
+        (RC1 2026-10-02) — se devuelve UNCLASSIFIED. Las bandas
+        ROCHE_RADIUS/EXTREME están retiradas y nunca se emiten."""
+        if b > 1.0:
+            return DominanceRegime.UNCLASSIFIED
         elif b > 0.3:
             return DominanceRegime.SATELLIZATION_ACTIVE
         elif b > 0.05:
@@ -171,12 +183,21 @@ class SatellizationEngine:
         else:
             return DominanceRegime.CONVERGENCE
 
-    def detect_leapfrog(self, b_history: np.ndarray, window: int = 10) -> bool:
-        if len(b_history) < window * 2:
+    def detect_leapfrog(self, b_history: np.ndarray) -> bool:
+        """Leapfrog del repo (H03/C-M3): cruce en la serie de b — la media de
+        la primera mitad > 0.1 Y la media de la segunda mitad < −0.1.
+        Necesita ≥ 4 valores de b. Antes: ventana fija 10 (≥ 20 valores) y
+        umbral tardío −0.05, que no es el del repo. Sin parámetro `window`:
+        no hay llamadores de producción y el criterio del repo es por
+        mitades, no por ventana."""
+        b_history = np.asarray(b_history, dtype=float)
+        n = len(b_history)
+        if n < 4:
             return False
-        early = float(np.mean(b_history[:window]))
-        late = float(np.mean(b_history[-window:]))
-        return early > 0.1 and late < -0.05
+        half = n // 2
+        early = float(np.mean(b_history[:half]))
+        late = float(np.mean(b_history[half:]))
+        return early > 0.1 and late < -0.1
 
     def compare_triggers(
         self, abrupt_bs: np.ndarray, gradual_bs: np.ndarray

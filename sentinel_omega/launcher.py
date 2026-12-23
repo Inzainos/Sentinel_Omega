@@ -17,6 +17,7 @@ import argparse
 import logging
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -76,6 +77,37 @@ logging.basicConfig(
     format="%(asctime)s [LAUNCHER] %(levelname)s %(message)s",
     handlers=_handlers,
 )
+
+
+# ─── Redacción global de credenciales en log (corrección 2026-12-19) ──
+# Criterio Ciberseguridad F5-9: 2,301 ocurrencias de URLs
+# api.telegram.org/bot<token> en el journal. sin_token/sin_credenciales
+# solo cubría los logger.error que lo llamaban a mano; cualquier otra
+# excepción con URL (requests/httpx) filtraba el token vigente. Este
+# filtro redacta TODO registro que pasa por los handlers del proceso,
+# por patrón, sin comparar contra el env. El token vive solo en env.
+class _FiltroRedaccion(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            from sentinel_omega.infrastructure.api._redact import (
+                sin_credenciales,
+            )
+            if isinstance(record.msg, str):
+                record.msg = sin_credenciales(record.msg)
+            if record.args:
+                record.args = tuple(
+                    sin_credenciales(a) if isinstance(a, (str, Exception))
+                    else a
+                    for a in (record.args if isinstance(record.args, tuple)
+                              else (record.args,))
+                )
+        except Exception:
+            pass  # redactar nunca debe tumbar el logging
+        return True
+
+
+for _h in _handlers:
+    _h.addFilter(_FiltroRedaccion())
 logger = logging.getLogger(__name__)
 if _aviso_log:
     logger.warning(_aviso_log)
@@ -93,6 +125,28 @@ def _signal_handler(signum, frame):
     sig_name = signal.Signals(signum).name
     logger.info(f"Received {sig_name} — initiating graceful shutdown...")
     _shutdown_requested = True
+
+
+def esperar_worker(worker, timeout_s: float, gracia_s: float, apagado,
+                   paso_s: float = 1.0) -> str:
+    """Espera al worker del ciclo atendiendo el apagado.
+
+    Devuelve "ok" (terminó), "timeout" (sigue vivo al vencer `timeout_s`) o
+    "apagado" (se pidió apagar y no terminó dentro de `gracia_s`).
+    """
+    limite = time.monotonic() + timeout_s
+    gracia_hasta = None
+    while worker.is_alive():
+        ahora = time.monotonic()
+        if ahora >= limite:
+            return "timeout"
+        if apagado():
+            if gracia_hasta is None:
+                gracia_hasta = ahora + gracia_s
+            elif ahora >= gracia_hasta:
+                return "apagado"
+        worker.join(timeout=min(paso_s, max(0.0, limite - ahora)))
+    return "ok"
 
 
 def _write_pid():
@@ -138,6 +192,125 @@ def _launch_dashboard() -> subprocess.Popen:
     )
     logger.info(f"Dashboard PID: {proc.pid}")
     return proc
+
+
+def _start_health_server():
+    """Start a simple HTTP server for health checks (used by watchdog).
+
+    A2 (tuning P0-C, 2026-11-10): /health HONESTO. Antes devolvía 200 con
+    `"status": "healthy"` siempre (se sobrescribía el contenido del
+    heartbeat) y nadie lo leía. Ahora:
+
+    * 200 solo si hay heartbeat fresco (edad <= HEALTH_STALE_S, 600 s),
+      la fase no es `cycle_failed`/`cycle_timeout` y un ciclo en marcha no
+      lleva más de CYCLE_TIMEOUT_S (420 s) en `cycle_start`.
+    * 503 en caso contrario, con `status: "unhealthy"` y `reason`.
+    * `ThreadingHTTPServer` (antes `HTTPServer` de un solo hilo) y timeout
+      de cliente de 10 s; si el puerto no se puede bindear se avisa y se
+      sigue sin /health en vez de tumbar el arranque (A7).
+
+    Contrato para el watchdog/medic (pendiente de cablear, fuera de este
+    archivo): `GET http://127.0.0.1:8789/health` -> 200 sano / 503 no sano;
+    el JSON lleva `phase`, `cycle`, `heartbeat_age_s`,
+    `consecutive_failures` y `reason`.
+    """
+    from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+    import json
+    import threading
+
+    class HealthHandler(BaseHTTPRequestHandler):
+        def setup(self):
+            super().setup()
+            try:
+                self.request.settimeout(10)
+            except OSError:
+                pass
+
+        def do_GET(self):
+            if self.path != "/health":
+                try:
+                    self.send_response(404)
+                    self.end_headers()
+                except OSError:
+                    pass
+                return
+            # Read the heartbeat file for current status
+            hb_path = Path(__file__).parent / "data" / "sentinel_omega_heartbeat.json"
+            try:
+                if hb_path.exists():
+                    hb_data = json.loads(hb_path.read_text())
+                else:
+                    hb_data = {"status": "unknown", "message": "No heartbeat file"}
+            except Exception:
+                hb_data = {"status": "error", "message": "Could not read heartbeat"}
+
+            now = time.time()
+            hb_ts = hb_data.get("ts")
+            phase = hb_data.get("phase")
+            age = (now - hb_ts) if isinstance(hb_ts, (int, float)) else None
+            reasons = []
+            if age is None:
+                reasons.append("sin heartbeat")
+            elif age > HEALTH_STALE_S:
+                reasons.append(f"heartbeat con {age:.0f}s (> {HEALTH_STALE_S}s)")
+            if phase in ("cycle_failed", "cycle_timeout"):
+                reasons.append(f"fase {phase}")
+            elif phase == "cycle_start" and age is not None and age > CYCLE_TIMEOUT_S:
+                reasons.append(f"ciclo en marcha {age:.0f}s (> {CYCLE_TIMEOUT_S}s)")
+            healthy = not reasons
+
+            payload = dict(hb_data)
+            payload["pid"] = os.getpid()
+            payload["uptime_s"] = time.time() - _START_TIME
+            payload["heartbeat_age_s"] = age
+            payload["status"] = "healthy" if healthy else "unhealthy"
+            if reasons:
+                payload["reason"] = "; ".join(reasons)
+            body = json.dumps(payload).encode()
+            try:
+                self.send_response(200 if healthy else 503)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except OSError:
+                pass
+
+        def log_message(self, format, *args):
+            # Suppress default log messages
+            pass
+
+    # Start server in background thread
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", 8789), HealthHandler)
+    except OSError as e:
+        logger.warning(
+            "Health server no pudo arrancar (:8789): %s — se sigue sin /health", e
+        )
+        return None
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    logger.info("Health check server started on http://127.0.0.1:8789/health")
+    return server
+
+
+# Global start time for uptime calculation
+_START_TIME = time.time()
+
+# A1/A2 (tuning P0-C, 2026-11-10; auditoría §4.A, hallazgos A1/A2/A4/A5/A6).
+# Timeout real del ciclo, frescura del /health y política de fallos. Los
+# valores se pueden ajustar por entorno sin tocar código; los defaults son
+# los medidos en la auditoría (timeout 420 s, heartbeat 600 s, alerta a los
+# 3 fallos consecutivos, salida no-cero a los 5 para reinicio limpio por
+# systemd — `Restart=always` en `sentinel-omega.service`).
+CYCLE_TIMEOUT_S = int(os.environ.get("SENTINEL_CYCLE_TIMEOUT_S", "420"))
+SHUTDOWN_GRACE_S = int(os.environ.get("SENTINEL_SHUTDOWN_GRACE_S", "5"))
+HEALTH_STALE_S = int(os.environ.get("SENTINEL_HEALTH_STALE_S", "600"))
+MAX_CONSECUTIVE_FAILURES = 5
+ALERT_AFTER_FAILURES = 3
+FAILURE_BACKOFF_BASE_S = int(os.environ.get("SENTINEL_FAILURE_BACKOFF_BASE_S", "30"))
+FAILURE_BACKOFF_CAP_S = int(os.environ.get("SENTINEL_FAILURE_BACKOFF_CAP_S", "300"))
 
 
 def _estado_telegram(config) -> str:
@@ -274,6 +447,24 @@ def run(args):
         os.environ.pop("TELEGRAM_CHAT_ID", None)
         config = load_config()
 
+    # Memoria a medias (2026-12-15): si el último entrenamiento no terminó, ni
+    # el ciclo ni los lotes que leen o castigan firmas corren sobre ella. Solo
+    # pasa quien la rehace (--entrenar) o no la toca (--backcast, --reporte).
+    # Va antes del pid y de la base: negarse no debe dejar rastro.
+    from sentinel_omega.core.marca_entrenamiento import (
+        SALIDA_MEMORIA_INCOMPLETA, entrenamiento_incompleto,
+    )
+    if not args.entrenar and (not tarea_batch or args.disciplina or args.barrido):
+        marca = entrenamiento_incompleto(
+            Path(__file__).parent / config.databases.geodynamic_db)
+        if marca:
+            logger.error(
+                "MEMORIA INCOMPLETA: el entrenamiento iniciado %s no terminó. "
+                "No arranco con firmas a medias. Corre `launcher.py --entrenar` "
+                "o, si restauraste un respaldo, borra %s",
+                marca.get("inicio", "(marca ilegible)"), marca["ruta"])
+            sys.exit(SALIDA_MEMORIA_INCOMPLETA)
+
     _print_banner(config)
     if not tarea_batch:
         _write_pid()
@@ -359,7 +550,7 @@ def run(args):
     _UMBRAL_WAL_MB = float(getattr(getattr(config, "wal", None), "umbral_mb", 800.0))
 
     try:
-        from sentinel_omega.core.juez.pesos import cargar_pesos
+        from sentinel_omega.core.juez.pesos import bots_sin_evidencia, cargar_pesos
         por_merito = bool(getattr(getattr(config, "juez", None), "peso_por_merito", False))
         minimo = int(getattr(getattr(config, "juez", None), "minimo_ventanas", 50))
         pesos = cargar_pesos(repo._conn, por_merito=por_merito, minimo_ventanas=minimo)
@@ -367,6 +558,9 @@ def run(args):
         competentes = int(pesos.pop("_competencias_aplicadas", 0))
         if pesos and orch._runner is not None:
             orch._runner.padre.set_pesos(pesos)
+            orch._runner.padre.set_bots_sin_evidencia(
+                bots_sin_evidencia(repo._conn, minimo_ventanas=minimo)
+            )
             if not por_merito:
                 origen = "paseo multiplicativo"
             elif aplicados:
@@ -379,6 +573,32 @@ def run(args):
                 origen = ("merito PEDIDO pero SIN EVIDENCIA todavia: se usan "
                           "los pesos almacenados")
             logger.info("Pesos disciplinarios cargados (%s): %s", origen, pesos)
+        # H-C3: cablear set_asertividades desde el arranque (tarball ago
+        # 2026, launcher :266-285). Sin esto asertividad_omega/corum quedan
+        # en 0,0, omega_es_referencia siempre False y la rama "Omega
+        # referencia eleva revision" de evaluate_consensus es muerta.
+        # ao = asertividad del Juez para omega; ac = media del resto
+        # (sin omega/padre). Non-blocking: si el Juez falla, el ciclo
+        # arranca igual con las asertividades en 0,0 (comportamiento viejo).
+        try:
+            from sentinel_omega.core.juez.juez import Juez
+            resumen = Juez(repo._conn).resumen_por_bot()
+            ao = float((resumen.get("omega") or {}).get("asertividad") or 0)
+            bots_c = [b for b in resumen if b not in ("omega", "padre", "padre_geo")]
+            if bots_c:
+                ac = sum(
+                    float((resumen[b] or {}).get("asertividad") or 0) for b in bots_c
+                ) / len(bots_c)
+            else:
+                ac = float((resumen.get("padre") or {}).get("asertividad") or 0)
+            if orch._runner is not None:
+                orch._runner.padre.set_asertividades(ao, ac)
+                logger.info(
+                    f"Asertividad Omega={ao:.3f} córum={ac:.3f} "
+                    f"referencia={orch._runner.padre.omega_es_referencia}"
+                )
+        except Exception as e:
+            logger.warning(f"Asertividades Omega/córum: {e}")
     except Exception as e:
         logger.warning(f"Could not load bot weights: {e}")
 
@@ -386,16 +606,171 @@ def run(args):
     logger.info(f"Cycle interval: {cycle_interval}s")
     logger.info("Sentinel Omega ONLINE.")
 
+    # Start health check server for watchdog monitoring
+    health_server = _start_health_server()
+
+    # A5 (P0-C): fallos de ciclo CONSECUTIVOS en la vida de este proceso.
+    # Se resetea con cada ciclo exitoso; a los 3 se alerta (log CRITICAL +
+    # campo en el heartbeat para que lo vea el watchdog/medic) y a los 5 se
+    # sale no-cero para reinicio limpio por systemd.
+    consecutive_failures = 0
+
     try:
         while not _shutdown_requested:
-            cycle_start = time.time()
+            # A6 (P0-C): reloj monotónico para medir el ciclo y el sueño —
+            # inmune a saltos de NTP/reloj de pared (el `time.time()` de
+            # antes alargaba o acortaba el intervalo si el reloj se ajustaba).
+            cycle_start = time.monotonic()
 
+            # ── Corte diario de Schumann (2026-10-26) ─────────────────
+            # UNA descarga del espectrograma de Tomsk por día, al empezar
+            # el ciclo, para que el pipeline lea el valor de HOY en este
+            # mismo ciclo. Mientras Tomsk falle se reintenta cada ciclo;
+            # el día sin corte se VE, no se inventa. Reemplaza las 288
+            # descargas/día del fetch por ciclo (212 fallos medidos en un
+            # solo log) — el valor era el mismo: Tomsk reescribe igual
+            # cada hora.
+            try:
+                from sentinel_omega.core import schumann_vivo
+                _conn_sd = getattr(repo, "_conn", None)
+                if _conn_sd is not None:
+                    _sd = schumann_vivo.corte_diario(_conn_sd)
+                    if _sd.get("estado") == "en_vivo":
+                        logger.info(
+                            "SCHUMANN corte diario %s: actividad %.2f%% "
+                            "(la medición del día — el fetch por ciclo "
+                            "se retiró)",
+                            _sd.get("fecha"), _sd.get("actividad") or 0.0,
+                        )
+                    elif _sd.get("estado") == "sin_senal":
+                        logger.warning(
+                            "SCHUMANN corte diario sin señal (Tomsk caído o "
+                            "imagen sin dato) — día marcado como fallido, "
+                            "no se reintentará hoy"
+                        )
+            except Exception as e:
+                logger.warning(
+                    "Corte diario de Schumann falló (non-blocking): %s", e,
+                )
+
+            cycle_ok = False
+            cycle_failed_exc = None
+            results = {}
             try:
                 logger.info(f"--- Starting cycle #{orch.get_status().cycle_count + 1} ---")
-                results = orch.run_cycle()
+
+                # Heartbeat at cycle START (for watchdog to detect stuck launcher)
+                try:
+                    import json
+                    hb_path = Path(db_path).parent / "sentinel_omega_heartbeat.json"
+                    hb_path.write_text(json.dumps({
+                        "ts": time.time(),
+                        "cycle": orch.get_status().cycle_count + 1,
+                        "pid": os.getpid(),
+                        "phase": "cycle_start"
+                    }))
+                except Exception as e:
+                    logger.debug("Heartbeat write failed (non-blocking): %s", e)
+
+                # A1 (P0-C): timeout REAL — el ciclo corre en un worker y el
+                # hilo principal hace join(CYCLE_TIMEOUT_S). El mecanismo
+                # anterior (threading.Event que solo detectaba a posteriori)
+                # NO interrumpía nada: un run_cycle() colgado dejaba el
+                # launcher atascado indefinidamente (133 "Cycle failed"
+                # medidos: 80×300 s + 53×420 s, verificación parte 2).
+                # 420 s porque las consultas multi-zona de Alfa-2 (20 s/zona
+                # × 3-5 zonas) pueden tardar 60-100 s solas. Al expirar se
+                # registra `cycle_timeout` en el heartbeat y se sale no-cero
+                # para que systemd reinicie limpio (Restart=always). El
+                # worker es daemon: el proceso muere aunque el ciclo siga
+                # colgado y sus fds/locks se liberan con él.
+                import threading
+                _cycle_result = {}
+                _cycle_error = []
+
+                def _run_cycle_worker():
+                    # Turno 2 (transacción por ciclo): los LOCF y la
+                    # persistencia operativa del worker commitean UNA vez
+                    # al salir de este bloque (no uno por insert).
+                    try:
+                        with SentinelRepository.defer_commit():
+                            _cycle_result["results"] = orch.run_cycle()
+                    except BaseException as exc:  # noqa: BLE001 — el worker no debe morir en silencio
+                        _cycle_error.append(exc)
+
+                _worker = threading.Thread(
+                    target=_run_cycle_worker, daemon=True, name="cycle-worker"
+                )
+                _worker.start()
+                # El join va en rebanadas de 1 s para atender SIGTERM: con un
+                # join(420) de una pieza la bandera de apagado no se miraba
+                # hasta acabar el ciclo y systemd terminaba matando con
+                # SIGKILL (medido el 2026-12-14 08:19, colgado en la búsqueda
+                # de Copernicus). Con apagado pedido se da una gracia corta y
+                # se sale: la transacción del worker (defer_commit) no se
+                # commitea, así que el ciclo a medias se descarta entero.
+                _espera = esperar_worker(
+                    _worker, CYCLE_TIMEOUT_S, SHUTDOWN_GRACE_S,
+                    lambda: _shutdown_requested,
+                )
+                if _espera == "apagado":
+                    try:
+                        import json
+                        hb_path = Path(db_path).parent / "sentinel_omega_heartbeat.json"
+                        hb_path.write_text(json.dumps({
+                            "ts": time.time(),
+                            "cycle": orch.get_status().cycle_count,
+                            "pid": os.getpid(),
+                            "phase": "shutdown_mid_cycle",
+                        }))
+                    except Exception as e:  # noqa: BLE001
+                        logger.debug("Heartbeat write failed (non-blocking): %s", e)
+                    logger.warning(
+                        "Apagado pedido a mitad de ciclo: el worker no terminó en "
+                        "%ss de gracia — se sale sin commitear el ciclo",
+                        SHUTDOWN_GRACE_S,
+                    )
+                    for _h in logger.handlers:
+                        try:
+                            _h.flush()
+                        except Exception:
+                            pass
+                    sys.exit(0)
+                if _worker.is_alive():
+                    try:
+                        import json
+                        hb_path = Path(db_path).parent / "sentinel_omega_heartbeat.json"
+                        hb_path.write_text(json.dumps({
+                            "ts": time.time(),
+                            "cycle": orch.get_status().cycle_count,
+                            "pid": os.getpid(),
+                            "phase": "cycle_timeout",
+                            "timeout_s": CYCLE_TIMEOUT_S,
+                        }))
+                    except Exception:
+                        pass
+                    logger.error(
+                        "CYCLE TIMEOUT: run_cycle() superó %ss — salida "
+                        "no-cero para reinicio limpio por systemd",
+                        CYCLE_TIMEOUT_S,
+                    )
+                    for _h in logger.handlers:
+                        try:
+                            _h.flush()
+                        except Exception:
+                            pass
+                    sys.exit(1)
+                if _cycle_error:
+                    raise _cycle_error[0]
+                results = _cycle_result.get("results", {})
+
                 status = orch.get_status()
 
-                _log_cycle_summary(status, results, repo, config, runner=orch._runner)
+                # Turno 2 (transacción por ciclo): _log_cycle_summary
+                # commitea UNA vez al salir de este bloque (hilo
+                # principal; el worker ya commiteó la suya).
+                with repo.defer_commit():
+                    _log_cycle_summary(status, results, repo, config, runner=orch._runner)
 
                 # Plantillas cascada del Concilio (2026-10-20): P2H cada 3 h,
                 # P6H cada 6, P12H cada 12, P24H a medianoche — la marca en
@@ -403,6 +778,7 @@ def run(args):
                 # snapshot de la MiniApp (fresco cada ciclo, ≤5 min).
                 try:
                     from sentinel_omega.infrastructure.messaging.plantillas_concilio import (
+                        avisos_del_ciclo,
                         correr_debidas,
                         refrescar_miniapp,
                     )
@@ -411,7 +787,11 @@ def run(args):
                     # en cada ciclo desde las 10:12 nació de eso).
                     _conn_pl = getattr(repo, "_conn", None)
                     if _conn_pl is not None:
-                        refrescar_miniapp(_conn_pl)
+                        _snap_app = refrescar_miniapp(_conn_pl)
+                        try:
+                            avisos_del_ciclo(_conn_pl, str(db_path), _snap_app)
+                        except Exception as _exc:
+                            logger.error("Avisos del ciclo: %s", _exc)
                         hechas = correr_debidas(_conn_pl, str(db_path))
                         if hechas:
                             logger.info(
@@ -420,8 +800,27 @@ def run(args):
                 except Exception as _exc:
                     logger.warning("Plantillas Concilio (no bloqueante): %s", _exc)
 
+                cycle_ok = True
+            except SystemExit:
+                raise
             except Exception as e:
                 logger.error(f"Cycle failed: {e}", exc_info=True)
+                cycle_failed_exc = e
+
+            # A5 (P0-C): contador de fallos. Se actualiza AQUÍ (antes del
+            # heartbeat de fin de ciclo) para que el heartbeat lleve el
+            # conteo final del ciclo que acaba de terminar.
+            if cycle_ok:
+                consecutive_failures = 0
+            else:
+                consecutive_failures += 1
+                if consecutive_failures == ALERT_AFTER_FAILURES:
+                    logger.critical(
+                        "ALERTA: %s fallos de ciclo consecutivos — el "
+                        "watchdog/medic debe verlo en /health (fase "
+                        "cycle_failed, consecutive_failures=%s)",
+                        consecutive_failures, consecutive_failures,
+                    )
 
             # El disparador del WAL. Mirar el tamaño de un archivo cuesta
             # microsegundos, así que puede correr en cada ciclo; el volcado solo
@@ -434,12 +833,69 @@ def run(args):
             except Exception as e:  # noqa: BLE001 — nunca tumbar el ciclo por esto
                 logger.warning("Revisión del WAL falló (non-blocking): %s", e)
 
+            # Heartbeat para watchdog: marca el fin de ciclo HONESTO (A2).
+            # Antes era incondicional y escribía `cycle_end` incluso con el
+            # ciclo fallido, así que /health decía "healthy" sobre un ciclo
+            # roto. Ahora: `cycle_end` solo si el ciclo terminó bien;
+            # `cycle_failed` con el error y el conteo de fallos si no.
+            try:
+                import json
+                hb_path = Path(db_path).parent / "sentinel_omega_heartbeat.json"
+                if cycle_ok:
+                    hb_path.write_text(json.dumps({
+                        "ts": time.time(),
+                        "cycle": orch.get_status().cycle_count,
+                        "pid": os.getpid(),
+                        "phase": "cycle_end"
+                    }))
+                else:
+                    hb_data_failed = {
+                        "ts": time.time(),
+                        "cycle": orch.get_status().cycle_count,
+                        "pid": os.getpid(),
+                        "phase": "cycle_failed",
+                        "error": str(cycle_failed_exc)[:500] if cycle_failed_exc else "unknown",
+                        "consecutive_failures": consecutive_failures,
+                    }
+                    if consecutive_failures >= ALERT_AFTER_FAILURES:
+                        hb_data_failed["alert"] = (
+                            f"{consecutive_failures} fallos de ciclo consecutivos"
+                        )
+                    hb_path.write_text(json.dumps(hb_data_failed))
+            except Exception as e:
+                logger.debug("Heartbeat write failed (non-blocking): %s", e)
+
+            # A5 (P0-C): salida no-cero tras N=5 fallos consecutivos para
+            # reinicio limpio por systemd. Va DESPUÉS del heartbeat para
+            # que el `cycle_failed` con el conteo final quede registrado.
+            if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+                logger.error(
+                    "Demasiados fallos de ciclo consecutivos (%s) — salida "
+                    "no-cero para reinicio limpio por systemd",
+                    consecutive_failures,
+                )
+                for _h in logger.handlers:
+                    try:
+                        _h.flush()
+                    except Exception:
+                        pass
+                sys.exit(2)
+
             if args.once:
                 logger.info("--once flag: exiting after single cycle.")
                 break
 
-            elapsed = time.time() - cycle_start
-            sleep_time = max(0, cycle_interval - elapsed)
+            elapsed = time.monotonic() - cycle_start
+            if cycle_ok:
+                sleep_time = max(0, cycle_interval - elapsed)
+            else:
+                # Backoff tras fallo (A5): 30 s × nº de fallos, tope 300 s.
+                # No se usa el intervalo normal: tras un fallo el sistema
+                # respira antes de reintentar en vez de pegarse al ciclo.
+                sleep_time = min(
+                    FAILURE_BACKOFF_BASE_S * consecutive_failures,
+                    FAILURE_BACKOFF_CAP_S,
+                )
             if sleep_time > 0 and not _shutdown_requested:
                 logger.info(f"Next cycle in {sleep_time:.0f}s...")
                 _interruptible_sleep(sleep_time)
@@ -453,18 +909,36 @@ def run(args):
             logger.info(f"Terminating dashboard (PID {dashboard_proc.pid})...")
             dashboard_proc.terminate()
             dashboard_proc.wait(timeout=10)
+        if 'health_server' in locals() and health_server is not None:
+            logger.info("Shutting down health check server...")
+            health_server.shutdown()
         _clear_pid()
         logger.info("Sentinel Omega OFFLINE.")
 
 
 def _interruptible_sleep(seconds: float):
-    end = time.time() + seconds
-    while time.time() < end and not _shutdown_requested:
-        time.sleep(min(1.0, end - time.time()))
+    # A6 (P0-C): reloj monotónico — el sueño no se alarga ni se acorta si
+    # el reloj de pared se ajusta (NTP) durante el ciclo.
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and not _shutdown_requested:
+        time.sleep(min(1.0, end - time.monotonic()))
 
 
 def _log_cycle_summary(status, results, repo, config, runner=None):
-    risk = status.last_precursor_risk
+    # A4 (P0-C): persistir SOLO si el ciclo actual produjo `risk`.
+    # `run_cycle()` captura sus propias excepciones y devuelve `{}` cuando
+    # el runner falla, así que `last_precursor_risk` quedaba con el valor
+    # del ciclo anterior y aquí se re-persistía un fantasma rancio
+    # (TBL_PRECURSORES_COSMICOS con el fantasma del ciclo anterior). El
+    # sello `last_risk_cycle` lo pone el orchestrator al asignar el risk.
+    # Si el status no trae el sello (mocks/tests viejos), se asume fresco
+    # para no cambiar su conducta.
+    _risk_cycle = getattr(status, "last_risk_cycle", None)
+    _cycle_now = getattr(status, "cycle_count", None)
+    if _risk_cycle is not None and _cycle_now is not None and _risk_cycle != _cycle_now:
+        risk = None
+    else:
+        risk = status.last_precursor_risk
     if risk:
         logger.info(
             f"Fantasma: {risk.fantasma:.2f} ({risk.risk_level}) | "
@@ -481,28 +955,26 @@ def _log_cycle_summary(status, results, repo, config, runner=None):
                 from sentinel_omega.infrastructure.api.geophysical import compute_lunar_phase
                 _lunar = compute_lunar_phase()
                 import numpy as _np
-                _lp = _b1.get("lunar_phase", 0.5)
+                _lp = _b1.get("lunar_phase")
                 if isinstance(_lp, _np.ndarray):
-                    _lp = float(_lp[-1]) if _lp.size > 0 else 0.5
-                _fase = _lunar.get("phase_fraction", _lp or 0.5)
+                    _lp = float(_lp[-1]) if _lp.size > 0 else None
+                elif isinstance(_lp, (list, tuple)):
+                    _lp = float(_lp[-1]) if _lp else None
+                _fase = _lunar.get("phase_fraction")
+                if _fase is None:
+                    _fase = _lp
+                if _fase is not None and not _np.isfinite(float(_fase)):
+                    _fase = None
             except Exception:
                 import numpy as _np
-                _lp = _b1.get("lunar_phase", 0.0)
+                _lp = _b1.get("lunar_phase")
                 if isinstance(_lp, _np.ndarray):
-                    _lp = float(_lp[-1]) if _lp.size > 0 else 0.0
-                _fase = _lp or _b1.get("fase_lunar", 0.0) or 0.5
-            try:
-                _prot = _a1.get("proton_flux") or _a1.get("proton_speed") or _b1.get("proton_speed") or 0.0
-                # Handle numpy arrays and other iterables
-                import numpy as _np
-                if isinstance(_prot, _np.ndarray):
-                    _prot = float(_prot[-1]) if _prot.size > 0 else 0.0
-                elif isinstance(_prot, (list, tuple)):
-                    _prot = float(_prot[-1]) if _prot else 0.0
-                else:
-                    _prot = float(_prot) if _prot else 0.0
-            except Exception:
-                _prot = 0.0
+                    _lp = float(_lp[-1]) if _lp.size > 0 else None
+                elif isinstance(_lp, (list, tuple)):
+                    _lp = float(_lp[-1]) if _lp else None
+                _fase = _lp if _lp is not None else _b1.get("fase_lunar")
+                if _fase is not None and not _np.isfinite(float(_fase)):
+                    _fase = None
             # Defensive scalar conversion for numpy arrays
             import numpy as _np
             def _scalar(v, default=0.0):
@@ -525,7 +997,8 @@ def _log_cycle_summary(status, results, repo, config, runner=None):
             repo.insert_precursor_cosmico(
                 bz=_scalar(risk.components.get("bz_nT"), None),  # sin dato = NULL, no 0
                 viento=_scalar(risk.components.get("wind_kms"), None),  # sin dato = NULL, no 0
-                protones=_prot,
+                # Solo el flujo: antes caía a la VELOCIDAD y luego a 0.0.
+                protones=_scalar(_a1.get("proton_flux"), None),  # sin dato = NULL, no 0
                 # Sin serie de Kp / sin presión en el gradiente → NULL (regla
                 # 7/8). Antes persistían 0 y 1013 como si estuvieran medidos.
                 kp=_scalar(risk.components.get("kp"), None),
@@ -559,7 +1032,9 @@ def _log_cycle_summary(status, results, repo, config, runner=None):
                     precursor_types=status.active_precursors,
                     muro_walls_active=walls_active,
                     muro_breach=muro_breach,
-                    alerts_dispatched=status.alerts_dispatched,
+                    # Las de ESTE ciclo, no el acumulado del proceso
+                    # (auditoría 2026-12-22, ver SystemStatus.alerts_cycle).
+                    alerts_dispatched=status.alerts_cycle,
                 )
             except Exception as e:
                 logger.warning(f"Failed to persist cycle record: {e}")
@@ -597,14 +1072,11 @@ def _log_cycle_summary(status, results, repo, config, runner=None):
                 except Exception as e:
                     logger.warning(f"Failed to persist detection: {e}")
 
-            _auditar_ciclo(geo, repo, runner)
+            _auditar_ciclo(geo, repo, runner, config)
 
     # ── Persistir alfa2 (cobertura satelital) ──────────────────────
     if runner is not None:
         try:
-            from sentinel_omega.core.alfa2_zonas import (
-                puntaje_zona as _puntaje_zona,
-            )
             alfa2_data = getattr(runner, "_last_alfa2_data", None)
             if alfa2_data and alfa2_data.get("zone_coverages"):
                 ts_blk = _dt.now(_tz.utc).strftime("%Y-%m-%d %H:00:00")
@@ -624,14 +1096,15 @@ def _log_cycle_summary(status, results, repo, config, runner=None):
                         # cuarta copia: estaba escrita a mano aquí, otra vez en
                         # `_build_live_features` y una tercera en el agregado.
                         # Tres copias de la misma aritmética se separan solas.
-                        coverage_score=round(_puntaje_zona(
-                            total, clear_passes, len(cloud_covers), revisit), 4),
+                        coverage_score=_cobertura_medida(
+                            total, clear_passes, len(cloud_covers), revisit)[0],
                         # None, no 0: la columna acepta NULL y así el
                         # histórico distingue «no se midió» de «no hubo».
                         thermal_anomalies=alfa2_data.get("thermal_anomaly_count"),
                         clear_passes=clear_passes,
                         total_passes=total,
-                        revisit_days=revisit,
+                        revisit_days=_cobertura_medida(
+                            total, clear_passes, len(cloud_covers), revisit)[1],
                     )
         except Exception as exc:
             logger.warning(f"Failed to persist alfa2 coverage (non-blocking): {exc}")
@@ -652,18 +1125,34 @@ def _log_cycle_summary(status, results, repo, config, runner=None):
             delta_cache = getattr(runner.pipeline, "_cache", {}).get("delta") or {}
             if delta_cache.get("cross_coupling") is not None:
                 ts_blk = _dt.now(_tz.utc).strftime("%Y-%m-%d %H:00:00")
+                # 2026-12-22: sin default 0.0. data_pipeline deja fuera del
+                # caché cada acoplamiento no finito (D4 «no zero write»); el
+                # `.get(k, 0.0)` lo volvía a inventar y, con INSERT OR REPLACE
+                # sobre la misma hora, la base guardaba «correlación cero»
+                # donde no había dato. Sin dato = None = NULL (regla 7).
                 repo.insert_delta_cross(
                     timestamp_blk=ts_blk,
-                    cross_coupling=delta_cache.get("cross_coupling", 0.0),
-                    geomagnetic_coupling=delta_cache.get("geo_coupling", 0.0),
-                    schumann_coupling=delta_cache.get("schumann_coupling", 0.0),
-                    composite_score=delta_cache.get("delta_composite_score", 0.0),
+                    cross_coupling=delta_cache.get("cross_coupling"),
+                    geomagnetic_coupling=delta_cache.get("geo_coupling"),
+                    schumann_coupling=delta_cache.get("schumann_coupling"),
+                    # H20-F4 (2026-11-27, rebase sobre el vivo 2026-12-14): el
+                    # sentiment lo escribe el otro escritor (data_pipeline.py,
+                    # INSERT OR REPLACE) como |FGI-50|/50 (o NULL sin FGI); el
+                    # launcher no lo pasaba y quedaba el default 0.0 inventado,
+                    # alternando por hora con el valor real. Misma fórmula aquí.
+                    sentiment_coupling=(
+                        None if delta_cache.get("fear_greed") is None
+                        else abs(float(delta_cache["fear_greed"]) - 50) / 50.0
+                    ),
+                    composite_score=delta_cache.get("delta_composite_score"),
                     regime_label=delta_cache.get("delta_regime_label", ""),
-                    confidence=delta_cache.get("delta_confidence", 0.0),
-                    data_completeness=delta_cache.get("delta_data_completeness", 0.0),
+                    confidence=delta_cache.get("delta_confidence"),
+                    data_completeness=delta_cache.get("delta_data_completeness"),
                     geo_kp_max_3d=delta_cache.get("geo_kp_max_3d"),
                     geo_storm_active=delta_cache.get("geo_storm_active", 0),
                     geo_schumann_deviation=delta_cache.get("geo_schumann_deviation"),
+                    trends_stress=delta_cache.get("trends_stress"),
+                    spy_close=delta_cache.get("spy_close"),
                 )
         except Exception as exc:
             logger.warning(f"Failed to persist delta cross (non-blocking): {exc}")
@@ -731,24 +1220,111 @@ def _registrar_racha_viva(conn, matches) -> None:
         logger.warning("Racha viva de firmas no registrada (%s)", e)
 
 
+def _cobertura_medida(total, clear_passes, n_nubes, revisit):
+    """(coverage_score, revisit_days) a guardar para una zona.
+
+    Sin pasadas no hay medición (2026-12-22): la fórmula daba 0,3 con
+    revisita 0, que lee como «revisita perfecta», y así se fabricaron 1,035
+    filas de nodo044. Sin pasadas, los dos van NULL (regla 2)."""
+    from sentinel_omega.core.alfa2_zonas import puntaje_zona as _puntaje_zona
+    if not total:
+        return None, None
+    return round(_puntaje_zona(total, clear_passes, n_nubes, revisit), 4), revisit
+
+
+_LUNA_HORA = {"ultima": None}
+
+
+def _extender_luna_por_hora(ahora=None) -> None:
+    """Extiende la Luna (`calc_luna_hora`) hasta la hora actual, una vez por
+    hora y sin red (fase, sicigia y distancia). El LOD (`fact_iers_lod_diario`)
+    no se pide aquí: queda NULL en la vista hasta que el mantenimiento diario
+    traiga la medición del IERS."""
+    from datetime import datetime as _dt, timezone as _tz
+    hora = (ahora or _dt.now(_tz.utc)).strftime("%Y-%m-%d %H")
+    if _LUNA_HORA["ultima"] == hora:
+        return
+    try:
+        from sentinel_omega.core.astronomia_extension import extender_astronomia
+        from sentinel_omega.infrastructure.database.ruta_db import ruta_db_canonica
+        stats = extender_astronomia(str(ruta_db_canonica()), ahora=ahora,
+                                    fuente_lod=lambda: {})
+        _LUNA_HORA["ultima"] = hora
+        logger.debug("Luna por hora: %s", stats)
+    except Exception as e:  # noqa: BLE001 — el ciclo sigue con la última fila
+        logger.warning("Luna por hora no extendida (non-blocking): %s", e)
+
+
 def _build_live_features(runner, conn=None) -> dict:
-    """Build the firma feature vector from the live pipeline cache.
+    """Los rasgos del ciclo, con el MISMO extractor del entrenamiento.
+
+    Hasta el 2026-12-16 se calculaban aparte, en `_rasgos_del_feed`, y no
+    medían lo mismo. Medido en 36 rondas vivas contra las ventanas con que se
+    entrenó: Bz y viento salían de ~6 h de feed en vez de 336 h, la magnitud
+    máxima era del mundo en 30 días y no del nodo en 14, los rayos X eran de
+    la última hora, el VIX era instantáneo, beta2 nunca recibía erupciones ni
+    SO2 y `trends_mean` repetía un valor de noviembre. A un modelo hay que
+    preguntarle con la vara con que aprendió.
+
+    La firma es por nodo y el ciclo es global: se mira el nodo con más sismos
+    grandes en la ventana, la pregunta de siempre («¿hay algún nodo
+    enjambrado?»). Lo que el extractor deja ausente queda ausente: no se
+    rellena con el feed. Sin conexión, o si el extractor falla, se usan los
+    rasgos del feed y se avisa.
+
+    `bz_reciente` es el Bz medio del feed corto, para la regla de tormenta de
+    omega: una tormenta dura horas y la media de 14 días la taparía. No entra
+    a ningún vector ni a las firmas.
+    """
+    feed = _rasgos_del_feed(runner, None)
+    rasgos = None
+    if conn is not None:
+        try:
+            rasgos = _rasgos_del_extractor(conn)
+        except Exception as e:  # noqa: BLE001 — el ciclo sigue con el feed
+            logger.warning("El extractor del entrenamiento falló en vivo (%s): "
+                           "este ciclo usa los rasgos del feed", e)
+    if not rasgos:
+        rasgos = _rasgos_del_feed(runner, conn)
+    if "bz_mean" in feed:
+        rasgos["bz_reciente"] = feed["bz_mean"]
+    return rasgos
+
+
+def _rasgos_del_extractor(conn) -> dict:
+    """`extraer_features_ventana` a esta hora, en el nodo más activo."""
+    from datetime import datetime, timezone
+
+    from sentinel_omega.core.firmas.signature_engine import (
+        extraer_features_ventana,
+    )
+    fila = conn.execute(
+        "SELECT id_nodo FROM mat_sismicidad_hora_nodo "
+        "WHERE timestamp_blk >= datetime('now','-336 hours') "
+        "GROUP BY id_nodo ORDER BY SUM(sismo_count) DESC, id_nodo LIMIT 1"
+    ).fetchone()
+    if not fila:
+        logger.warning("Sin sismos en 14 días: no hay nodo que mirar y este "
+                       "ciclo usa los rasgos del feed")
+        return {}
+    ahora = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:00")
+    return dict(extraer_features_ventana(conn, ahora, int(fila[0])) or {})
+
+
+def _rasgos_del_feed(runner, conn=None) -> dict:
+    """RESPALDO de `_build_live_features`: los rasgos desde el caché del ciclo.
 
     Extrae features para los 5 bots entrenados:
       alfa1  — clima espacial (Bz, viento solar)
       beta1  — Kp, Schumann, sismicidad, fase lunar
-      beta2  — desgasificación volcánica (proxy OWM → escala kt aproximada)
+      beta2  — desgasificación NASA; OWM queda en su regla, sin proxy de kt
       delta  — volatilidad financiera BTC
       alfa2  — cobertura satelital ESA Sentinel (acumulación desde ciclos vivos)
 
-    El proxy de beta2 usa el global_node_scan de OpenWeatherMap:
-    - erupciones_win  ≈ # nodos volcánicos/tectónicos con SO2 > umbral
-    - so2_kt_win      ≈ suma de exceso SO2 en nodos (μg/m³) × factor escala
-    El factor de escala es muy conservador (1e-4) porque 1 kilotón de SO2
-    dispersado a nivel global corresponde a ~10 μg/m³ en 1 nodo de referencia.
-    Los valores se mueven en la misma escala relativa que el histórico entrenado
-    (0 en calma, positivo en actividad), lo que es suficiente para que la
-    función de similitud distinga estados activos de estados quietos.
+    OWM mide concentración atmosférica y NASA MSVOLSO2L4 masa emitida:
+    no existe conversión universal de μg/m³ a kilotones. Los rasgos
+    `so2_kt_*` y `erupciones_*` solo proceden del histórico NASA; cuando no
+    hay medición se omiten, nunca se derivan del escaneo OWM.
     """
     import numpy as np
 
@@ -796,7 +1372,7 @@ def _build_live_features(runner, conn=None) -> dict:
     # El Kp se agrega de la MISMA tabla y con las MISMAS ventanas que la firma,
     # o no significa lo mismo. Medido el 2026-09-27 (hallazgo de Agente-C):
     #
-    #   entrenamiento (signature_engine:148/280)  tbl_clima_espacial_raw, bloques
+    #   entrenamiento (signature_engine:148/280)  view_clima_espacial, bloques
     #                                             de 1 h, ventanas de 336 h y 72 h
     #   inferencia    (esto, antes)               `kp_series` de NOAA, que es
     #                                             `planetary_k_index_1m.json`
@@ -825,7 +1401,7 @@ def _build_live_features(runner, conn=None) -> dict:
         try:
             fila = conn.execute(
                 "SELECT AVG(kp_promedio), MAX(kp_max) "
-                "FROM tbl_clima_espacial_raw "
+                "FROM view_clima_espacial "
                 "WHERE timestamp_blk >= datetime('now','-336 hours')"
             ).fetchone()
             if fila and fila[0] is not None:
@@ -833,7 +1409,7 @@ def _build_live_features(runner, conn=None) -> dict:
             if fila and fila[1] is not None:
                 features["kp_max"] = float(fila[1])
             fila = conn.execute(
-                "SELECT MAX(kp_max) FROM tbl_clima_espacial_raw "
+                "SELECT MAX(kp_max) FROM view_clima_espacial "
                 "WHERE timestamp_blk >= datetime('now','-72 hours')"
             ).fetchone()
             if fila and fila[0] is not None:
@@ -845,7 +1421,7 @@ def _build_live_features(runner, conn=None) -> dict:
             # es la misma trampa que costó el desajuste del Kp.
             fila = conn.execute(
                 "SELECT AVG(densidad_protones), MAX(densidad_protones) "
-                "FROM tbl_clima_espacial_raw "
+                "FROM view_clima_espacial "
                 "WHERE timestamp_blk >= datetime('now','-336 hours')"
             ).fetchone()
             if fila and fila[0] is not None:
@@ -899,7 +1475,7 @@ def _build_live_features(runner, conn=None) -> dict:
                 fila = conn.execute(
                     "SELECT COALESCE(MAX(n),0) FROM ("
                     "  SELECT SUM(sismo_count) AS n"
-                    "  FROM tbl_historico_sismico_raw"
+                    "  FROM mat_sismicidad_hora_nodo"
                     f" WHERE timestamp_blk >= datetime('now','-{horas} hours')"
                     "  GROUP BY id_nodo)"
                 ).fetchone()
@@ -924,28 +1500,13 @@ def _build_live_features(runner, conn=None) -> dict:
         distancia = min(abs(fase - x) for x in (0.0, 0.5, 1.0))
         features["es_sicigia"] = 1.0 if distancia <= 0.05 else 0.0
 
-    # ── beta2: desgasificación volcánica (proxy OWM) ──────────────
-    _SO2_SCALE = 1e-4
+    # ── beta2: OWM y NASA no son el mismo instrumento ─────────────
+    # La concentración ambiental OWM (μg/m³) alimenta la regla viva de beta2,
+    # calibrada contra su propia distribución. No se convierte en kilotones
+    # NASA MSVOLSO2L4 ni en un conteo de erupciones: ese proxy carecía de
+    # equivalencia física y duplicaba además la ventana actual como `90d`.
+    # Sin medición NASA estas claves quedan ausentes (NULL en el vector).
     beta2 = cache.get("beta2") or {}
-    node_scan = beta2.get("global_node_scan", [])
-    if node_scan:
-        degassing_nodes = [
-            n for n in node_scan
-            if n.get("tipo", "") in ("VOLCAN", "TECTONICO")
-        ]
-        aq_baseline = beta2.get("degassing_baseline") or {}
-        base_so2 = aq_baseline.get("so2", 0.0)
-        erupciones_proxy = 0
-        so2_sum = 0.0
-        for node in degassing_nodes:
-            excess = max(0.0, node.get("so2", 0.0) - base_so2)
-            if excess > 50.0:  # NODE_SO2_EXCESS_ALERT
-                erupciones_proxy += 1
-                so2_sum += excess
-        features["erupciones_win"] = float(erupciones_proxy)
-        features["so2_kt_win"] = round(so2_sum * _SO2_SCALE, 6)
-        features["erupciones_90d"] = float(erupciones_proxy)
-        features["so2_kt_90d"] = round(so2_sum * _SO2_SCALE, 6)
 
     # ── delta: volatilidad financiera BTC ─────────────────────────
     delta = cache.get("delta") or {}
@@ -963,14 +1524,20 @@ def _build_live_features(runner, conn=None) -> dict:
         try:
             fila = conn.execute(
                 "SELECT flux_avg, flux_max FROM tbl_xray_vivo "
-                "ORDER BY timestamp_blk DESC LIMIT 1"
+                "WHERE banda='0.1-0.8nm' ORDER BY timestamp_blk DESC LIMIT 1"
             ).fetchone()
             if fila and fila[0] is not None:
                 features["xray_mean"] = float(fila[0])
                 features["xray_max"] = float(fila[1] or fila[0])
+            # La MISMA ventana que la firma (`signature_engine`: media de los
+            # 14 días previos, solo fuente 'trends'). Antes tomaba la última
+            # fila sin importar su edad: desde el 2026-11-13 eso era un valor
+            # de semanas pasado como dato de hoy (auditoría 2026-12-22).
             fila = conn.execute(
-                "SELECT solar_interest FROM tbl_trends_vivo "
-                "ORDER BY fecha DESC LIMIT 1"
+                "SELECT AVG(solar_interest) FROM fact_atencion_trends "
+                "WHERE fecha < date('now') "
+                "AND fecha >= date('now', '-14 days') "
+                "AND solar_interest IS NOT NULL"
             ).fetchone()
             if fila and fila[0] is not None:
                 features["trends_mean"] = float(fila[0])
@@ -991,7 +1558,7 @@ def _build_live_features(runner, conn=None) -> dict:
         # Solo para el registro: cuántas zonas lleva medidas la rotación. NO se
         # usa como rasgo --- ver el bloque de abajo.
         logger.info("Alfa-2 rotación: %d zonas con lectura, puntaje medio "
-                    "%.4f", glob["zonas"], glob["satellite_coverage_score"])
+                    "%s", glob["zonas"], glob["satellite_coverage_score"])
 
     # Los CUATRO rasgos de alfa2 salen de la MISMA ventana, la MISMA tabla y
     # con la MISMA agregación que la firma (`signature_engine`: media para
@@ -1086,45 +1653,79 @@ def _build_live_features(runner, conn=None) -> dict:
     return features
 
 
-def _auditar_ciclo(geo, repo, runner) -> None:
+def _leer_bandas_lugar(conn, geo) -> list:
+    """Bandas por lugar (2026-12-15): ¿qué nodos se parecen ahora a SU víspera?
+
+    Solo hablan los bots que superaron al azar en años que no habían visto. La
+    lectura queda en `tbl_bandas_lugar_lectura` y como evidencia del Padre; no
+    cambia el veredicto del consenso.
+    """
+    from sentinel_omega.core.firmas.bandas_lugar_memoria import leer_ahora
+    avisos = leer_ahora(conn)
+    if getattr(geo, "metadata", None) is not None:
+        geo.metadata["bandas_lugar"] = avisos
+    if avisos:
+        logger.info("BANDAS POR LUGAR: %d avisos; más fuertes: %s", len(avisos), "; ".join(
+            f"{a['bot']} nodo {a['id_nodo']} ({a['puntaje']:.2f} > {a['umbral']:.2f})"
+            for a in avisos[:3]))
+    return avisos
+
+
+def _auditar_ciclo(geo, repo, runner, config=None) -> None:
     """Firma matching + Juez registration/resolution for this cycle."""
     try:
+        from sentinel_omega.core.errores_sql import falta_esquema
         from sentinel_omega.core.firmas.signature_engine import FirmaMemoria
         from sentinel_omega.core.juez.juez import Juez
 
         conn = repo._conn
         memoria = FirmaMemoria(conn)
         juez = Juez(conn)
-
-        # Serie viva de Schumann: la lectura en tiempo real de esta corrida
-        # (WPC de Tomsk) se acumula con su bloque horario. Con el tiempo esta
-        # serie alimenta el dominio SCHUMANN de los cruces (no hay backcast).
         try:
-            from sentinel_omega.core import schumann_vivo
-            beta1_cache = getattr(runner.pipeline, "_cache", {}).get("beta1") or {}
-            sch = schumann_vivo.registrar(
-                conn,
-                beta1_cache.get("schumann_frequency"),
-                beta1_cache.get("schumann_activity"),
-            )
-            if sch["estado"] == "arrastrado":
-                logger.info(
-                    "Schumann API caída: arrastro el último valor real (%s, "
-                    "%.1f h) -> %s / %s, en_vivo=0",
-                    sch["ultimo_vivo_ts"], sch["atraso_horas"],
-                    sch["schumann_hz"], sch["schumann_activity"],
-                )
-            elif sch["estado"] == "desconocido":
-                logger.warning(
-                    "Schumann DESCONOCIDO: la API falla y no hay ninguna "
-                    "lectura real guardada. No se inventa un valor."
-                )
-        except Exception as e:
-            logger.warning(f"Persistencia Schumann viva falló (non-blocking): {e}")
+            _leer_bandas_lugar(conn, geo)
+        except Exception as e:  # noqa: BLE001 — el ciclo sigue sin esta evidencia
+            logger.warning("Bandas por lugar no disponibles (non-blocking): %s", e)
+
+        # Serie viva de Schumann: RETIRADA del ciclo (2026-10-26). El corte
+        # diario al empezar el ciclo escribe la lectura del día (1 fila/día
+        # vía registrar, mismo idioma de siempre) — escribir aquí de nuevo
+        # el valor del día 288 veces no añadía información (Tomsk reescribe
+        # igual cada hora, medido) y sí llenaba la tabla de repeticiones que
+        # el CONGELADO de salud detectaba como fuente muerta.
+        # El pipeline ya no hace fetch: lee view_schumann_diario (corte diario normalizado, 2026-12-22).
+
+        # Luna al día cada hora (2026-12-22): el extensor corría solo en el
+        # mantenimiento diario, y el vector vivo leía la fase lunar con hasta
+        # 24 h de atraso («<= ts» toma la última fila). Aquí solo se calcula
+        # la luna (PyEphem, local); el LOD del IERS sigue en el diario.
+        _extender_luna_por_hora()
 
         matches = []
         features = _build_live_features(runner, conn)
         if features:
+            # ── Evidencia cimática para el Padre (2026-10-25) ──────────
+            # «Integrarle al padre el filtro cimático»: qué vísperas
+            # históricas empareja la figura viva (idéntica o similar).
+            # EVIDENCIA con etiqueta honesta, no compuerta — la
+            # calibración contra calma está dentro del dict (la calma
+            # empareja igual o más; medir_cimatica_evidencia.py).
+            try:
+                from sentinel_omega.core.firmas.biblioteca_cimatica import (
+                    cimatica_evidencia,
+                )
+                _ev = cimatica_evidencia(conn, features)
+                if getattr(geo, "metadata", None) is not None:
+                    geo.metadata["cimatica_evidencia"] = _ev
+                try:
+                    runner.padre.registrar_cimatica_evidencia(_ev)
+                except AttributeError:
+                    pass  # runner sin padre (doble de tests): nada que hacer
+                logger.info(f"PADRE CIMÁTICA: {_ev.get('resumen', '—')}")
+            except Exception as e:
+                logger.warning(
+                    "Evidencia cimática falló (non-blocking): %s", e,
+                )
+
             matches = memoria.match_estado_actual(features)
             _registrar_racha_viva(conn, matches)
             for m in matches[:5]:
@@ -1139,24 +1740,27 @@ def _auditar_ciclo(geo, repo, runner) -> None:
                         m["nodo_lat"] = round(nodo[1], 1)
                         m["nodo_lon"] = round(nodo[2], 1)
                         m["nodo_region"] = nodo[3]
-                except Exception:
-                    pass
+                except Exception as e:  # noqa: BLE001 — el aviso sale sin el lugar
+                    logger.warning("Lugar del nodo %s no disponible: %s",
+                                   m.get("id_nodo"), e)
             for m in matches[:3]:
                 ventana = ""
                 try:
                     try:
                         lag_firma = conn.execute(
                             "SELECT lag_promedio_h, lag_n, lag_calma_h, "
-                            "lag_calma_n FROM TBL_FIRMAS WHERE firma_id = ? "
+                            "lag_calma_n FROM view_firmas WHERE firma_id = ? "
                             "AND lag_promedio_h IS NOT NULL",
                             (m["firma_id"],),
                         ).fetchone()
-                    except Exception:
+                    except sqlite3.OperationalError as e:
+                        if not falta_esquema(e):
+                            raise
                         # Base sin las columnas del nulo (antes del 2026-10-08):
                         # se lee lo de siempre y se trata como no medido.
                         lag_firma = conn.execute(
                             "SELECT lag_promedio_h, lag_n, NULL, NULL "
-                            "FROM TBL_FIRMAS WHERE firma_id = ? "
+                            "FROM view_firmas WHERE firma_id = ? "
                             "AND lag_promedio_h IS NOT NULL",
                             (m["firma_id"],),
                         ).fetchone()
@@ -1229,12 +1833,13 @@ def _auditar_ciclo(geo, repo, runner) -> None:
                         medida_sin_lag = False
                         try:
                             medida_sin_lag = bool(conn.execute(
-                                "SELECT 1 FROM TBL_FIRMAS WHERE firma_id = ? "
+                                "SELECT 1 FROM view_firmas WHERE firma_id = ? "
                                 "AND lag_medido_at IS NOT NULL "
                                 "AND lag_promedio_h IS NULL",
                                 (m["firma_id"],)).fetchone())
-                        except Exception:
-                            pass          # sin la columna, el camino de antes
+                        except sqlite3.OperationalError as e:
+                            if not falta_esquema(e):
+                                raise     # sin la columna, el camino de antes
                         if medida_sin_lag:
                             m["lag_n"] = 0
                             ventana = (
@@ -1248,7 +1853,7 @@ def _auditar_ciclo(geo, repo, runner) -> None:
                         else:
                             lag = conn.execute(
                                 "SELECT lag_promedio_h, lag_max_h FROM "
-                                "tbl_lag_anticipacion WHERE event_class = ?",
+                                "view_lag_anticipacion WHERE event_class = ?",
                                 (m["event_class"],),
                             ).fetchone()
                         if lag:
@@ -1259,8 +1864,9 @@ def _auditar_ciclo(geo, repo, runner) -> None:
                                 f" — ventana típica de su clase ~{lag[0]:.0f} h "
                                 f"({lag[0]/24:.1f} d, hasta {lag[1]:.0f} h)"
                             )
-                except Exception:
-                    pass
+                except Exception as e:  # noqa: BLE001 — el aviso sale sin ventana
+                    logger.warning("Ventana de la firma %s no disponible: %s",
+                                   m.get("firma_id"), e)
                 lugar = m.get("nodo_nombre") or f"nodo {m['id_nodo']}"
                 logger.warning(
                     f"FIRMA MATCH: estado actual se parece {m['similitud']:.0%} "
@@ -1270,63 +1876,20 @@ def _auditar_ciclo(geo, repo, runner) -> None:
                 )
 
                 # ── Aviso individual por SEÑAL VIVA (2026-10-20) ─────────────
-                # Pedido del operador: alertas individuales con sitio completo
-                # (nombre → nodo → coords), evento y LAG RESTÁNDOSE. Hasta hoy
-                # las firmas emparejadas solo vivían en el journal — el 93%
-                # de parecido con vísperas de sismo no llegaba al teléfono.
-                # Dedup por ANCLA (misma vara que el countdown): la señal
-                # NUEVA pagina una vez con todo su contexto; la persistente
-                # no re-pagina cada ciclo — su countdown fluye por las
-                # plantillas P2H/P6H cada 3–6 h (diseño del operador).
+                # Pedido del operador: sitio completo, evento y lag. Desde el
+                # 2026-12-16 pasa por los tres frenos de `senal_viva`: magnitud
+                # de alerta, anticipación demostrada y una vez por ventana.
                 try:
-                    from datetime import datetime as _dt, timedelta as _td, timezone as _tzn
-                    from sentinel_omega.core.nodos import (
-                        formato_lag as _fmt_lag,
-                        lag_restante_h as _lag_db,
-                        sitio_nodo as _sitio,
-                    )
                     from sentinel_omega.infrastructure.api.telegram import send_alert
-                    _ahora = time.time()
-                    _rest, _ancla = _lag_db(
-                        conn,
-                        ventana_tipica_h=m.get("ventana_tipica_h"),
-                        ahora_ts=_ahora,
-                        id_nodo=m.get("id_nodo"),
-                        event_class=str(m.get("event_class") or ""),
-                        timestamp_actual=0.0,
-                    )
-                    _edad_ancla_h = (
-                        (_ahora - _ancla) / 3600.0
-                        if _ancla is not None else None
-                    )
-                    if _edad_ancla_h is not None and _edad_ancla_h <= 0.2:
-                        # Ancla de hace ≤12 min: señal NUEVA → aviso individual.
-                        _sit = _sitio(
-                            m.get("nodo_nombre"), m.get("id_nodo"),
-                            m.get("nodo_lat"), m.get("nodo_lon"),
-                        )
-                        _lag_txt = (
-                            f"⏳ <b>Lag restante:</b> <code>{_fmt_lag(_rest)}</code>"
-                            + (
-                                f" → {(_dt.now(_tzn.utc) + _td(hours=max(_rest, 0))).strftime('%d/%m %H:%M')} UTC"
-                                if _rest is not None else ""
-                            )
-                        )
-                        _html = (
-                            f"📡 <b>SEÑAL VIVA — {m['event_class']}</b>\n\n"
-                            f"🎯 <b>{_sit}</b>\n"
-                            f"🧲 Parecido <b>{m['similitud']:.0%}</b> · "
-                            f"vista <b>{m['recurrencia']:,}×</b> en la historia\n"
-                            + (_lag_txt + "\n" if _rest is not None else
-                               "⏳ Sin lag medido — el patrón no demostró anticipar\n")
-                            + f"\n<i>La memoria reconoce el presente; el countdown "
-                            f"se actualiza en las plantillas P2H/P6H.</i>"
-                        )
-                        send_alert(_html)
-                        logger.info(
-                            "AVISO SEÑAL VIVA despachado: %s en %s (lag %s)",
-                            m["event_class"], _sit, _fmt_lag(_rest),
-                        )
+                    from sentinel_omega.infrastructure.messaging.senal_viva import avisar
+                    _base = conn.execute("PRAGMA database_list").fetchone()[2]
+                    _motivo = avisar(m, Path(_base).parent, time.time(), send_alert)
+                    if _motivo is None:
+                        logger.info("AVISO SEÑAL VIVA despachado: %s en nodo %s",
+                                    m["event_class"], m.get("id_nodo"))
+                    else:
+                        logger.debug("Señal viva sin aviso (%s nodo %s): %s",
+                                     m.get("event_class"), m.get("id_nodo"), _motivo)
                 except Exception as _exc:
                     logger.warning(
                         "Aviso de señal viva falló (non-blocking): %s", _exc
@@ -1413,7 +1976,8 @@ def _auditar_ciclo(geo, repo, runner) -> None:
                             event_class=ec_top,
                         )
                         svc.dispatch(msg, channels=["telegram", "log"], conn=conn,
-                                     extra={"es_nuevo": True, "frecuencia": frec})
+                                     extra={"unprecedented": False, "es_nuevo": True,
+                                            "frecuencia": frec, "patron_id": pid_c})
                     elif frec == FRECUENCIA_CONSISTENTE and ec and dispara_alerta(ec):
                         svc = AlertService()
                         msg = AlertTemplates.cimatica_consistente(
@@ -1425,7 +1989,7 @@ def _auditar_ciclo(geo, repo, runner) -> None:
                             id_nodo=id_nodo,
                         )
                         svc.dispatch(msg, channels=["telegram", "log"], conn=conn,
-                                     extra={"frecuencia": frec})
+                                     extra={"frecuencia": frec, "patron_id": pid_c})
         except Exception as e:
             logger.warning(f"Cimática falló (non-blocking): {e}")
 
@@ -1454,6 +2018,39 @@ def _auditar_ciclo(geo, repo, runner) -> None:
                 f"Juez resolvió {resultado_juez['resueltas']} predicciones "
                 f"pendientes"
             )
+            # H-C3 (2o sitio, tarball ago 2026, launcher :874): el Juez
+            # acaba de resolver pendientes, asi que los pesos y las
+            # asertividades se recargan para el SIGUIENTE ciclo (mismo
+            # calculo que en el arranque). Non-blocking.
+            try:
+                from sentinel_omega.core.juez.pesos import bots_sin_evidencia, cargar_pesos
+                from sentinel_omega.core.juez.juez import Juez
+                if runner is not None and getattr(runner, "padre", None):
+                    # H09: mismo calculo que en el arranque — por_merito
+                    # segun config (antes: cargar_pesos(conn) sin
+                    # por_merito cargaba el paseo almacenado, no el merito).
+                    por_merito = bool(getattr(getattr(config, "juez", None), "peso_por_merito", False)) if config is not None else False
+                    minimo = int(getattr(getattr(config, "juez", None), "minimo_ventanas", 50)) if config is not None else 50
+                    pesos = cargar_pesos(conn, por_merito=por_merito, minimo_ventanas=minimo)
+                    if pesos:
+                        runner.padre.set_pesos(pesos)
+                        runner.padre.set_bots_sin_evidencia(
+                            bots_sin_evidencia(conn, minimo_ventanas=minimo)
+                        )
+                    resumen = Juez(conn).resumen_por_bot()
+                    ao = float((resumen.get("omega") or {}).get("asertividad") or 0)
+                    bots_c = [b for b in resumen if b not in ("omega", "padre", "padre_geo")]
+                    ac = (
+                        sum(float((resumen[b] or {}).get("asertividad") or 0) for b in bots_c)
+                        / len(bots_c)
+                    ) if bots_c else 0.0
+                    runner.padre.set_asertividades(ao, ac)
+                    logger.info(
+                        f"Asertividad Omega={ao:.3f} córum={ac:.3f} "
+                        f"referencia={runner.padre.omega_es_referencia}"
+                    )
+            except Exception as e:
+                logger.warning(f"Reload pesos/asertividad post-Juez: {e}")
     except Exception as e:
         logger.warning(f"Audit step failed (non-blocking): {e}")
 

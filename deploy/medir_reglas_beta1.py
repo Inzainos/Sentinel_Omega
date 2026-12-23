@@ -5,19 +5,25 @@ se midieron contra su distribución, y un umbral sin calibrar o bien dispara
 siempre o bien nunca --- en los dos casos no discrimina nada.
 
 Qué mide, contra qué:
-  * `high_freq_ratio > 0.6` (rama ALERT sola) y `> 0.4` (con Schumann excitado):
+  * `high_freq_ratio > 0.55` (rama ALERT sola) y `> 0.41` (con Schumann excitado):
     la fracción de energía espectral de Kp en periodos <= 12 h de la ventana
     de 48 muestras (6 días a 3 h). Se recalcula con la MISMA función del agente
     (`kp_spectral_features`), deslizando la ventana por TODA la historia de
-    clima espacial, no una muestra.
+    clima espacial, no una muestra. Umbrales recalibrados ítem 22 (2026-11-12)
+    sobre 10 años de GFZ 3 h: 0.55 reproduce la tasa de diseño 0,02 % (el 0.6
+    anterior disparaba 0/29.169 en GFZ) y 0.41 reproduce la tasa histórica de
+    la rama 0.4 (1,39 % en OMNI).
   * `schumann_activity > 15` (excitado) y `> 30` (strong): contra TODAS las
     lecturas vivas de `tbl_schumann_vivo`.
   * `composite_vibration > 0.5`: hfr x actividad/100 --- aritméticamente
     exige actividad > 50 %; se comprueba contra los datos.
 
-Aproximación declarada: la serie viva de Kp es la de NOAA a 3 h
-(`kp_index`); aquí se reconstruye desde `tbl_clima_espacial_raw.kp_promedio`
-(horaria) rebinada a 3 h. No es la serie exacta del vivo, sí su distribución.
+Ítem 22 (2026-11-12): la serie viva de Kp es GFZ 3 h directa
+(`fetch_kp_history`); aquí se mide la misma cantidad reconstruida desde
+`view_clima_espacial.kp_promedio` (horaria) rebinada a 3 h — la tabla se
+alimenta de GFZ desde el ítem 22 y su historia es OMNI (misma familia:
+sesgo GFZ−OMNI −0,0003, r=0,9993 en 1 año). No es la serie exacta del vivo,
+sí su distribución.
 
 Uso:  .venv/bin/python deploy/medir_reglas_beta1.py [db]
 """
@@ -28,14 +34,14 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, "/home/deamon/workspaces")
+sys.path.insert(0, "/home/deamon/Sentinel_Omega")
 
 from sentinel_omega.layers.geodynamic.beta1.agent import (  # noqa: E402
     kp_spectral_features,
 )
 
 DB = sys.argv[1] if len(sys.argv) > 1 else \
-    "/home/deamon/workspaces/sentinel_omega/data/SENTINEL_OMEGA_PRO.db"
+    "/home/deamon/Sentinel_Omega/sentinel_omega/data/SENTINEL_OMEGA_PRO.db"
 
 VENTANA_MUESTRAS = 48       # la del agente: FFT_WINDOW_H
 INTERVALO_H = 3             # KP_SAMPLE_INTERVAL_H
@@ -60,7 +66,7 @@ def main() -> int:
 
     # Serie de Kp a 3 h desde la historia horaria.
     filas = c.execute(
-        "SELECT timestamp_blk, kp_promedio FROM tbl_clima_espacial_raw "
+        "SELECT timestamp_blk, kp_promedio FROM view_clima_espacial "
         "WHERE kp_promedio IS NOT NULL ORDER BY timestamp_blk").fetchall()
     if len(filas) < VENTANA_MUESTRAS:
         print("sin historia de Kp suficiente")
@@ -83,7 +89,7 @@ def main() -> int:
         hfrs.append(kp_spectral_features(ps, INTERVALO_H * 3600)["high_freq_ratio"])
 
     print("\n=== high_freq_ratio (la MISMA funcion del agente, toda la historia) ===")
-    resumen("high_freq_ratio", hfrs, (0.4, 0.6))
+    resumen("high_freq_ratio", hfrs, (0.41, 0.55))
 
     act = [r[0] for r in c.execute(
         "SELECT schumann_activity FROM tbl_schumann_vivo "

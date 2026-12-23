@@ -21,7 +21,7 @@ Reglas:
     live-only), para que el serial no cargue con un bot que el paralelo no
     entrena.
 
-Uso (desde /home/deamon/workspaces/sentinel_omega, con el .venv):
+Uso (desde /home/deamon/Sentinel_Omega/sentinel_omega, con el .venv):
     ../.venv/bin/python scripts/medicion_limpia.py serial
     ../.venv/bin/python scripts/medicion_limpia.py paralelo [--workers N]
     ../.venv/bin/python scripts/medicion_limpia.py ambos      # serial y luego paralelo
@@ -151,7 +151,7 @@ def huella_firmas(db: Path, bots: list[str]) -> dict:
     n = 0
     por_bot: dict[str, int] = {}
     cur = con.execute(
-        f"SELECT {orden} FROM TBL_FIRMAS WHERE bot_name IN ({marcas}) "
+        f"SELECT {orden} FROM view_firmas WHERE bot_name IN ({marcas}) "
         f"ORDER BY {orden}", bots)
     idx_bot = cols.index("bot_name")
     for fila in cur:

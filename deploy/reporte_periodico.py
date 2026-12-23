@@ -1,10 +1,10 @@
 """
 Reportes periódicos de Sentinel Omega — comparativo diario, semanal y mensual.
 
-Uso (lo agenda Roy Vigilante):
+Uso (lo agenda rutinas_locales.sh, timer cada 15 min):
   python deploy/reporte_periodico.py --comparativo   # 12pm/12am MX: hoy vs ayer
   python deploy/reporte_periodico.py --semanal       # domingo 12:15 MX
-  python deploy/reporte_periodico.py --mensual       # fin de mes 12:30 MX
+  python deploy/reporte_periodico.py --mensual       # día 1 del mes, 0 h MX (cubre el mes recién terminado)
 
 Cada reporte:
   - Se escribe en estado/ (versionado por el vigilante).
@@ -14,6 +14,7 @@ Cada reporte:
 
 import argparse
 import sqlite3
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -26,6 +27,12 @@ from sentinel_omega.core.precursor.baseline import (
     BLANCO_REPORTE_MAGNITUD,
     BLANCO_REPORTE_VENTANA_H,
     evaluar_veredictos,
+)
+# D1 2026-11-12: los umbrales del Fantasma se LEEN del motor, no se
+# copian. (generar_reporte.py ya lo hacía así; este archivo no.)
+from sentinel_omega.core.precursor.risk_calculator import (
+    RISK_THRESHOLDS as _UMB,
+    classify_risk,
 )
 
 DB_DEFAULT = str(RAIZ / "sentinel_omega" / "data" / "SENTINEL_OMEGA_PRO.db")
@@ -46,28 +53,21 @@ def _ahora_mx() -> datetime:
 
 
 def _dias_resumen(conn, n_dias: int):
-    """Series diarias combinando tbl_resumen_diario (compactado) y TBL_CICLOS
-    (días aún no barridos) — lo compactado no se pierde, se resume."""
+    """Series diarias de la capa ETL (`v_out_resumen_dia`): lo compactado en
+    tbl_resumen_diario y, para los días aún no barridos, el mismo cálculo
+    sobre TBL_CICLOS. Hasta el 2026-12-22 este respaldo sumaba
+    `alerts_dispatched`, que guardaba un total corrido: 577,276 «alertas» en
+    8 días con 0 ciclos en ALERT. Ahora «alertas» es ciclos con señal ALERT en
+    los dos tramos, igual que el resumen."""
     desde = (_ahora_mx() - timedelta(days=n_dias)).strftime("%Y-%m-%d")
-    filas = {
-        d: {"dia": d, "n_ciclos": n, "fantasma_media": fm, "fantasma_max": fx,
-            "breaches": b, "alertas": a, "senal": s}
+    return [
+        {"dia": d, "n_ciclos": n, "fantasma_media": fm, "fantasma_max": fx,
+         "breaches": b, "alertas": a, "senal": s or ""}
         for d, n, fx, fm, b, a, s in conn.execute(
             "SELECT dia, n_ciclos, fantasma_max, fantasma_media, breaches, "
-            "alertas, senal_dominante FROM tbl_resumen_diario "
+            "alertas, senal_dominante FROM v_out_resumen_dia "
             "WHERE dia >= ? ORDER BY dia", (desde,))
-    }
-    for d, n, fm, fx, b, a in conn.execute(
-        "SELECT date(timestamp, 'unixepoch'), COUNT(*), AVG(fantasma), "
-        "MAX(fantasma), SUM(muro_breach), SUM(alerts_dispatched) "
-        "FROM TBL_CICLOS WHERE date(timestamp,'unixepoch') >= ? "
-        "GROUP BY 1 ORDER BY 1", (desde,)
-    ):
-        if d not in filas:
-            filas[d] = {"dia": d, "n_ciclos": n, "fantasma_media": fm,
-                        "fantasma_max": fx, "breaches": b or 0,
-                        "alertas": a or 0, "senal": ""}
-    return [filas[d] for d in sorted(filas)]
+    ]
 
 
 def _viva_en_rango(conn, desde_ts: float, hasta_ts: float):
@@ -165,28 +165,92 @@ def _barra(pct: float, ancho: int = 10) -> str:
 
 
 def _nivel_fantasma(v) -> str:
-    """Etiqueta de riesgo del índice Fantasma (TITAN V32)."""
+    """Etiqueta de riesgo del índice Fantasma (escala del MOTOR,
+    D1 2026-11-12: 11.5/28.6/77.7, percentiles 50/90/98)."""
     if v is None:
         return "—"
-    if v < 5:
-        return "LOW · calma"
-    if v < 15:
-        return "MODERATE · atención"
-    if v < 30:
-        return "HIGH · avisar"
-    return "CRITICAL · protocolo"
+    nivel = classify_risk(float(v))
+    return {"LOW": "LOW · calma", "MODERATE": "MODERATE · atención",
+            "HIGH": "HIGH · avisar",
+            "CRITICAL": "CRITICAL · protocolo"}[nivel]
+
+def _seccion_cobertura_schumann(conn) -> list:
+    """Cobertura Schumann (D4 H3, 2026-11-12): días con dato vs NULL, último
+    día con dato, fuente del corte. Fail-soft: si la tabla no existe, lo dice
+    en vez de romper el reporte. NULL es ausencia, no cero (D4)."""
+    hoy = _ahora_mx().strftime("%Y-%m-%d")
+    try:
+        tot, con_dato, sin_dato = conn.execute(
+            "SELECT COUNT(*), "
+            "SUM(CASE WHEN actividad IS NOT NULL THEN 1 ELSE 0 END), "
+            "SUM(CASE WHEN actividad IS NULL THEN 1 ELSE 0 END) "
+            "FROM view_schumann_diario"
+        ).fetchone()
+        ult = conn.execute(
+            "SELECT fecha, actividad, fuente FROM view_schumann_diario "
+            "WHERE actividad IS NOT NULL ORDER BY fecha DESC LIMIT 1"
+        ).fetchone()
+        ult_corte = conn.execute(
+            "SELECT fecha, actividad, fuente FROM view_schumann_diario "
+            "ORDER BY fecha DESC LIMIT 1"
+        ).fetchone()
+        n_hz, n_prec = conn.execute(
+            "SELECT SUM(CASE WHEN schumann_hz IS NOT NULL THEN 1 ELSE 0 END), "
+            "COUNT(*) FROM TBL_PRECURSORES_COSMICOS"
+        ).fetchone()
+    except Exception:
+        return ["## 📻 Cobertura Schumann", "",
+                "Sin datos de cobertura (tabla `view_schumann_diario` no "
+                "disponible en esta DB).", ""]
+    tot = tot or 0
+    con_dato = con_dato or 0
+    sin_dato = sin_dato or 0
+    lineas = ["## 📻 Cobertura Schumann — días con dato vs NULL (D4)", ""]
+    lineas.append(
+        f"Corte diario (`view_schumann_diario`): **{tot} días** registrados, "
+        f"**{con_dato} con dato** / **{sin_dato} NULL**.")
+    if ult:
+        try:
+            dias_sin = (datetime.strptime(hoy, "%Y-%m-%d").date()
+                        - datetime.strptime(ult[0], "%Y-%m-%d").date()).days
+        except Exception:
+            dias_sin = None
+        estado = ("🟢 LIVE — el corte es de hoy" if ult[0] == hoy else
+                  f"sin dato desde hace {dias_sin} días" if dias_sin is not None else
+                  "sin dato reciente")
+        lineas.append(
+            f"Último día con dato: **{ult[0]}** ({ult[1]:.2f} %, fuente "
+            f"`{ult[2] or '—'}`) — {estado}.")
+    else:
+        lineas.append("Último día con dato: — (ningún día con dato registrado).")
+    if ult_corte:
+        act = f"{ult_corte[1]:.2f} %" if ult_corte[1] is not None else "NULL"
+        lineas.append(
+            f"Último corte registrado: **{ult_corte[0]}** (fuente "
+            f"`{ult_corte[2] or '—'}`, actividad {act}).")
+    lineas.append(
+        f"`schumann_hz` en `TBL_PRECURSORES_COSMICOS`: **{n_hz or 0} no-nulos "
+        f"de {n_prec or 0}** — la regla Schumann sigue deshabilitada "
+        f"(ítem 19) mientras no haya Hz calibrada.")
+    lineas.append("")
+    return lineas
+
+
 
 
 # Glosario común: hace el reporte legible para cualquiera, no solo para el operador.
+# P-CV-1 (2026-11-13): el muro financiero se retiró con D11 (2026-11-12):
+# son 4 paredes, no 5. El glosario va al pie del comparativo, del semanal
+# y del mensual (lineas += ["", GLOSARIO]): un solo literal, tres salidas.
 GLOSARIO = f"""## ℹ️ Cómo leer este reporte
 
 - **Fantasma** — índice de *riesgo cósmico* (TITAN V32). **No es un sismo**: mide la
   tensión del sistema combinando campo magnético (Bz), viento solar, resonancia
-  Schumann, presión y más. Escala: **LOW <5** (calma) · **MODERATE 5–15** (atención)
-  · **HIGH 15–30** (avisar) · **CRITICAL ≥30** (protocolo).
-- **Muro de los 5 Eventos** — cinco "paredes" de correlación (geofísica, atmosférica,
-  oceánica, solar/geomagnética y financiera). Hay *breach* cuando **3 o más** se
-  activan a la vez.
+  Schumann, presión y más. Escala del MOTOR (D1 2026-11-12, percentiles
+  50/90/98): **LOW <11.5** (calma) · **MODERATE 11.5–28.6** (atención)
+  · **HIGH 28.6–77.7** (avisar) · **CRITICAL ≥77.7** (protocolo).
+- **Muro de los 4** — cuatro "paredes" de correlación (geofísica, atmosférica,
+  oceánica y solar/geomagnética). Hay *breach* cuando **3 o más** se activan a la vez.
 - **Asertividad viva** — de las predicciones ya verificadas contra la realidad (USGS),
   qué porcentaje resultó **ACIERTO**. El conteo impreso conserva la `ventana_h`
   almacenada en cada fila; no es todavía un filtro de **M>={BLANCO_REPORTE_MAGNITUD:.1f}
@@ -220,7 +284,9 @@ def _lectura_rapida(fant_media, breaches, viva, ganancia=None) -> str:
     acierto cada silencio en calma, que es casi todo el tiempo. Una ganancia
     <= 1x significa que alarmar a ciegas lo habría hecho igual de bien.
     """
-    tranquilo = (fant_media or 0) < 15 and not breaches
+    # D1 2026-11-12: "en calma" es la banda LOW del motor (<11.5).
+    # El 15 anterior era el HIGH de V32.
+    tranquilo = (fant_media or 0) < _UMB["MODERATE"] and not breaches
     partes = [f"el sistema estuvo **{'en calma' if tranquilo else 'inquieto'}**"]
     if fant_media is not None:
         partes.append(f"Fantasma medio **{fant_media:.1f}** ({_nivel_fantasma(fant_media)})")
@@ -410,10 +476,15 @@ def comparativo(conn) -> tuple:
         return d.get(k) if d else None
 
     # GOES X-ray (Alfa-2 solar) — últimas 24 h
+    cim_goes = ""  # M2: default ANTES del try; si la ventana 24 h esta vacia,
+    # goes_row=(None, None) no asigna y no hay excepcion -> el 'if cim_goes:'
+    # de abajo levantaba UnboundLocalError. Con el default, ventana vacia
+    # simplemente no agrega seccion (variante Datos: renderizar 'SIN DATO').
     try:
         goes_row = conn.execute(
             "SELECT MAX(flux_max), MAX(timestamp_blk) FROM tbl_xray_vivo "
-            "WHERE timestamp_blk >= datetime('now', '-24 hours')"
+            "WHERE banda='0.1-0.8nm' "
+            "AND timestamp_blk >= datetime('now', '-24 hours')"
         ).fetchone()
         if goes_row and goes_row[0] is not None:
             flux_max = float(goes_row[0])
@@ -503,6 +574,7 @@ def comparativo(conn) -> tuple:
         "comparativo_fantasma.png", resalta_max=True)
     if grafica:
         lineas.append("![Fantasma 7 días](graficas/comparativo_fantasma.png)")
+    lineas += [""] + _seccion_cobertura_schumann(conn)
     lineas += ["", GLOSARIO]
     ruta = DIR_ESTADO / "REPORTE_COMPARATIVO.md"
     ruta.write_text("\n".join(lineas), encoding="utf-8")
@@ -555,7 +627,8 @@ def _resumen_rango(conn, n_dias, titulo, archivo, prefijo_grafica):
     try:
         goes_row = conn.execute(
             "SELECT MAX(flux_max), MAX(timestamp_blk) FROM tbl_xray_vivo "
-            "WHERE timestamp_blk >= datetime('now', '-24 hours')"
+            "WHERE banda='0.1-0.8nm' "
+            "AND timestamp_blk >= datetime('now', '-24 hours')"
         ).fetchone()
         if goes_row and goes_row[0] is not None:
             flux_max = float(goes_row[0])
@@ -625,32 +698,131 @@ def _resumen_rango(conn, n_dias, titulo, archivo, prefijo_grafica):
         if g:
             adjuntos.append(str(g))
             lineas.append(f"![{tit}](graficas/{nombre})")
+    lineas += [""] + _seccion_cobertura_schumann(conn)
     lineas += ["", GLOSARIO]
     ruta = DIR_ESTADO / archivo
     ruta.write_text("\n".join(lineas), encoding="utf-8")
     return ruta, lineas, adjuntos
 
 
+#: Secciones de mantenimiento: quedan en el .md, no en el teléfono.
+_SECCIONES_SOLO_MD = ("Cobertura Schumann",)
+
+
 def _texto_telegram(lineas: list) -> str:
-    """Resumen plano para Telegram: sin tablas, imágenes ni glosario largo."""
-    out = []
-    for ln in lineas:
+    """Resumen para Telegram: sin tablas, imágenes, glosario ni secciones
+    técnicas, y sin títulos que quedaron vacíos al quitar su tabla."""
+    from html import escape
+    bloques: list = [[]]
+    for ln in "\n".join(lineas).split("\n"):
         if ln.startswith("![") or ln.startswith("|"):
             continue
         if ln.startswith("## ℹ️"):        # corta antes del glosario
             break
-        out.append(ln)
-    txt = "\n".join(out).replace("**", "").replace("`", "").replace("> ", "")
+        if ln.startswith("#"):
+            bloques.append([ln])
+        else:
+            bloques[-1].append(ln)
+    out = []
+    for i, b in enumerate(bloques):
+        titulo = b[0].lstrip("# ").strip() if b and b[0].startswith("#") else ""
+        cuerpo = "\n".join(b[1:] if titulo else b).strip()
+        es_portada = bool(titulo) and not b[0].startswith("##")
+        if not cuerpo and not es_portada:
+            continue
+        if any(x in titulo for x in _SECCIONES_SOLO_MD):
+            continue
+        cuerpo = escape(re.sub(r"[*`]|^> ", "", cuerpo, flags=re.M), quote=False)
+        cab = f"<b>{escape(titulo.replace('*', ''), quote=False)}</b>\n" if titulo else ""
+        out.append((cab + cuerpo).strip())
+    txt = "\n\n".join(out)
     while "\n\n\n" in txt:
         txt = txt.replace("\n\n\n", "\n\n")
     return txt.strip()[:3900]
 
 
-def _enviar_telegram(lineas: list, adjuntos: list, ruta_md: Path) -> bool:
+def _patron_top_cimatica(conn):
+    """El patrón top del reporte (diseño §2): frecuencia >= 2, el más
+    consistente, desempatado por el más reciente. None si no hay."""
+    try:
+        return conn.execute(
+            "SELECT patron_id, clave, ambito, id_nodo, event_class, frecuencia, ultima_vez "
+            "FROM tbl_cimatica_patrones WHERE frecuencia >= 2 "
+            "ORDER BY frecuencia DESC, ultima_vez DESC LIMIT 1"
+        ).fetchone()
+    except Exception as e:
+        print(f"Cimática dinámica: no se pudo leer el patrón top: {e}")
+        return None
+
+
+def _zona_patron(conn, ambito, id_nodo):
+    """Nombre del nodo o GLOBAL (diseño §1.3). Sin resolver: NODO {id}."""
+    if ambito != "nodo":
+        return "GLOBAL"
+    try:
+        row = conn.execute(
+            "SELECT nombre FROM TBL_NODOS_TOPOLOGIA WHERE node_id = ?",
+            (id_nodo,),
+        ).fetchone()
+    except Exception:
+        row = None
+    if row and row[0]:
+        return str(row[0])
+    return f"NODO {id_nodo}"
+
+
+def _figura_cimatica_dinamica(conn):
+    """Genera la figura Chladni del patrón top para el reporte (diseño §§1-2).
+
+    Devuelve la ruta o None (sin patrón, sin tono o fallo: visible en el log
+    del reporte; el reporte sigue sin la figura).
+    """
+    patron = _patron_top_cimatica(conn)
+    if patron is None:
+        print("Cimática dinámica: sin patrón con frecuencia >= 2 — sin figura")
+        return None
+    _pid, clave, ambito, id_nodo, _ec, frecuencia, ultima_vez = patron
+    try:
+        from sentinel_omega.core.firmas.cimatica_espectral import tono_actual
+        tono = tono_actual(conn)
+    except Exception as e:
+        print(f"Cimática dinámica: tono_actual ilegible: {e}")
+        return None
+    if not tono or not tono.get("tono"):
+        print("Cimática dinámica: sin tono medido — sin figura")
+        return None
+    try:
+        ultima = datetime.strptime(str(ultima_vez), "%Y-%m-%d %H:%M:%S").replace(
+            tzinfo=timezone.utc
+        )
+    except Exception:
+        print(f"Cimática dinámica: ultima_vez ilegible ({ultima_vez!r}) — sin figura")
+        return None
+    # ultima_vez se escribe con datetime('now') de SQLite = UTC (cimatica.py:144).
+    ahora = datetime.now(timezone.utc)
+    lag = max(0.0, (ahora - ultima).total_seconds() / 3600.0)
+    zona = _zona_patron(conn, ambito, id_nodo)
+    try:
+        from sentinel_omega.infrastructure.messaging.charts import cimatica_dinamica
+        ruta = cimatica_dinamica(str(tono["tono"]), lag, zona, float(frecuencia))
+    except Exception as e:
+        print(f"Cimática dinámica: generación falló: {e}")
+        return None
+    if ruta is None:
+        print("Cimática dinámica: cimatica_dinamica devolvió None — sin figura")
+        return None
+    print(f"Cimática dinámica: figura {ruta} (patrón {clave}, tono {tono['tono']}, lag {lag:.1f}h)")
+    return ruta
+
+
+def _enviar_telegram(lineas: list, adjuntos: list, ruta_md: Path, conn=None) -> bool:
     """Envía el reporte a Telegram: resumen + gráficas + el .md como documento.
 
     Fail-soft: sin TELEGRAM_BOT_TOKEN/CHAT_ID no envía (las funciones retornan
     False). Respeta SENTINEL_DRY_RUN para las fotos.
+    conn (opcional): si se pasa, adjunta además la figura de cimática dinámica
+    del patrón top (diseño §3); sin conn, sin patrón o sin tono, el reporte
+    sigue sin ella.
     """
     try:
         from sentinel_omega.infrastructure.api.telegram import (
@@ -665,6 +837,13 @@ def _enviar_telegram(lineas: list, adjuntos: list, ruta_md: Path) -> bool:
             send_photo(str(img), caption=Path(img).stem)
         except Exception:
             pass
+    if conn is not None:
+        fig = _figura_cimatica_dinamica(conn)
+        if fig is not None:
+            try:
+                send_photo(str(fig), caption=Path(fig).stem)
+            except Exception:
+                pass
     try:
         send_document(str(ruta_md), caption=ruta_md.stem)
     except Exception:
@@ -701,8 +880,12 @@ def main():
         ap.error("indica --comparativo, --semanal o --mensual")
     print(f"Reporte generado: {ruta}")
 
-    if not args.no_telegram:
-        _enviar_telegram(lineas, adj, ruta)
+    if args.comparativo:
+        # Corre a las 0 y 12 h, junto con el corte de Telegram que ya trae lo
+        # mismo con su gráfica (2026-12-15): aquí solo queda el archivo.
+        print("Telegram: lo cubre el corte de las 0/12 h")
+    elif not args.no_telegram:
+        _enviar_telegram(lineas, adj, ruta, conn)
     else:
         print("Telegram: deshabilitado (--no-telegram)")
 
