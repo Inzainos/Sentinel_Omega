@@ -26,8 +26,13 @@ corre dentro del launcher.
 
 ## [Unreleased] - 2026-12-22 (noche, 3) — Delta: el cruce Schumann→mercado vuelve a calcularse
 
-Rama local `local/schumann-amplitud-1222` (worktree `wt_deamonx/sentinel-schumann`). Sin desplegar:
-el código corre dentro del launcher.
+Rama local `local/schumann-amplitud-1222` (worktree `wt_deamonx/sentinel-schumann`), unida con
+fast-forward a `local/drift-2026-11-12` y **desplegada el 2026-12-22 a las 19:16 CST con GO del
+Capitán** (reinicio de `sentinel-omega.service`, PID 677 → 1512518, arranque 19:16:22, sin errores).
+Primer ciclo: «Delta enriquecido: composite=0.5375, cross_coupling=0.3363, completeness=1.0» (antes
+~0.545 / ~0.362), `tbl_delta_cross` guarda `schumann_coupling = 0.295` y 0 avisos «sin pares válidos
+para {'schumann_amplitude'}» desde el reinicio. Revertir: `git revert` del commit y reiniciar el
+launcher.
 
 - **Defecto (regla 7, default benigno).** `core/delta_enriched/fetchers.py` convertía la actividad
   de Tomsk con `max(0.05, act/100)` en sus cuatro rutas (corte diario, WPC, LOCF de la base y serie
