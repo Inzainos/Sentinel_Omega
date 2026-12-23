@@ -1,5 +1,37 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-22 (noche, 8) — Revisión de seguridad: Dash en solo lectura y escaneos que sí corren
+
+Rama local `local/endurecer-1222` (worktree `wt_deamonx/sentinel-endurecer`).
+
+- **Escaneos que no corrían.** CodeQL y Bandit se disparaban con push o PR a `main`, que en este
+  repo no existe (la rama por defecto es `local/recuperacion-datos-2026-09`): solo corría el cron
+  semanal, y ningún push ni PR del 2026-12-22 se analizó. Las 69 alertas abiertas de code scanning
+  venían de análisis del 17-18 dic sobre `419e3cc`, anterior a #3. Ahora apuntan a la rama por
+  defecto y tienen `workflow_dispatch` para correrlos a mano.
+- **Diagnóstico de esas alertas contra el código actual:**
+  - CodeQL crítica `py/command-line-injection` en `agent_bridge.py`: ya no aplica; el módulo dejó de
+    lanzar procesos y habla con Ollama por HTTP.
+  - CodeQL altas `py/path-injection` en `/api/reportes`: falso positivo (`Path(name).name` + solo
+    `.md` dentro de `estado/`; no hay forma de salir de la carpeta).
+  - CodeQL altas `py/clear-text-logging-sensitive-data`: falsos positivos (`assertivity.py` registra
+    lat/lon de nodos sísmicos; `ssn_catalogo.py` ya no existe).
+  - CodeQL medias `py/stack-trace-exposure` (7): el API devuelve el mensaje de la excepción
+    (`str(exc)`), no la traza, y escucha solo en 127.0.0.1. Riesgo bajo; no se cambió.
+  - Bandit local sobre el código de hoy (1.9.4, mismos parámetros que el workflow): 191 MEDIUM+, de
+    ellas 178 B608 (SQL armado con texto). Revisadas las de las superficies web (API y Dash): todas
+    usan nombres del código o listas blancas (`DATA_LAKE_TABLES`) y `?` para los valores. Los
+    B602 `shell=True` son de `deploy/rebuild_watchdog.py` con órdenes fijas; el B102 `exec` es el
+    esquema embebido de `schema.py`; el B104 es el Dash en 0.0.0.0, decisión documentada (acceso
+    remoto con login).
+- **Endurecimiento: el Dash abre la base en solo lectura.** Es la superficie más expuesta (0.0.0.0) y
+  no escribe nada, pero `get_conn` abría en lectura y escritura. Ahora `file:…?mode=ro`, segunda
+  barrera además de las listas blancas. `test_dash_solo_lectura.py` (2; la de escritura fallaba con
+  el código viejo). Verificado contra la base real (WAL): lee tablas y vistas (`TBL_CICLOS`,
+  `v_out_vara_viva`, `view_lag_anticipacion_bot`, `tbl_delta_cross`) y la escritura se rechaza.
+  Pruebas del Dash en `.venv_unified`: 14 en verde.
+- Suite completa en copia congelada: 2,240 pruebas (2,238 + 2); solo fallan las 2 de alfa2.
+
 ## [Unreleased] - 2026-12-22 (noche, 7) — Storybook 8 → 11 y `react-is` declarado (GO del Capitán)
 
 Rama local `local/storybook-1222` (worktree `wt_deamonx/sentinel-storybook`). Cierra las 3 alertas

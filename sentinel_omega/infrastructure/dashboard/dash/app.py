@@ -58,9 +58,12 @@ BASE_DIR = Path(__file__).resolve().parents[3]
 DB_PATH = BASE_DIR / "data" / "SENTINEL_OMEGA_PRO.db"
 
 def get_conn():
+    # Solo lectura (2026-12-22): el Dash no escribe y es la superficie más
+    # expuesta (0.0.0.0 con login). Si una consulta dejara pasar texto del
+    # navegador, la base no se podría modificar.
     if not DB_PATH.exists():
         return None
-    return sqlite3.connect(str(DB_PATH), check_same_thread=False)
+    return sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, check_same_thread=False)
 
 def query_df(sql, params=()):
     try:

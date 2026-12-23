@@ -281,7 +281,7 @@ debe hacer esa contradicción imposible de ignorar.
 # uses (`/home/deamon/Sentinel_Omega/.venv`; el `.venv` huérfano sin
 # eodag/pytrends quedó borrado el 2026-11-06):
 cd /home/deamon/Sentinel_Omega && .venv/bin/python -m pytest sentinel_omega/tests/ -q
-# CONTEO REAL 2026-12-22 (noche): 2,238 pruebas; en copia congelada solo fallan las 2
+# CONTEO REAL 2026-12-22 (noche): 2,240 pruebas; en copia congelada solo fallan las 2
 # de alfa2 en test_pipeline.py (piden la base real). Historia del conteo:
 # reemplazado 2026-11-13 por el resultado medido de la suite
 # completa (ver `estado/BITACORA_2026-11-13.md`): antes decía "1.309 tests, 2
