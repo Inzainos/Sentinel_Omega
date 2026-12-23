@@ -1,5 +1,38 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-22 (noche, 7) — Storybook 8 → 11 y `react-is` declarado (GO del Capitán)
+
+Rama local `local/storybook-1222` (worktree `wt_deamonx/sentinel-storybook`). Cierra las 3 alertas
+de Dependabot que quedaban tras #3 (`minimatch` ×2 y `uuid`, cadena de storybook 8).
+
+- **Salto por versiones mayores, con la migración oficial** (`npx storybook@9 upgrade`, luego @10 y
+  @11.1.0; storybook no deja saltar más de una). Quedan `storybook`, `@storybook/react-vite`,
+  `addon-docs`, `addon-links` y `addon-a11y` en 11.1.0. Essentials, interactions y `@storybook/test`
+  se fueron porque desde la 9 están en el núcleo. `main.ts` sin `docs.autodocs` (obsoleto); en
+  `preview.tsx`, `backgrounds.options` + `initialGlobals` sustituyen a `values`, `default` y
+  `defaultValue` (mismo fondo «deep» y tema «dark»), y el tipo `Preview` viene de
+  `@storybook/react-vite`.
+- **Lo que la migración agregó sin pedirlo, y se quitó:** `@storybook/addon-mcp` (expone storybook a
+  agentes de IA desde el servidor de desarrollo), `eslint-plugin-storybook` con su cambio en
+  `eslint.config.js`, `storybook.lock`, y la migración «skills» de la 11: un bloque de instrucciones
+  para agentes en el `AGENTS.md` de la raíz, `skills-lock.json` y 6 skills copiadas en `.claude/skills/`
+  y `.agents/skills/` (todo dentro del worktree; nada fuera de él). Storybook manda telemetría
+  anónima de uso por defecto; las compilaciones de esta tarea corrieron con
+  `STORYBOOK_DISABLE_TELEMETRY=1`.
+- **Defecto destapado: faltaba declarar `react-is`.** `recharts` 3.10.1 lo pide como dependencia de
+  pares, y con `--legacy-peer-deps` npm no la instala; llegaba de rebote (17.0.2) por `pretty-format`,
+  de las herramientas de prueba de storybook 8. Al quitarlas, la SPA dejó de compilar («Rollup failed
+  to resolve import "react-is"»). Se declara `react-is` ^18.3.1, la de nuestro React 18.3.1.
+- **Verificado:**
+  - `npm audit`: **0 en total** (antes 7 moderadas de desarrollo); producción 0.
+  - Storybook 11 compila con las mismas 44 entradas que la 8 (37 historias y 7 páginas de
+    documentación), y las 37 historias pintan igual en Chromium. Las 4 de `KpiGauge` diferían solo
+    por el instante de su animación; con `animate:false` salen idénticas.
+  - La SPA (`index-6NSxiE8b.js`, distinto por `react-is` 18) pinta igual que producción en las 12
+    pestañas (texto idéntico salvo números vivos) y sin errores. Pruebas de la SPA en verde.
+- No hay que desplegar nada para cerrar las alertas: el `dist/` de producción sigue sirviendo; la
+  próxima compilación en producción usará `react-is` 18.
+
 ## [Unreleased] - 2026-12-22 (noche, 6) — Investigación y limpieza de los defaults del histórico de Delta (GO del Capitán)
 
 - **Investigación (solo lectura).** Los 1,900 `sentiment_coupling` y los 843 `composite_score` en
