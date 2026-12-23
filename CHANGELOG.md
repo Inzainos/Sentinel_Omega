@@ -34,7 +34,10 @@
   se lee como medición, a diferencia de un 0.0. Por eso el launcher NO se cambia. Pero el paso C de
   esta limpieza pasó a NULL el régimen «» de 23 filas y el histórico quedó con dos formas de «sin
   régimen» (23 NULL, 7 «»), contra D9. No afecta nada en vivo (el histórico no lo lee ningún cálculo
-  ni el tablero); devolver esas 23 a «» desde el respaldo es decisión del Capitán.
+  ni el tablero). **Corregido con GO del Capitán** (2026-12-22 20:17:08 CST): las 23 marcas de
+  tiempo salieron del respaldo y su régimen volvió a «» en una transacción que exigía exactamente 23
+  (`restaurar_regimen_d9.py` y su bitácora, junto al respaldo). Después: 0 regímenes NULL, 30 «»
+  (todo «sin régimen» con el valor de D9) y los ceros siguen limpios.
 
 ## [Unreleased] - 2026-12-22 (noche, 5) — Limpieza de los 0.0 inventados en el cruce de Delta (GO del Capitán)
 
