@@ -28,10 +28,13 @@
 - **Respaldo:** `_trabajo/respaldos/delta-historico-antes-defaults-20261222/delta_cross_historico.db`
   (verificado con conteo y SHA-256 de todas las filas; `integrity_check` ok), con el script y
   `limpieza.log`. El ciclo de las 19:45 escribió normal.
-- **Pendiente, sin GO:** quedan 7 filas del 2026-12-14 21:00 al 2026-12-15 18:00 (la misma ventana
-  previa a H20-F4) con régimen «» y ningún valor medido. El launcher aún escribe
-  `delta_cache.get("delta_regime_label", "")`: el mismo patrón, que conviene pasar a NULL en el
-  siguiente despliegue (requiere reiniciar el launcher). La tabla viva no tiene régimen vacío hoy.
+- **Corrección sobre el régimen (al preparar el cambio).** «» NO es un default engañoso: es el valor
+  canónico de «sin régimen» que fijó D9 (H-FETCH, 2026-12-10: DDL `regime_label TEXT DEFAULT ''`,
+  default del repositorio y `(regime_label or "")`; «se documenta, no se cambia»). Un texto vacío no
+  se lee como medición, a diferencia de un 0.0. Por eso el launcher NO se cambia. Pero el paso C de
+  esta limpieza pasó a NULL el régimen «» de 23 filas y el histórico quedó con dos formas de «sin
+  régimen» (23 NULL, 7 «»), contra D9. No afecta nada en vivo (el histórico no lo lee ningún cálculo
+  ni el tablero); devolver esas 23 a «» desde el respaldo es decisión del Capitán.
 
 ## [Unreleased] - 2026-12-22 (noche, 5) — Limpieza de los 0.0 inventados en el cruce de Delta (GO del Capitán)
 
