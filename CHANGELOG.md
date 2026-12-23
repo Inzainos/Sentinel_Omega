@@ -2,8 +2,13 @@
 
 ## [Unreleased] - 2026-12-22 (noche, 4) — `tbl_delta_cross`: el launcher ya no inventa 0.0
 
-Rama local `local/delta-cross-null-1222` (worktree `wt_deamonx/sentinel-schumann`). Sin desplegar:
-corre dentro del launcher.
+Rama local `local/delta-cross-null-1222` (worktree `wt_deamonx/sentinel-schumann`), unida con
+fast-forward a `local/drift-2026-11-12` y **desplegada el 2026-12-22 a las 19:29 CST con GO del
+Capitán** (reinicio de `sentinel-omega.service`, PID 1512518 → 1523553, arranque 19:29:47, sin
+errores). Primer ciclo (19:30:04): la fila de la hora en `tbl_delta_cross` con los valores de los
+dos escritores (schumann 0.2953, geo 0.3258, cross 0.334, composite 0.537), sin «sin pares
+válidos» ni «refusing junk». El caso sin dato (NULL) no se ve en vivo mientras Schumann se calcula;
+lo cubren las pruebas. Revertir: `git revert` del commit y reiniciar el launcher.
 
 - **Hallado al verificar en producción el arreglo de la amplitud.** La primera fila tras el reinicio
   trajo `schumann_coupling = 0.295`, pero las anteriores tenían 0.0, no NULL. `data_pipeline` deja
