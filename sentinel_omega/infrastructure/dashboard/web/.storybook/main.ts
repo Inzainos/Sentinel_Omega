@@ -13,6 +13,11 @@ const config: StorybookConfig = {
     options: {},
   },
 
+  // Sin telemetría: storybook manda datos de uso por defecto (2026-12-22).
+  core: {
+    disableTelemetry: true,
+  },
+
   staticDirs: ["../public"],
 
   viteFinal: async (config) => {

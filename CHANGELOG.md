@@ -32,6 +32,11 @@ de Dependabot que quedaban tras #3 (`minimatch` ×2 y `uuid`, cadena de storyboo
     pestañas (texto idéntico salvo números vivos) y sin errores. Pruebas de la SPA en verde.
 - No hay que desplegar nada para cerrar las alertas: el `dist/` de producción sigue sirviendo; la
   próxima compilación en producción usará `react-is` 18.
+- **Telemetría de storybook apagada** en `main.ts` (`core.disableTelemetry: true`). Verificado con
+  `STORYBOOK_TELEMETRY_DEBUG=1`: sin el cambio, compilar preparaba los eventos «boot» y «build»; con el
+  cambio, ninguno. Storybook la trae encendida por defecto.
+- Unido a la rama por defecto con #4 (`95aa144`): Dependabot queda en 17 alertas corregidas y 0
+  abiertas. #3 (`65d4fa2`) había unido los 67 commits anteriores.
 
 ## [Unreleased] - 2026-12-22 (noche, 6) — Investigación y limpieza de los defaults del histórico de Delta (GO del Capitán)
 
