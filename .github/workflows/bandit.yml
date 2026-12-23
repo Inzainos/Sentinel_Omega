@@ -12,11 +12,14 @@
 
 name: Bandit
 on:
+  # La rama por defecto de este repo es local/recuperacion-datos-2026-09; «main» no
+  # existe, así que antes solo corría el cron semanal (2026-12-22).
+  workflow_dispatch:
   push:
-    branches: [ "main" ]
+    branches: [ "local/recuperacion-datos-2026-09" ]
   pull_request:
     # The branches below must be a subset of the branches above
-    branches: [ "main" ]
+    branches: [ "local/recuperacion-datos-2026-09" ]
   schedule:
     - cron: '36 13 * * 5'
 
