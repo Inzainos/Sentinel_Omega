@@ -36,6 +36,12 @@ el código corre dentro del launcher.
   el vivo (espía sobre `extraer_features_ventana`) y sigue exigiendo el nodo 7 y la hora actual (o
   la siguiente). Mutaciones: nodo equivocado y hora 6 h atrás; las dos caen.
 - Suite completa en copia congelada: 2,235 pruebas (2,232 + 3); solo fallan las 2 de alfa2.
+- **Dependencias de desarrollo de la SPA** (`npm audit fix`, sin cambios mayores; solo cambia el
+  lockfile): 17 → 7 avisos, ninguno alto. `ws` 8.23.4 (era alta), `eslint` 10.17.0,
+  `typescript-eslint` 8.77.0 y `postcss-selector-parser` 6.1.6. Quedan 7 moderadas, todas de la
+  cadena de storybook (`uuid`, `glob`, `minimatch` y los paquetes de storybook), que piden saltar de
+  storybook 8 a 11. El compilado sale idéntico byte a byte al de producción (`index-Bjhf8n49.js`):
+  no hay que desplegar nada por esto. Dependencias de producción: 0.
 
 ## [Unreleased] - 2026-12-22 (noche, 2) — SPA: números redondeados y sin ceros de calma inventados
 
