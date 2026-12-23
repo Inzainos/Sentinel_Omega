@@ -1,5 +1,38 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-22 (noche, 6) — Investigación y limpieza de los defaults del histórico de Delta (GO del Capitán)
+
+- **Investigación (solo lectura).** Los 1,900 `sentiment_coupling` y los 843 `composite_score` en
+  0.0 exacto de `tbl_delta_cross_historico` eran todos defaults escritos como dato:
+  - **820 filas vacías** (2026-07-24 → 2026-09-10): completitud 0, sin acoplamientos, Kp, Trends
+    ni SPY; sentimiento 0.0, composite 0.0, confianza fija 0.15 y régimen «EQUILIBRIUM». Delta
+    escribía la fila sin datos; hoy el filtro «refusing junk» del repositorio la rechaza.
+  - **1,080 ceros de sentimiento** (septiembre → 2026-12-15 18:00): el defecto H20-F4 (el launcher
+    no pasaba el sentimiento y la tabla ponía su default 0.0). 810 en días que también tienen horas
+    con valor real (la alternancia por hora); 270 en días sin otro valor. Los 17 últimos son las 42 h
+    entre el commit de H20-F4 y el reinicio que lo cargó. El sentimiento es |FGI−50|/50 y en ningún
+    día con FGI medido del periodo el índice valió 50.
+  - **23 filas** (octubre-noviembre) con composite 0.0, confianza 0.0 y régimen «»: los `.get(…,
+    0.0)` del launcher corregidos en `a876bba`.
+  - Corrección: las firmas leen `tbl_delta_cross` (la tabla viva), no el histórico. El histórico es
+    un archivo (el mantenimiento le pasa las filas viejas); ningún cálculo vivo ni el tablero lo
+    leen y `historico.py` nunca se corrió. Estos ceros no cambiaban el sistema en vivo.
+- **Limpieza** (2026-12-22 19:44:05 CST, una transacción; los conteos de antes tenían que ser
+  exactamente 820 / 1,080 / 23 o se abortaba):
+  - A) 820 filas vacías: sentimiento, composite y confianza → NULL; régimen → «INCOMPLETE» (la regla
+    actual para completitud baja). La completitud 0 se conserva: es honesta.
+  - B) 1,080 ceros de sentimiento → NULL.
+  - C) 23 filas: composite, confianza y régimen «» → NULL.
+  - Después: 0 ceros de sentimiento, composite, confianza y acoplamientos en el histórico; mismas
+    2,678 filas.
+- **Respaldo:** `_trabajo/respaldos/delta-historico-antes-defaults-20261222/delta_cross_historico.db`
+  (verificado con conteo y SHA-256 de todas las filas; `integrity_check` ok), con el script y
+  `limpieza.log`. El ciclo de las 19:45 escribió normal.
+- **Pendiente, sin GO:** quedan 7 filas del 2026-12-14 21:00 al 2026-12-15 18:00 (la misma ventana
+  previa a H20-F4) con régimen «» y ningún valor medido. El launcher aún escribe
+  `delta_cache.get("delta_regime_label", "")`: el mismo patrón, que conviene pasar a NULL en el
+  siguiente despliegue (requiere reiniciar el launcher). La tabla viva no tiene régimen vacío hoy.
+
 ## [Unreleased] - 2026-12-22 (noche, 5) — Limpieza de los 0.0 inventados en el cruce de Delta (GO del Capitán)
 
 - **Qué:** los 0.0 exactos de `schumann_coupling`, `geomagnetic_coupling` y `cross_coupling` pasan a
