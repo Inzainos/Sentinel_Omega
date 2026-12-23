@@ -72,9 +72,27 @@ def _runner(bz=-15.0):
 
 
 @pytest.mark.parametrize("bot", sorted(BOT_DIMS))
-def test_el_vector_vivo_es_el_del_entrenamiento(conn, bot):
-    esperado = extraer_features_ventana(conn, _hora(0), 7)
+def test_el_vector_vivo_es_el_del_entrenamiento(conn, bot, monkeypatch):
+    # El vivo toma la hora del reloj al correr y `AHORA` se fija al importar el
+    # módulo: si la suite cruza un cambio de hora entre las dos, las ventanas
+    # quedan desfasadas una hora y la comparación fallaba sin que el código
+    # tuviera nada (visto el 2026-12-22 en alfa1, beta2, loki y omega). Se
+    # compara contra la MISMA hora y el MISMO nodo que usó el vivo.
+    from sentinel_omega.core.firmas import signature_engine
+    original = signature_engine.extraer_features_ventana
+    llamadas = []
+
+    def espia(c, ahora, nodo):
+        llamadas.append((ahora, nodo))
+        return original(c, ahora, nodo)
+
+    monkeypatch.setattr(signature_engine, "extraer_features_ventana", espia)
     vivo = launcher._build_live_features(_runner(), conn)
+    assert len(llamadas) == 1, "el vivo no preguntó al extractor"
+    hora_vivo, nodo_vivo = llamadas[0]
+    assert nodo_vivo == 7, "el vivo debe mirar el nodo con más sismos grandes"
+    assert hora_vivo in {_hora(0), _hora(-1)}, "el vivo no preguntó a esta hora"
+    esperado = original(conn, hora_vivo, 7)
     assert np.array_equal(vector_para(bot, vivo), vector_para(bot, esperado))
     if bot == "beta1":
         v = dict(zip(FEATURE_ORDER[bot], vector_para(bot, vivo)))

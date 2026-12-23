@@ -336,6 +336,20 @@ _TOMSK_BASE = "http://sosrff.tsu.ru/new/shf.txt"
 _SR1_BASELINE_HZ = 7.83
 
 
+def _amplitud_de_actividad(act) -> float:
+    """Actividad Schumann de Tomsk (% WPC) → amplitud relativa (fracción).
+
+    Sin piso (2026-12-22). Las cuatro rutas tomaban el mayor entre 0.05 y
+    act/100; el 0.05 venía de la escala fabricada (>30 %), pero la actividad real va de
+    ~1.7 a ~8 %, así que el piso aplanaba casi todos los días: en la ventana
+    viva de 14 días la serie salía constante en 0.05, Pearson daba NaN y el
+    acoplamiento Schumann→mercado no se calculaba. Sin dato = NaN, no 0.
+    """
+    if act is None:
+        return float("nan")
+    return float(act) / 100.0
+
+
 def _schumann_from_wpc(db_path: Optional[Path] = None) -> Optional[SchumannData]:
     """Single-day series from live Tomsk spectrogram WPC (TXT feed is 404).
     
@@ -374,7 +388,7 @@ def _schumann_from_wpc(db_path: Optional[Path] = None) -> Optional[SchumannData]
                 if actividad is not None:
                     # Usar valor del corte diario calibrado, evitar fetch
                     act = float(actividad)
-                    amp = max(0.05, act / 100.0)
+                    amp = _amplitud_de_actividad(act)
                     # frecuencia_hz puede ser None (Tomsk no mide Hz desde 2026-10-09):
                     # freq = None explicito — NO se fabrica 7.83 (T-2, 2026-11-10).
                     # La desviacion viaja NaN y los pares se filtran solos en cross
@@ -413,8 +427,7 @@ def _schumann_from_wpc(db_path: Optional[Path] = None) -> Optional[SchumannData]
         return None
     hz, act = result
     day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    # Map activity% → relative amplitude around 1.0
-    amp = max(0.05, float(act) / 100.0)
+    amp = _amplitud_de_actividad(act)
     # T-2 (2026-11-10): freq = None si Tomsk no da Hz — no fabricar 7.83.
     freq = float(hz) if hz is not None else None
     return SchumannData(
@@ -476,8 +489,7 @@ def _schumann_from_db(days: int, db_path=None) -> Optional[SchumannData]:
     freqs = np.array(
         [np.nan if r[1] is None else float(r[1]) for r in rows], dtype=float)
     amps = np.array(
-        [max(0.05, float(r[2]) / 100.0) if r[2] is not None else np.nan
-         for r in rows],
+        [_amplitud_de_actividad(r[2]) for r in rows],
         dtype=float)
     return SchumannData(
         dates=dates,
@@ -498,7 +510,7 @@ def _schumann_from_diario(days: int, db_path=None) -> Optional[SchumannData]:
     existe: `view_schumann_diario` lleva `actividad` por día (14 días
     medidos 2026-11-13..26; frecuencia_hz NULL salvo 2026-11-13). Cada fila
     es la medición de SU día (corte diario), no un LOCF: es_locf=False.
-    La amplitud usa el mismo mapeo que WPC/DB (`max(0.05, act/100)`); la
+    La amplitud usa el mismo mapeo que WPC/DB (`_amplitud_de_actividad`); la
     frecuencia viaja NaN donde es NULL (sin Hz desde 2026-10-09, no se
     fabrica 7.83 — regla T-2). `frecuencia_hz` no existe en todas las
     variantes del esquema (algunas DB de pruebas crean la tabla sin ella):
@@ -541,8 +553,7 @@ def _schumann_from_diario(days: int, db_path=None) -> Optional[SchumannData]:
     freqs = np.array(
         [np.nan if r[2] is None else float(r[2]) for r in rows], dtype=float)
     amps = np.array(
-        [np.nan if r[1] is None else max(0.05, float(r[1]) / 100.0)
-         for r in rows],
+        [_amplitud_de_actividad(r[1]) for r in rows],
         dtype=float)
     return SchumannData(
         dates=dates,

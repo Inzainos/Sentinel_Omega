@@ -210,8 +210,9 @@ def test_schumann_from_diario_14_dias(tmp_path, monkeypatch):
     assert s is not None and len(s.dates) == 14
     assert s.dates[0] == "2026-11-13" and s.dates[-1] == "2026-11-26"
     assert s.es_locf is False  # cada fila es la medición de su día, no LOCF
-    # Amplitud = max(0.05, act/100): 2.17 → 0.05; 9.73 → 0.0973; 6.33 → 0.0633
-    assert s.amplitude[0] == 0.05
+    # Amplitud = act/100, sin piso (2026-12-22): el `max(0.05, …)` aplanaba la
+    # actividad real (2.17 → 0.05) y dejaba constante la serie viva.
+    assert s.amplitude[0] == pytest.approx(0.0217)
     assert s.amplitude[12] == pytest.approx(0.0973)
     assert s.amplitude[-1] == pytest.approx(0.0633)
     # Frecuencia: NaN en todos los días. El «7.83 real» del 2026-11-13 era

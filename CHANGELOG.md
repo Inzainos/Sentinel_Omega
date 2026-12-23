@@ -1,5 +1,42 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-22 (noche, 3) — Delta: el cruce Schumann→mercado vuelve a calcularse
+
+Rama local `local/schumann-amplitud-1222` (worktree `wt_deamonx/sentinel-schumann`). Sin desplegar:
+el código corre dentro del launcher.
+
+- **Defecto (regla 7, default benigno).** `core/delta_enriched/fetchers.py` convertía la actividad
+  de Tomsk con `max(0.05, act/100)` en sus cuatro rutas (corte diario, WPC, LOCF de la base y serie
+  diaria). El 0.05 venía de la escala fabricada (>30 %); la actividad real va de ~1.7 a ~8 %, así
+  que el piso aplanaba todo día por debajo de 5 %. Medido en producción: en la ventana viva de 14
+  días (2026-12-09 → 23) los 14 valores salían en 0.05 exacto, la serie era constante, Pearson
+  daba NaN y el cruce registraba «sin pares válidos para {'schumann_amplitude'}» en cada ciclo (982
+  + 1,150 + 84 veces en los logs desde el 2026-12-11). Era intermitente: el histórico
+  `tbl_delta_cross_historico` sí tiene `schumann_coupling` en 1,335 de 2,678 filas (la última el
+  2026-12-20 10:00), las ventanas que incluían algún día con 5 % o más.
+- **Arreglo.** Una sola conversión, `_amplitud_de_actividad` (= `act/100`, sin dato = NaN), en las
+  cuatro rutas. `test_cross_h20.py::test_schumann_from_diario_14_dias` fijaba el defecto
+  («2.17 → 0.05») y se corrige a 0.0217.
+- **Verificado con datos reales** (código nuevo, base de producción en solo lectura): la serie de
+  14 días tiene 14 valores distintos (0.0169 a 0.0498) y el cruce contra el VIX y BTC diarios
+  guardados da `schumann_coupling` 0.417 (r 0.403 con el VIX, −0.431 con el retorno de BTC,
+  n = 13-14). Con n = 14 un r de 0.4 tiene p ≈ 0.15: es contexto, no habilidad.
+- **Efecto en el voto.** Delta modula su confianza con `composite_score` (opción A de H06), que
+  suma 0.30 × `composite_coupling`. Con los valores vivos del 2026-12-21 (geo 0.2476, sentimiento
+  0.72) el acoplamiento compuesto pasaría de 0.444 (renormalizado sin Schumann) a ~0.434 y el
+  `composite_score` cambiaría ~−0.003. La señal de Delta (WATCH/NEUTRAL) la decide el miedo de
+  mercado y no cambia. `delta_schumann_coupling` de las firmas vuelve a tener dato en vivo.
+- Pruebas: `test_schumann_amplitud_sin_piso.py` (3), con la actividad real de diciembre; las tres
+  fallaban con el código viejo (la serie salía en 0.05 y el cruce en NaN).
+- **Prueba intermitente corregida** (`test_vivo_igual_que_entrenamiento.py`). Fijaba `AHORA` al
+  importar el módulo y el vivo toma la hora al correr: si la suite cruza un cambio de hora entre las
+  dos (tarda ~4.5 min), las ventanas quedan desfasadas una hora y fallaban alfa1, beta2, loki y
+  omega sin que el código tuviera nada (visto en la suite de esta rama; reproducido a voluntad
+  corriéndola con `AHORA` una hora atrás). Ahora compara contra la misma hora y el mismo nodo que usó
+  el vivo (espía sobre `extraer_features_ventana`) y sigue exigiendo el nodo 7 y la hora actual (o
+  la siguiente). Mutaciones: nodo equivocado y hora 6 h atrás; las dos caen.
+- Suite completa en copia congelada: 2,235 pruebas (2,232 + 3); solo fallan las 2 de alfa2.
+
 ## [Unreleased] - 2026-12-22 (noche, 2) — SPA: números redondeados y sin ceros de calma inventados
 
 Rama local `local/fantasma-eje-1222` (worktree `wt_deamonx/sentinel-fantasma-eje`), unida con
