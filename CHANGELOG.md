@@ -1,5 +1,29 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-22 (noche, 5) — Limpieza de los 0.0 inventados en el cruce de Delta (GO del Capitán)
+
+- **Qué:** los 0.0 exactos de `schumann_coupling`, `geomagnetic_coupling` y `cross_coupling` pasan a
+  NULL en `tbl_delta_cross` y `tbl_delta_cross_historico`. Eran «sin dato» escrito como
+  «correlación cero» (el viejo «sin pares = 0.0» de `cross.py` y el `.get(k, 0.0)` del launcher):
+  una correlación de Pearson, o un promedio de |r|, que dé 0.0 exacto no ocurre en la práctica.
+  `signature_engine` promedia estas columnas para los rasgos `delta_*_coupling` de las firmas.
+- **Cuánto** (2026-12-22 19:34:22 CST, una sola transacción, `BEGIN IMMEDIATE`):
+  - `tbl_delta_cross` (43 filas): `schumann_coupling` 20 → NULL.
+  - `tbl_delta_cross_historico` (2,678 filas): `schumann_coupling` 1,019, `geomagnetic_coupling` 939 y
+    `cross_coupling` 939 → NULL.
+  - Antes del COMMIT el script comprobó que cada cero pasó a NULL, que no cambió el número de filas y
+    que los demás NULL seguían iguales. Después, por fuera: 0 ceros exactos en las tres columnas de
+    las dos tablas.
+- **No se tocaron:** `sentiment_coupling` (1,900 ceros en el histórico; un 0.0 real es posible con
+  FGI = 50, aunque muchos serán el viejo default que corrigió H20-F4) y `composite_score` (843
+  ceros). Quedan para medir aparte.
+- **Respaldo:** `_trabajo/respaldos/delta-cross-antes-ceros-20261222/delta_cross_tablas.db` (las dos
+  tablas completas, verificadas contra la base con conteo y SHA-256 de todas las filas;
+  `integrity_check` ok), con el script y su bitácora (`limpieza.log`). Revertir: copiar de vuelta
+  los valores desde ese archivo por `timestamp_blk`.
+- El ciclo siguiente (19:35) escribió normal (schumann 0.2956, geo 0.3255, cross 0.3302), sin errores
+  ni bloqueos.
+
 ## [Unreleased] - 2026-12-22 (noche, 4) — `tbl_delta_cross`: el launcher ya no inventa 0.0
 
 Rama local `local/delta-cross-null-1222` (worktree `wt_deamonx/sentinel-schumann`), unida con
