@@ -1125,11 +1125,16 @@ def _log_cycle_summary(status, results, repo, config, runner=None):
             delta_cache = getattr(runner.pipeline, "_cache", {}).get("delta") or {}
             if delta_cache.get("cross_coupling") is not None:
                 ts_blk = _dt.now(_tz.utc).strftime("%Y-%m-%d %H:00:00")
+                # 2026-12-22: sin default 0.0. data_pipeline deja fuera del
+                # caché cada acoplamiento no finito (D4 «no zero write»); el
+                # `.get(k, 0.0)` lo volvía a inventar y, con INSERT OR REPLACE
+                # sobre la misma hora, la base guardaba «correlación cero»
+                # donde no había dato. Sin dato = None = NULL (regla 7).
                 repo.insert_delta_cross(
                     timestamp_blk=ts_blk,
-                    cross_coupling=delta_cache.get("cross_coupling", 0.0),
-                    geomagnetic_coupling=delta_cache.get("geo_coupling", 0.0),
-                    schumann_coupling=delta_cache.get("schumann_coupling", 0.0),
+                    cross_coupling=delta_cache.get("cross_coupling"),
+                    geomagnetic_coupling=delta_cache.get("geo_coupling"),
+                    schumann_coupling=delta_cache.get("schumann_coupling"),
                     # H20-F4 (2026-11-27, rebase sobre el vivo 2026-12-14): el
                     # sentiment lo escribe el otro escritor (data_pipeline.py,
                     # INSERT OR REPLACE) como |FGI-50|/50 (o NULL sin FGI); el
@@ -1139,10 +1144,10 @@ def _log_cycle_summary(status, results, repo, config, runner=None):
                         None if delta_cache.get("fear_greed") is None
                         else abs(float(delta_cache["fear_greed"]) - 50) / 50.0
                     ),
-                    composite_score=delta_cache.get("delta_composite_score", 0.0),
+                    composite_score=delta_cache.get("delta_composite_score"),
                     regime_label=delta_cache.get("delta_regime_label", ""),
-                    confidence=delta_cache.get("delta_confidence", 0.0),
-                    data_completeness=delta_cache.get("delta_data_completeness", 0.0),
+                    confidence=delta_cache.get("delta_confidence"),
+                    data_completeness=delta_cache.get("delta_data_completeness"),
                     geo_kp_max_3d=delta_cache.get("geo_kp_max_3d"),
                     geo_storm_active=delta_cache.get("geo_storm_active", 0),
                     geo_schumann_deviation=delta_cache.get("geo_schumann_deviation"),

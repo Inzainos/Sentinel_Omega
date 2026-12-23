@@ -1,5 +1,29 @@
 # Changelog — Sentinel Omega
 
+## [Unreleased] - 2026-12-22 (noche, 4) — `tbl_delta_cross`: el launcher ya no inventa 0.0
+
+Rama local `local/delta-cross-null-1222` (worktree `wt_deamonx/sentinel-schumann`). Sin desplegar:
+corre dentro del launcher.
+
+- **Hallado al verificar en producción el arreglo de la amplitud.** La primera fila tras el reinicio
+  trajo `schumann_coupling = 0.295`, pero las anteriores tenían 0.0, no NULL. `data_pipeline` deja
+  fuera del caché de Delta todo acoplamiento no finito (D4, «no zero write»); el launcher
+  (`_log_cycle_summary`) lo leía con `delta_cache.get("schumann_coupling", 0.0)` y lo volvía a
+  escribir como 0.0. Los dos escritores hacen INSERT OR REPLACE sobre la misma hora y gana el último:
+  la base guardaba «correlación cero» donde no había dato (regla 7). Igual con `geo_coupling`,
+  `cross_coupling`, `composite_score`, `confidence` y `data_completeness`. Es el mismo patrón que
+  H20-F4 corrigió solo para el sentimiento. Ahora van sin default: sin dato = None = NULL.
+- **Medido en la base viva (solo lectura):** `tbl_delta_cross` (43 filas desde el 2026-12-21) tiene
+  20 con `schumann_coupling = 0.0`, 22 NULL y 1 real. `tbl_delta_cross_historico` (2,678 filas desde
+  2026-07-24) tiene 1,019 con `schumann_coupling` exactamente 0.0 (316 positivos) y 939 con
+  `geomagnetic_coupling` y `cross_coupling` exactamente 0.0: la huella del viejo «sin pares =
+  0.0» que el propio `cross.py` documenta. `signature_engine` promedia esas columnas para los rasgos
+  `delta_*_coupling` de las firmas. **No se tocaron:** limpiar el histórico es decisión del Capitán.
+- Pruebas: `test_delta_cross_sin_cero_inventado.py` (3), con el patrón de `test_h20f4_sentiment`;
+  dos fallaban con el código viejo (`0.0 is None`). Mutación: volver el default de Schumann a 0.0;
+  cae. Barrido: no queda otro `.get(…, 0.0)` sobre acoplamientos o valores de Delta.
+- Suite completa en copia congelada: 2,238 pruebas (2,235 + 3); solo fallan las 2 de alfa2.
+
 ## [Unreleased] - 2026-12-22 (noche, 3) — Delta: el cruce Schumann→mercado vuelve a calcularse
 
 Rama local `local/schumann-amplitud-1222` (worktree `wt_deamonx/sentinel-schumann`). Sin desplegar:
