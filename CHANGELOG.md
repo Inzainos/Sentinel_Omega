@@ -2,7 +2,27 @@
 
 ## [Unreleased] - 2026-12-22 (noche, 8) — Revisión de seguridad: Dash en solo lectura y escaneos que sí corren
 
-Rama local `local/endurecer-1222` (worktree `wt_deamonx/sentinel-endurecer`).
+Rama local `local/endurecer-1222` (worktree `wt_deamonx/sentinel-endurecer`), unida a
+`local/drift-2026-11-12` y a la rama por defecto con #6 (`f9b1003`) y **desplegada el 2026-12-22 a
+las 23:41 CST con GO del Capitán** (reinicio de `sentinel-omega-dashboard-dash`, PID 651 → 1965425,
+sin errores). Verificado en producción: el Dash responde con su login y un callback del explorador
+de tablas devuelve 100 filas de `TBL_CICLOS` (último ciclo 34023) por la conexión de solo lectura.
+
+- **Primeros escaneos en un PR y en un push a la rama por defecto:** en #6 pasaron CodeQL y
+  Bandit. Sobre `f9b1003`, 4 alertas de CodeQL (incluida la crítica de `agent_bridge.py`) y 78 de
+  Bandit quedaron como corregidas. Abiertas: CodeQL 14 (6 altas, 8 medias) y Bandit 189. Las 6
+  altas son falsos positivos o código que no corre:
+  - `py/path-injection` en `/api/reportes` (×2): `Path(name).name` + solo `.md` en `estado/`.
+  - `py/path-injection` en `d8/spa_server_d8.py`: `realpath` contra `snapshots/`, manejador de la
+    biblioteca estándar y solo 127.0.0.1.
+  - `py/clear-text-logging-sensitive-data` en `assertivity.py` (lat/lon de nodos sísmicos) y en
+    `archive/2026-11-10/ssn_catalogo.py` (archivado, no corre).
+  - `py/incomplete-url-substring-sanitization` en `tests/test_redact.py` (una prueba).
+  Las 8 medias son `py/stack-trace-exposure` del API (mensaje de la excepción, solo 127.0.0.1).
+- **Ramas:** se borró en GitHub la rama del PR #1 de Dependabot y en local las 7 ramas de diciembre
+  anteriores a la reescritura (el contenido de cada punta es idéntico a un commit de la rama de
+  trabajo). Quedan sin tocar `dev`, `test`, `backup-prod-before-reset-20260822-115046` y
+  `local/recuperacion-datos-2026-09-limpia`, que tienen commits propios.
 
 - **Escaneos que no corrían.** CodeQL y Bandit se disparaban con push o PR a `main`, que en este
   repo no existe (la rama por defecto es `local/recuperacion-datos-2026-09`): solo corría el cron
